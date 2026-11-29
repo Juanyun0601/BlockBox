@@ -107,6 +107,9 @@ protected:
 private:
     QString m_path;
     QImage m_image;
+    // 按当前横幅尺寸缩放好的封面：重绘时直接复用，避免每次 paintEvent 重新平滑缩放
+    mutable QImage m_scaledCover;
+    mutable QSize m_scaledCoverForSize;
     int m_radius = 16;
     qreal m_aspectRatio = 3.0;
 };

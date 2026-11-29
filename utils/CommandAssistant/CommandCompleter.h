@@ -32,6 +32,14 @@ struct CompletionCandidate
     QString detail;            ///< 详情说明（如 "传送实体" 或 "最近玩家" 或 "英文：diamond_sword"）
     bool available = true;     ///< 当前上下文是否可用
     QString unavailableReason; ///< 不可用原因（available=false 时填充）
+    /**
+     * @brief 候选种类，供实例助手图形化候选列表选择徽章图标
+     *
+     * 取值：command / selector / item / entity / effect / enchantment /
+     * enum / block / text（无补全建议的兜底值）。
+     */
+    QString kind = QStringLiteral("text");
+    QString category;          ///< kind=command 时的指令分类（传送 / 物品 / …），供分类筛选条过滤
 };
 
 /**

@@ -118,6 +118,11 @@ QStringList listZipFileNames(const QString &zipFilePath)
 
 } // anonymous namespace
 
+QStringList FileImportRouter::listZipEntries(const QString &zipFilePath)
+{
+    return listZipFileNames(zipFilePath);
+}
+
 // ============================================================================
 
 FileImportRouter::FileImportRouter(QObject *parent)
@@ -203,12 +208,17 @@ ImportFileType FileImportRouter::detectZipContentType(const QString &filePath)
     bool hasShadersDir = false;
     bool hasModsDir = false;
     bool hasManifestJson = false;
+    bool hasDataDir = false;
+    bool hasAssetsDir = false;
+    bool hasOverridesDir = false;
 
     for (const QString &name : fileNames)
     {
         if (name == QStringLiteral("pack.mcmeta"))
             hasPackMcmeta = true;
-        else if (name == QStringLiteral("level.dat"))
+        else if (name == QStringLiteral("level.dat")
+                 || (name.endsWith(QStringLiteral("/level.dat"))
+                     && name.count(QLatin1Char('/')) == 1))
             hasLevelDat = true;
         else if (name.startsWith(QStringLiteral("shaders/")))
             hasShadersDir = true;
@@ -216,21 +226,16 @@ ImportFileType FileImportRouter::detectZipContentType(const QString &filePath)
             hasModsDir = true;
         else if (name == QStringLiteral("manifest.json"))
             hasManifestJson = true;
+        else if (name.startsWith(QStringLiteral("data/")))
+            hasDataDir = true;
+        else if (name.startsWith(QStringLiteral("assets/")))
+            hasAssetsDir = true;
+        else if (name.startsWith(QStringLiteral("overrides/")))
+            hasOverridesDir = true;
     }
 
-    // 整合包兜底：含 manifest.json + mods/ → 可能是 Generic 整合包
-    if (hasManifestJson && hasModsDir)
-        return ImportFileType::Modpack;
-
-    // 含 mods/ 目录但无 pack.mcmeta → 可能是整合包
-    if (hasModsDir && !hasPackMcmeta)
-        return ImportFileType::Modpack;
-
-    // Generic 整合包（ModpackDetector 返回 Generic）
-    if (packType == modpack::ModpackType::Generic)
-        return ImportFileType::Modpack;
-
-    // 含 level.dat → 世界存档
+    // 含 level.dat → 世界存档（放在整合包兜底之前：任何 zip 都会被
+    // ModpackDetector 认成 Generic，先判内容才不会被误当整合包）
     if (hasLevelDat)
         return ImportFileType::World;
 
@@ -238,9 +243,24 @@ ImportFileType FileImportRouter::detectZipContentType(const QString &filePath)
     if (hasShadersDir)
         return ImportFileType::ShaderPack;
 
+    // 含 pack.mcmeta + data/ 且没有 assets/ → 数据包（资源包反过来是 assets/）
+    if (hasPackMcmeta && hasDataDir && !hasAssetsDir)
+        return ImportFileType::DataPack;
+
     // 含 pack.mcmeta → 资源包
     if (hasPackMcmeta)
         return ImportFileType::ResourcePack;
+
+    // 整合包兜底：manifest.json + mods/ 或 overrides/ → 通用整合包
+    if (hasManifestJson && (hasModsDir || hasOverridesDir))
+        return ImportFileType::Modpack;
+
+    // 含 mods/ 目录但无 pack.mcmeta → 可能是整合包
+    if (hasModsDir && !hasPackMcmeta)
+        return ImportFileType::Modpack;
+
+    if (packType == modpack::ModpackType::Generic && (hasOverridesDir || hasManifestJson))
+        return ImportFileType::Modpack;
 
     return ImportFileType::Unknown;
 }

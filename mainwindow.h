@@ -23,6 +23,7 @@
 #include "utils/content/ContentData.h"
 #include "utils/FavoritesManager.h"
 #include "utils/ForumLobbyService.h"
+#include "utils/drop/UniversalDrop.h"
 #include "components/PublishKit.h"
 
 class BackgroundWidget;
@@ -50,6 +51,8 @@ class LocalModDetailPage;
 class ModpackImportPage;
 class ModpackExportPage;
 class SearchPage;
+class SettingsPage;
+struct LocalSearchHit;
 class ContentDownloadPage;
 class ContentDetailPage;
 class ContentListPage;
@@ -63,6 +66,7 @@ class BedrockInstanceAssistantWindow;
 class InstanceManagePage;
 class AiChatPage;
 class McpServer;
+class BrowserBridgeServer;
 class ResourceVersionSyncer;
 class ResourceSyncListWindow;
 struct ResourceSyncItem;
@@ -233,6 +237,15 @@ public:
     /// 刷新首页「最近游玩」区域（实例文件夹在启动后被添加时调用）
     void refreshHomeRecentPlays();
 
+    /// 当前实例路径（浏览器扩展桥接回读「下载到当前实例」时用；可能为空）
+    QString currentInstancePath() const { return m_currentInstancePath; }
+
+    /// 浏览器扩展装好整合包 / 插件后刷新侧边栏与实例列表
+    void refreshAfterExternalInstall();
+
+    /// 供浏览器扩展桥接调用：把基岩版资源包装进当前基岩版实例，返回是否成功
+    bool installBedrockPacksFromBridge(const QStringList &files);
+
     /// 打开账号页并切到论坛登录表单（答题弹窗「去登录」等外部入口用）
     Q_INVOKABLE void openForumAccountLogin();
 
@@ -264,6 +277,15 @@ public:
      * 如果文件其实是整合包（.blockbox 也是导出格式），自动转到整合包导入页。
      */
     void handleExternalQuickLaunchFile(const QString &filePath);
+
+    /**
+     * @brief 处理安卓桌面快捷方式带来的快捷启动载荷（与 .blockbox 文件载荷同一 JSON）
+     *
+     * 两个时机：点桌面快捷方式冷启动应用，启动完成后由 main.cpp 从 Java 侧
+     * 取走载荷调进来；应用已在后台运行时，再点快捷方式走 onNewIntent 回调
+     * （AndroidBridge 的 handler）调进来。校验与启动逻辑和文件入口完全一致。
+     */
+    void handleExternalQuickLaunchPayload(const QString &payloadJson);
 
     /**
      * @brief 安卓系统返回键分级处理：应用级事件过滤器拦截 Key_Back 后调用。
@@ -360,6 +382,15 @@ private slots:
 
     void onLaunchGameClicked();
     void onLaunchGameClicked(const QString &instancePath);
+    /**
+     * @brief 统一基岩版启动入口：检测安装 → 激活实例 → 按实例设置启动
+     * @param instanceId 目标基岩版实例 ID；空 = 当前激活实例（也可以没有实例直接启动）
+     *
+     * 基岩版用商店/Xbox 身份，不走 Java 账户前置校验。实例级「优先启动预览版 /
+     * 启动后自动关闭启动器」设置在这里生效；各启动入口（首页按钮 / 实例选择页 /
+     * 基岩版实例助手）统一走这里。
+     */
+    bool launchBedrockGame(const QString &instanceId = QString());
     /** 启动前置校验：账户未就绪时给出引导并返回 false，不进入启动流程 */
     bool ensureLaunchPrerequisites();
     void onQuickLaunchSaveClicked(const QString &saveName);
@@ -371,6 +402,8 @@ private slots:
     /** 执行 .blockbox 快捷启动文件记录的目标（实例 / 存档 / 服务器） */
     void launchQuickLaunchTarget(const QString &instancePath,
                                  const QuickLaunchManager::Target &target);
+    /** 快捷启动目标公共校验+启动：实例/存档还在才启动，跨实例先切换（文件与安卓载荷两个入口共用） */
+    void launchValidatedQuickLaunchTarget(const QuickLaunchManager::Target &target);
     /** 联机大厅 / 好友房间「一键加入」：按房间要求挑最合适的实例，缺东西时先问用户再补装 */
     void onLobbyJoinRequested(const ForumLobbyRoom &room, const QString &address, quint16 port);
     /** 开始「正在游玩」上报：立刻报一次，之后每 40 秒续一次（游戏已在运行时调用） */
@@ -512,6 +545,11 @@ private:
     bool m_mcpRunning = false;
     quint16 m_mcpRunningPort = 0;
     QString m_mcpStatusDetail;
+    /** 浏览器扩展本地桥接（默认关闭，设置页打开后监听） */
+    BrowserBridgeServer *m_browserBridge = nullptr;
+    bool m_browserBridgeRunning = false;
+    quint16 m_browserBridgeRunningPort = 0;
+    QString m_browserBridgeStatusDetail;
     /** 桌面端系统托盘（平台不支持托盘时为 nullptr，关窗行为保持原样） */
     SystemTray *m_systemTray = nullptr;
     /** 用户在托盘菜单里明确点了退出：closeEvent 直接放行，不再收进托盘 */
@@ -620,6 +658,10 @@ private:
     QString m_currentVersionId;
     QString m_currentVersionType;
     QString m_currentInstancePath;
+    /** 快捷启动载荷去重：上一次处理的载荷与时间点（冷启动 pending 与
+        onNewIntent 热回调极端情况下会带同一份载荷先后到达，只启动一次） */
+    QString m_lastQuickLaunchPayload;
+    qint64 m_lastQuickLaunchPayloadMs = 0;
     QString m_currentInstanceVersion;
     QString m_currentInstanceLoader;
     /**
@@ -717,16 +759,42 @@ private:
     /** 把 MCP 服务状态同步到已创建的设置页（未创建时忽略，创建时再补一次） */
     void syncMcpStatusToSettingsPage();
 
-    /** 从拖拽 mime 中取出方块盒子更新安装包的本地路径列表 */
-    QStringList extractUpdatePackages(const QMimeData *mime) const;
-    /** 从拖拽 mime 中取出基岩版资源包/地图（.mcpack/.mcaddon/.mcworld/.mctemplate）路径列表 */
-    QStringList extractBedrockPacks(const QMimeData *mime) const;
+    /** 按设置启停浏览器扩展桥接，并把状态回显到设置页 */
+    void applyBrowserBridgeSettings();
+    /** 把浏览器扩展桥接状态同步到已创建的设置页 */
+    void syncBrowserBridgeStatusToSettingsPage();
+
     /** 把拖入的基岩版资源安装进当前激活实例的 com.mojang */
     void installDroppedBedrockPacks(const QStringList &files);
+
+    // ── 万能拖（MainWindowDrop.cpp）────────────────────────────────────
+    /** 拖入内容按类型分组执行 */
+    void executeUniversalDropItems(const QList<UniversalDrop::Item> &items, const QString &text);
+    /** Java 资源（模组 / 资源包 / 光影 / 存档 / 数据包）→ 选定实例 */
+    void installDroppedJavaContent(const QList<UniversalDrop::Item> &items);
+    /** 数据包：选存档导入，或放进实例数据包库 */
+    bool installDroppedDataPack(const UniversalDrop::Item &item, const QString &instancePath);
+    /** 版本文件（JSON / 版本目录）→ 游戏目录的 versions/ */
+    void installDroppedVersions(const QList<UniversalDrop::Item> &items);
+    /** 把拖入的整个游戏目录注册成实例文件夹 */
+    void addDroppedGameFolders(const QStringList &folders);
+    /** 直链：先下载，识别出类型后再走同一条导入链 */
+    void downloadDropLink(const UniversalDrop::Item &item);
+    /** 插件导入（文件对话框与拖放共用，含信任确认） */
+    void importPluginsWithTrust(const QStringList &files);
+    /** 打开「添加角色」并切到第三方登录、预填认证服务器 */
+    void openAddAccountPageWithAuthServer(const QString &serverUrl);
+    /** 实例所属游戏根目录（<游戏根>/versions/<实例名> 反推） */
+    QString dropGameRootForInstance(const QString &instancePath) const;
+    /** 实例资源目录：优先版本隔离，其次共享的 .minecraft/<subDir> */
+    QString dropResourceDir(const QString &instancePath, const QString &subDir) const;
+    /** 拖入覆盖层的提示文案 */
+    QString universalDropOverlayText(const QList<UniversalDrop::Item> &items) const;
+
     /** 更新包拖入覆盖层（悬停/松开时显示提示） */
     FileDropOverlay *m_dropOverlay = nullptr;
-    QStringList m_pendingDropPackages;
-    QStringList m_pendingDropBedrockPacks;
+    /** 当前进入窗口的拖放项（dragMove 与 drop 之间保持） */
+    QList<UniversalDrop::Item> m_pendingDropItems;
 
     void initInstanceSelectPage();
     void initAccountManagePage();
@@ -743,6 +811,7 @@ private:
     void initTaskListPage();
     void initTaskDetailPage();
     void initModDownloadPage();
+    void initInstanceManagePage();
     void initModDetailPage();
     void initModpackImportPage();
     void initModpackExportPage();
@@ -810,10 +879,14 @@ private:
     void initSeedMapPage();
     /** 打开种子地图页（「更多>种子地图」） */
     void showSeedMapPage();
+    /** 浏览器回调 blockbox://oauth/callback：交给「资源>投影」页把拾木空间账号绑定收尾 */
+    void handleShimuOAuthCallback(const QString &url);
     /** 投影编辑器整页（按需创建后常驻） */
     void initProjectionEditPage();
     /** 选一个投影文件后打开投影编辑器（「更多>投影编辑器」） */
     void showProjectionEditorPage();
+    /** 直接用指定投影文件打开投影编辑器（万能拖入 .litematic 等） */
+    void openProjectionEditorWithFile(const QString &filePath);
     /** 文件传输整页（按需创建后常驻） */
     void initLanTransferPage();
     /** 打开文件传输页（「更多>文件传输」：局域网直传 / 远程组网互传） */
@@ -969,6 +1042,25 @@ private:
     void showModpackImportPage();
     void showModpackExportPage(const QString& instancePath = QString());
     void showSearchPage();
+    /** 全局搜索的本地结果跳转：按 LocalSearchHit::action 落到对应页面 */
+    void openLocalSearchResult(const LocalSearchHit &hit);
+    /** 打开「资源」子导航的第 childIndex 项（搜索结果跳转用） */
+    void showResourceChildPage(int childIndex);
+    /** 按 SettingsTabId 打开设置里的某个页签（搜索结果跳转用） */
+    void showSettingsTabById(int settingsTabId);
+    /** 当前设置页部件（懒加载，没建出来时返回 nullptr；搜索定位也要用） */
+    SettingsPage *settingsPageWidget() const;
+    /**
+     * @brief 把设置页里的每条设置项交给搜索页
+     *
+     * 设置页是懒加载的：进搜索页后（或第一次打开设置页后）调一次，
+     * 顶栏搜索才能搜到「内存分配」这种具体设置项。
+     */
+    void refreshSearchSettingsRows();
+    /** 打开某个设置项：切到它所在子页，过滤并滚到该项（搜索结果跳转用） */
+    void openSearchSettingRow(int settingsTabIndex, const QString &rowText);
+    /** 打开某个实例的实例管理页并定位到子导航项（0=概览 5=存档 11=资源包 12=光影包） */
+    void showInstanceManageTab(const QString &instancePath, int childIndex);
     /**
      * @brief 跳转到 AI 助手页并注入一条资源引用（问问AI 入口）
      * @param ref 资源引用（本地文件路径或网络 URL）

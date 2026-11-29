@@ -20,6 +20,7 @@
 #include <QSettings>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include "CoverImageCache.h"
 #include "SettingsManager.h"
@@ -566,8 +567,8 @@ void ForumAccountService::pollOAuthStatus()
 
     if (m_oauthRemainingPolls <= 0)
     {
-        stopOAuthPolling();
-        emit oauthLoginFailed(tr("等待浏览器授权超时了，请重新发起第三方登录"));
+        failOAuth(m_oauthBindMode ? tr("等待浏览器授权超时了，请回到账号设置重新绑定")
+                                  : tr("等待浏览器授权超时了，请重新发起第三方登录"));
         return;
     }
     --m_oauthRemainingPolls;
@@ -602,22 +603,19 @@ void ForumAccountService::pollOAuthStatus()
                     m_oauthTimer->start(2000);
                 return;
             }
-            stopOAuthPolling();
-            emit oauthLoginFailed(networkFailureMessage(networkError, networkDetail, 1));
+            failOAuth(networkFailureMessage(networkError, networkDetail, 1));
             return;
         }
         if (status >= 400)
         {
-            stopOAuthPolling();
-            emit oauthLoginFailed(errorMessage(raw, reply));
+            failOAuth(errorMessage(raw, reply));
             return;
         }
 
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
         if (!doc.isObject())
         {
-            stopOAuthPolling();
-            emit oauthLoginFailed(tr("论坛返回的数据无法解析"));
+            failOAuth(tr("论坛返回的数据无法解析"));
             return;
         }
 
@@ -633,6 +631,18 @@ void ForumAccountService::pollOAuthStatus()
 
         if (state == QLatin1String("authorized"))
         {
+            const QString provider = m_oauthProvider;
+            const bool bindMode = m_oauthBindMode;
+            stopOAuthPolling();
+
+            // 绑定流程走到这里就说明第三方账号已经绑到当前账号：服务端下发的新会话
+            // 还是同一个账号的，启动器用不上，保留现在的会话即可，界面去刷新绑定列表。
+            if (bindMode)
+            {
+                emit oauthBindSucceeded(provider);
+                return;
+            }
+
             const QString sessionToken = root.value(QStringLiteral("token")).toString();
             const QJsonObject userObject = root.value(QStringLiteral("user")).toObject();
             if (sessionToken.isEmpty() || userObject.isEmpty())
@@ -651,8 +661,7 @@ void ForumAccountService::pollOAuthStatus()
         }
 
         const QString message = root.value(QStringLiteral("message")).toString();
-        stopOAuthPolling();
-        emit oauthLoginFailed(message.isEmpty() ? tr("第三方登录已失效，请重新发起") : message);
+        failOAuth(message); // 空文案时 failOAuth 会按登录 / 绑定各给默认提示
     });
 }
 
@@ -672,6 +681,268 @@ void ForumAccountService::stopOAuthPolling()
     m_oauthDeviceCode.clear();
     m_oauthRemainingPolls = 0;
     m_oauthNetworkRetries = 0;
+    m_oauthBindMode = false;
+}
+
+void ForumAccountService::failOAuth(const QString &message)
+{
+    const QString provider = m_oauthProvider;
+    const bool bindMode = m_oauthBindMode;
+    stopOAuthPolling();
+    if (bindMode)
+        emit oauthBindFailed(provider, message.isEmpty() ? tr("绑定没有完成，请重新绑定") : message);
+    else
+        emit oauthLoginFailed(message.isEmpty() ? tr("第三方登录已失效，请重新发起") : message);
+}
+
+// ────────────────────────────────────────────────────────────── 第三方账号绑定
+
+void ForumAccountService::fetchOAuthLinks()
+{
+    // 未登录没有「已绑定」可言；界面在未登录态也不会展示绑定区
+    if (!isLoggedIn())
+        return;
+
+    getJson(QStringLiteral("/api/me/oauth"),
+            [this](const QJsonObject &root) {
+                emit oauthLinksChanged(root.value(QStringLiteral("providers")).toArray(),
+                                       root.value(QStringLiteral("links")).toArray());
+            },
+            [this](const QString &message, int status) {
+                Q_UNUSED(message);
+                Q_UNUSED(status);
+                // 拉不动清单时按「什么都没绑」处理，绑定区的按钮仍然可用（点绑定会再报一次真实错误）
+                emit oauthLinksChanged(QJsonArray(), QJsonArray());
+            });
+}
+
+void ForumAccountService::startWebLogin()
+{
+    cancelOAuthLogin();
+    m_oauthBindMode = false;
+    const QString provider = QStringLiteral("web");
+    const int generation = ++m_oauthGeneration;
+
+    QNetworkRequest request{QUrl(absoluteUrl(QStringLiteral("/api/auth/web/device")))};
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    prepareRequest(request, false);
+    QNetworkReply *reply = m_network->post(request, QByteArrayLiteral("{}"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, provider, generation]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const int networkError = int(reply->error());
+        const QString networkDetail = reply->errorString();
+        reply->deleteLater();
+
+        if (generation != m_oauthGeneration)
+            return;
+        if (status == 0)
+        {
+            emit oauthLoginFailed(networkFailureMessage(networkError, networkDetail, 1));
+            return;
+        }
+        if (status >= 400)
+        {
+            emit oauthLoginFailed(errorMessage(raw, reply));
+            return;
+        }
+
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (!doc.isObject())
+        {
+            emit oauthLoginFailed(tr("论坛返回的数据无法解析"));
+            return;
+        }
+        const QJsonObject root = doc.object();
+        const QString deviceCode = root.value(QStringLiteral("device_code")).toString();
+        const QString verificationUrl = root.value(QStringLiteral("verification_url")).toString();
+        if (deviceCode.isEmpty() || verificationUrl.isEmpty())
+        {
+            emit oauthLoginFailed(tr("论坛没有返回登录地址，请稍后再试"));
+            return;
+        }
+
+        m_oauthProvider = provider;
+        m_oauthDeviceCode = deviceCode;
+        m_oauthIntervalMs = qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
+        const int expiresIn = qMax(60, root.value(QStringLiteral("expires_in")).toInt(600));
+        m_oauthRemainingPolls = qMax(1, (expiresIn * 1000) / m_oauthIntervalMs + 1);
+        m_oauthNetworkRetries = 0;
+        m_oauthBusy = true;
+
+        emit oauthLoginStarted(provider, absoluteUrl(verificationUrl),
+                               root.value(QStringLiteral("user_code")).toString(), expiresIn);
+        if (m_oauthTimer)
+            m_oauthTimer->start(m_oauthIntervalMs);
+    });
+}
+
+void ForumAccountService::startOAuthBind(const QString &provider)
+{
+    if (provider.isEmpty() || !isLoggedIn())
+        return;
+
+    // 和登录共用一套设备码轮询：先把可能还挂着的上一次作废，再走这次的绑定
+    cancelOAuthLogin();
+    m_oauthBindMode = true;
+    const int generation = ++m_oauthGeneration;
+
+    QJsonObject body;
+    body.insert(QStringLiteral("provider"), provider);
+    body.insert(QStringLiteral("bind"), true);
+
+    // 绑定必须带着当前登录态发起，论坛才知道要绑到哪个账号
+    sendJson(QByteArrayLiteral("POST"), QStringLiteral("/api/auth/oauth/device"), body,
+             [this, provider, generation](const QJsonObject &root) {
+                 if (generation != m_oauthGeneration)
+                     return;
+
+                 const QString deviceCode = root.value(QStringLiteral("device_code")).toString();
+                 const QString verificationUrl = root.value(QStringLiteral("verification_url")).toString();
+                 if (deviceCode.isEmpty() || verificationUrl.isEmpty())
+                 {
+                     m_oauthBindMode = false;
+                     emit oauthBindFailed(provider, tr("论坛没有返回绑定地址，请稍后再试"));
+                     return;
+                 }
+
+                 m_oauthProvider = provider;
+                 m_oauthDeviceCode = deviceCode;
+                 m_oauthIntervalMs = qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
+                 const int expiresIn = qMax(60, root.value(QStringLiteral("expires_in")).toInt(600));
+                 m_oauthRemainingPolls = qMax(1, (expiresIn * 1000) / m_oauthIntervalMs + 1);
+                 m_oauthNetworkRetries = 0;
+                 m_oauthBusy = true;
+
+                 emit oauthBindStarted(provider, absoluteUrl(verificationUrl), expiresIn);
+                 if (m_oauthTimer)
+                     m_oauthTimer->start(m_oauthIntervalMs);
+             },
+             [this, provider, generation](const QString &message, int status) {
+                 Q_UNUSED(status);
+                 if (generation != m_oauthGeneration)
+                     return;
+                 m_oauthBindMode = false;
+                 emit oauthBindFailed(provider, message);
+             });
+}
+
+void ForumAccountService::unbindOAuthProvider(const QString &provider)
+{
+    if (provider.isEmpty() || !isLoggedIn())
+        return;
+
+    sendJson(QByteArrayLiteral("DELETE"), QStringLiteral("/api/me/oauth/%1").arg(provider),
+             QJsonObject(),
+             [this](const QJsonObject &) {
+                 emit requestSucceeded(tr("已解除绑定"));
+                 fetchOAuthLinks();
+             },
+             [this](const QString &message, int status) {
+                 // 服务端会把「这是唯一登录方式」这类拒绝原因写清楚，直接弹给用户
+                 emit requestFailed(message, status);
+             });
+}
+
+// ────────────────────────────────────────────────────────────── 微信专用码
+
+void ForumAccountService::requestWechatQrCode()
+{
+    const int generation = ++m_wechatQrGeneration;
+    m_wechatQrGeneration = generation;
+
+    getJson(QStringLiteral("/api/auth/qr/wechat-code?next=%2F"),
+            [this, generation](const QJsonObject &root) {
+                if (generation != m_wechatQrGeneration)
+                    return;
+                const QString image = root.value(QStringLiteral("image")).toString();
+                const QString qid = root.value(QStringLiteral("qid")).toString();
+                if (image.isEmpty() || qid.isEmpty())
+                {
+                    emit wechatQrCodeFailed(tr("微信扫码页暂时打不开，请稍后再试"));
+                    return;
+                }
+                const int expiresIn = root.value(QStringLiteral("expires_in")).toInt(300);
+                emit wechatQrCodeReady(image, qid, expiresIn);
+            },
+            [this, generation](const QString &message, int status) {
+                Q_UNUSED(status);
+                if (generation != m_wechatQrGeneration)
+                    return;
+                emit wechatQrCodeFailed(message.isEmpty() ? tr("微信扫码页暂时打不开，请稍后再试")
+                                                         : message);
+            });
+}
+
+void ForumAccountService::pollWechatQrStatus(const QString &qid)
+{
+    const QString code = qid.trimmed();
+    if (code.isEmpty())
+        return;
+    const int generation = m_wechatQrGeneration;
+    getJson(QStringLiteral("/api/auth/qr/wechat-status?qid=%1").arg(code),
+            [this, generation](const QJsonObject &root) {
+                if (generation != m_wechatQrGeneration)
+                    return;
+                emit wechatQrStatusChanged(root.value(QStringLiteral("state")).toString(),
+                                           root.value(QStringLiteral("redirect")).toString());
+            },
+            [this, generation](const QString &, int) {
+                if (generation != m_wechatQrGeneration)
+                    return;
+                emit wechatQrStatusChanged(QStringLiteral("pending"), QString());
+            });
+}
+
+void ForumAccountService::finishWechatQrLogin(const QString &redirectUrl)
+{
+    const QUrl url(redirectUrl.trimmed());
+    if (!url.isValid())
+    {
+        emit wechatQrLoginFailed(tr("扫码结果不完整，请刷新二维码重试"));
+        return;
+    }
+    const QUrlQuery query(url);
+    const QString code = query.queryItemValue(QStringLiteral("code"), QUrl::FullyDecoded);
+    const QString state = query.queryItemValue(QStringLiteral("state"), QUrl::FullyDecoded);
+    if (code.isEmpty() || state.isEmpty())
+    {
+        emit wechatQrLoginFailed(tr("扫码结果不完整，请刷新二维码重试"));
+        return;
+    }
+
+    QJsonObject body;
+    body.insert(QStringLiteral("provider"), QStringLiteral("wechat"));
+    body.insert(QStringLiteral("code"), code);
+    body.insert(QStringLiteral("state"), state);
+
+    const int generation = m_wechatQrGeneration;
+    sendJson(QByteArrayLiteral("POST"), QStringLiteral("/api/auth/oauth/session"), body,
+             [this, generation](const QJsonObject &root) {
+                 if (generation != m_wechatQrGeneration)
+                     return;
+                 const QString token = root.value(QStringLiteral("token")).toString();
+                 const QJsonObject userObject = root.value(QStringLiteral("user")).toObject();
+                 if (token.isEmpty() || userObject.isEmpty())
+                 {
+                     emit wechatQrLoginFailed(tr("微信登录成功但没拿到会话，请重试"));
+                     return;
+                 }
+                 saveSession(token);
+                 setUser(parseUser(userObject));
+                 emit wechatQrLoginSucceeded(m_user);
+                 emit userChanged(m_user);
+             },
+             [this, generation](const QString &message, int) {
+                 if (generation != m_wechatQrGeneration)
+                     return;
+                 emit wechatQrLoginFailed(message.isEmpty() ? tr("微信登录没有完成，请重试") : message);
+             });
+}
+
+void ForumAccountService::cancelWechatQrCode()
+{
+    ++m_wechatQrGeneration;
 }
 
 // ────────────────────────────────────────────────────────────── 手机扫码登录
@@ -811,6 +1082,13 @@ void ForumAccountService::pollQrLogin()
         if (state == QLatin1String("pending"))
         {
             m_qrNetworkRetries = 0;
+            // 通用码被微信扫过：让界面换成微信专用码（同一张票只报一次）
+            if (root.value(QStringLiteral("channel")).toString() == QLatin1String("wechat")
+                && !m_qrWechatReported)
+            {
+                m_qrWechatReported = true;
+                emit qrLoginChannelWechat();
+            }
             if (m_qrTimer)
                 m_qrTimer->start(kQrPollIntervalMs);
             return;
@@ -876,6 +1154,7 @@ void ForumAccountService::stopQrPolling()
     m_qrRemainingPolls = 0;
     m_qrNetworkRetries = 0;
     m_qrScanned = false;
+    m_qrWechatReported = false;
 }
 
 void ForumAccountService::failQrLogin(const QString &message)

@@ -64,6 +64,10 @@ protected:
 
 private:
     void updatePixmap();
+    // 按「当前控件尺寸 + 屏幕缩放」缓存壁纸的缩放结果：
+    // 以前每次重绘都要对原图做一次全窗口平滑缩放，切页动画期间等于每帧缩放一次
+    QPixmap *scaledBackground();
+    void invalidateScaledCache();
     void paintFlowLight(QPainter &painter);
     void startFlowAnimation();
     void stopFlowAnimation();
@@ -92,6 +96,15 @@ private:
     bool m_darkScrim = false;
     QPixmap m_originalPixmap;
     QPixmap m_pixmap;
+
+    // 壁纸缩放缓存（尺寸或 DPR 变化时才重建）
+    QPixmap m_scaledCache;
+    QSize m_scaledForSize;
+    qreal m_scaledDpr = 0.0;
+    // 素材缺失时兜底静态图的缩放缓存（旋转定时器仍在跑，不能每帧重新缩放）
+    QPixmap m_rotatingScaled;
+    QSize m_rotatingScaledForSize;
+    qreal m_rotatingScaledDpr = 0.0;
 
     mutable QPixmap m_rotatingPreview;
     mutable QString m_rotatingPreviewScene;

@@ -45,6 +45,13 @@ public:
     void clearSearch();
     /** 当前搜索框关键词（去空白） */
     QString searchQuery() const;
+    /**
+     * @brief 直接写入搜索框内容并立即生效
+     *
+     * 顶栏全局搜索跳到「某个设置项」时用它回填关键词：页面按这个词过滤，
+     * 用户也能在搜索框里看到并一键清空。
+     */
+    void setSearchQuery(const QString &query);
 
     /** 悬浮气泡面板的固定宽度 */
     static constexpr int kWidth = 240;

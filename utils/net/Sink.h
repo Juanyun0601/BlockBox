@@ -20,6 +20,12 @@ public: /* methods */
     virtual JobStatus finalize(QNetworkReply & reply) = 0;
     virtual bool hasLocalData() = 0;
 
+    /**
+     * 丢弃已经写入的半成品数据（默认什么都不做）。
+     * 跟随重定向时由 Download 调用：上一跳的响应体不能算进目标文件。
+     */
+    virtual void discardPartialData() {}
+
     void addValidator(Validator * validator)
     {
         if(validator)

@@ -30,6 +30,8 @@
 #include <cstdio>
 
 #define private public
+
+#include "components/CommandBuilderDialog.h"
 #include "components/InstanceAssistantWindow.h"
 #undef private
 
@@ -589,6 +591,111 @@ int main(int argc, char *argv[])
     window->m_commandInput->setText(QStringLiteral("填充 石头"));
     waitMs(300);
     shot(window, QStringLiteral("command_warning"));
+
+    // ---- 12.7 分类筛选条 + 候选徽章 + 可视化拼装器 ----
+    logLine(QStringLiteral("\n[12.7] 分类筛选与拼装器"));
+    window->switchToTab(2);
+    waitMs(300);
+    window->m_commandInput->clear();
+    window->m_commandInput->setText(QString());
+    waitMs(200);
+    pump();
+    logLine(QStringLiteral("browse: chips=%1 candidates=%2")
+                .arg(window->m_categoryChips.size())
+                .arg(window->m_completionList->count()));
+    {
+        int iconCount = 0;
+        for (int i = 0; i < window->m_completionList->count(); ++i)
+            if (!window->m_completionList->item(i)->icon().isNull())
+                ++iconCount;
+        logLine(QStringLiteral("browse icons=%1/%2").arg(iconCount)
+                    .arg(window->m_completionList->count()));
+        // 候选文本前 3 条（应为按分类归组后的「传送」类）
+        for (int i = 0; i < qMin(3, window->m_completionList->count()); ++i)
+            logLine(QStringLiteral("  #%1 [%2]").arg(i)
+                        .arg(oneline(window->m_completionList->item(i)->text())));
+    }
+    shot(window, QStringLiteral("command_browse"));
+
+    if (window->m_categoryChips.size() > 1)
+    {
+        window->m_categoryChips.at(1)->click();
+        waitMs(200);
+        pump();
+        logLine(QStringLiteral("chip filter: active=[%1] candidates=%2")
+                    .arg(window->m_activeCategory)
+                    .arg(window->m_completionList->count()));
+        shot(window, QStringLiteral("command_chip_filter"));
+        window->m_categoryChips.at(1)->click(); // 再点一次回到全部
+        waitMs(200);
+        logLine(QStringLiteral("chip reset: active=[%1] candidates=%2")
+                    .arg(window->m_activeCategory)
+                    .arg(window->m_completionList->count()));
+    }
+
+    // 拼装器：直接构造（非模态 exec），截选指令页与拼装页
+    {
+        CommandBuilderDialog builder(window->m_commandDb, window->m_blockRegistry,
+                                     window->m_commandContext, window);
+        builder.show();
+        waitMs(400);
+        pump();
+        shot(&builder, QStringLiteral("builder_pick"));
+        logLine(QStringLiteral("builder pick: list=%1 stack=%2")
+                    .arg(builder.m_commandList->count()).arg(builder.m_stack->currentIndex()));
+
+        bool filled = false;
+        const auto give = window->m_commandDb->findCommandByEnglish(QStringLiteral("give"));
+        if (give.has_value())
+        {
+            builder.selectCommand(give.value());
+            waitMs(250);
+            pump();
+            logLine(QStringLiteral("builder build: page=%1 params=%2")
+                        .arg(builder.m_stack->currentIndex()).arg(builder.m_rows.size()));
+            shot(&builder, QStringLiteral("builder_give"));
+
+            // 填参数：物品选「钻石剑」，数量 1（物品下拉文本量小，直接 setEditText）
+            QString assembledBySignal;
+            QObject::connect(&builder, &CommandBuilderDialog::commandAssembled,
+                             &builder, [&](const QString &cn, const QString &en, const QString &) {
+                                 assembledBySignal = cn + QStringLiteral(" => ") + en;
+                             });
+            for (const auto &row : builder.m_rows)
+            {
+                if (auto *combo = qobject_cast<QComboBox *>(row.editor))
+                {
+                    if (row.param.type == QStringLiteral("item"))
+                        combo->setEditText(QStringLiteral("钻石剑"));
+                }
+                else if (auto *edit = qobject_cast<QLineEdit *>(row.editor))
+                {
+                    if (row.param.type == QStringLiteral("int"))
+                        edit->setText(QStringLiteral("1"));
+                }
+            }
+            waitMs(200);
+            pump();
+            logLine(QStringLiteral("preview text=[%1]").arg(oneline(builder.m_lastAssembled)));
+            logLine(QStringLiteral("fillBtn enabled=%1").arg(builder.m_fillBtn->isEnabled()));
+            if (builder.m_fillBtn->isEnabled())
+            {
+                // 直接走主窗口的回填方法（与 showCommandBuilderDialog 内部连接的同一个槽）
+                window->applyAssembledCommand(builder.m_currentCmd.chinese.value(0)
+                                                  + QStringLiteral(" 钻石剑 1"),
+                                              builder.m_lastAssembled, QString());
+                waitMs(250);
+                pump();
+                logLine(QStringLiteral("assembled signal=[%1]").arg(oneline(assembledBySignal)));
+                logLine(QStringLiteral("after fill: input=[%1] output=[%2] copyBtn=%3")
+                            .arg(oneline(window->m_commandInput->text()),
+                                 oneline(window->m_englishOutput->text()))
+                            .arg(window->m_copyBtn->isEnabled() ? 1 : 0));
+                filled = true;
+            }
+        }
+        logLine(QStringLiteral("builder flow ok=%1").arg(filled ? 1 : 0));
+    }
 
     // ---- 13. 快速切换 / 收起时关闭 ----    logLine(QStringLiteral("\n[13] 压力与收起后关闭"));
     for (int i = 0; i < 240; ++i)

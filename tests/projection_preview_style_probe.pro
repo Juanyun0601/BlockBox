@@ -38,6 +38,7 @@ SOURCES += projection_preview_style_probe.cpp \
     $$ROOT/utils/Schematic/InstanceTextureLoader.cpp \
     $$ROOT/utils/Schematic/InstanceEntityTextures.cpp \
     $$ROOT/utils/Schematic/EntityModelLoader.cpp \
+    $$ROOT/utils/Schematic/ChestModel.cpp \
     $$ROOT/utils/Schematic/BlockShapeLoader.cpp
 
 HEADERS += \
@@ -61,6 +62,7 @@ HEADERS += \
     $$ROOT/utils/Schematic/InstanceTextureLoader.h \
     $$ROOT/utils/Schematic/InstanceEntityTextures.h \
     $$ROOT/utils/Schematic/EntityModelLoader.h \
+    $$ROOT/utils/Schematic/ChestModel.h \
     $$ROOT/utils/Schematic/BlockShapeLoader.h
 
 MOC_DIR     = .moc

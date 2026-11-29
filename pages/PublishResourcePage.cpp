@@ -45,7 +45,7 @@ void PublishResourcePage::buildUi()
     layout->addWidget(pageTitle);
 
     auto *subtitle = new QLabel(
-        tr("先选资源类型：模组、资源包等会带你前往对应平台发布；插件与投影是站内发布，可直接在这里上传分享"),
+        tr("先选资源类型：模组、资源包等会带你前往对应平台发布；插件直接在站内上传，投影可以自己选发到方块盒子还是拾木空间"),
         content);
     subtitle->setObjectName(QStringLiteral("resourcesPageSubtitle"));
     subtitle->setWordWrap(true);
@@ -83,7 +83,7 @@ void PublishResourcePage::buildUi()
     layout->addStretch(1);
 
     auto *hint = new QLabel(
-        tr("插件会发布到社区的「插件分享」板块，要上传 .BlockBox 插件包；投影会发布到「投影分享」板块，要上传投影文件；只想交流讨论的话，发帖时选对应板块即可。"),
+        tr("插件会发布到社区的「插件分享」板块，要上传 .BlockBox 插件包；投影选「方块盒子」就发到「投影分享」板块，选「拾木空间」则在浏览器里发布。只想交流讨论的话，发帖时选对应板块即可。"),
         content);
     hint->setObjectName(QStringLiteral("forumMuted"));
     hint->setWordWrap(true);

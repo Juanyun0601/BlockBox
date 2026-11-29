@@ -190,6 +190,10 @@ void BackgroundWidget::setPanoramaSource(const QString &scene, const QString &di
 // 旋转全景来源：内置场景优先，未选场景时回退到自定义图片，都没有则用默认场景
 void BackgroundWidget::applyRotatingSource()
 {
+    // 场景/图片来源变了，兜底静态图的缩放缓存必须作废
+    m_rotatingScaled = QPixmap();
+    m_rotatingScaledForSize = QSize();
+    m_rotatingScaledDpr = 0.0;
     if (!m_panoramaScene.isEmpty()) {
         // 场景素材可能还在下载：目录为空时渲染器自己会判空，外层用静态图/深色兜底
         m_panorama->setScene(m_panoramaScene, m_panoramaDir);
@@ -271,6 +275,7 @@ void BackgroundWidget::setBlurRadius(int radius)
         if (!m_originalPixmap.isNull()) {
             QImage img = m_originalPixmap.toImage();
             m_pixmap = QPixmap::fromImage(blurImage(img, radius));
+            invalidateScaledCache();
             if (m_mode == Image || m_mode == Rotating || m_mode == Bing)
                 update();
         }
@@ -279,6 +284,7 @@ void BackgroundWidget::setBlurRadius(int radius)
 
 void BackgroundWidget::updatePixmap()
 {
+    invalidateScaledCache();
     if (m_imagePath.isEmpty()) {
         m_originalPixmap = QPixmap();
         m_pixmap = QPixmap();
@@ -292,6 +298,53 @@ void BackgroundWidget::updatePixmap()
     }
     QImage img = m_originalPixmap.toImage();
     m_pixmap = QPixmap::fromImage(blurImage(img, m_blurRadius));
+}
+
+namespace {
+
+/**
+ * 取「按控件尺寸 + 屏幕缩放」缩放好的底图。
+ * 尺寸和 DPR 都没变时直接复用上一次的结果：壁纸铺满整个主窗口，
+ * 切页有 350ms 淡入淡出、缩放窗口时每帧都会重绘，逐帧平滑缩放原图非常贵。
+ */
+QPixmap *cachedScaledPixmap(const QPixmap &source, const QSize &logicalSize, qreal dpr,
+                            QPixmap &cache, QSize &cachedSize, qreal &cachedDpr)
+{
+    if (source.isNull() || logicalSize.isEmpty())
+        return nullptr;
+
+    if (!cache.isNull() && cachedSize == logicalSize && qFuzzyCompare(cachedDpr, dpr))
+        return &cache;
+
+    const QSize pixelSize(qMax(1, qRound(logicalSize.width() * dpr)),
+                          qMax(1, qRound(logicalSize.height() * dpr)));
+    QPixmap scaled = source.scaled(pixelSize, Qt::KeepAspectRatioByExpanding,
+                                   Qt::SmoothTransformation);
+    if (scaled.isNull())
+        return nullptr;
+    scaled.setDevicePixelRatio(dpr);
+    cache = scaled;
+    cachedSize = logicalSize;
+    cachedDpr = dpr;
+    return &cache;
+}
+
+} // namespace
+
+QPixmap *BackgroundWidget::scaledBackground()
+{
+    return cachedScaledPixmap(m_pixmap, size(), devicePixelRatioF(),
+                              m_scaledCache, m_scaledForSize, m_scaledDpr);
+}
+
+void BackgroundWidget::invalidateScaledCache()
+{
+    m_scaledCache = QPixmap();
+    m_scaledForSize = QSize();
+    m_scaledDpr = 0.0;
+    m_rotatingScaled = QPixmap();
+    m_rotatingScaledForSize = QSize();
+    m_rotatingScaledDpr = 0.0;
 }
 
 static void boxBlurHorizontal(const QImage &src, QImage &dst, int radius)
@@ -404,11 +457,12 @@ void BackgroundWidget::paintEvent(QPaintEvent *event)
 
     case Image:
     case Bing:
-        if (!m_pixmap.isNull()) {
-            QPixmap scaled = m_pixmap.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-            int x = (width() - scaled.width()) / 2;
-            int y = (height() - scaled.height()) / 2;
-            painter.drawPixmap(x, y, scaled);
+        if (QPixmap *scaled = scaledBackground()) {
+            // scaled 带 devicePixelRatio，画的时候按逻辑像素算尺寸与居中偏移
+            const qreal dpr = scaled->devicePixelRatio();
+            const int w = qRound(scaled->width() / dpr);
+            const int h = qRound(scaled->height() / dpr);
+            painter.drawPixmap((width() - w) / 2, (height() - h) / 2, *scaled);
         }
         break;
 
@@ -433,11 +487,13 @@ void BackgroundWidget::paintEvent(QPaintEvent *event)
                 // 还没有可用素材（或素材损坏）：用静态全景兜底，绝不露出黑底
                 m_rotateDrewOnce = false;
                 const QPixmap backdrop = rotatingPreview();
-                if (!backdrop.isNull()) {
-                    const QPixmap scaled = backdrop.scaled(size(), Qt::KeepAspectRatioByExpanding,
-                                                           Qt::SmoothTransformation);
-                    painter.drawPixmap((width() - scaled.width()) / 2,
-                                       (height() - scaled.height()) / 2, scaled);
+                if (QPixmap *scaled = cachedScaledPixmap(backdrop, size(), devicePixelRatioF(),
+                                                         m_rotatingScaled, m_rotatingScaledForSize,
+                                                         m_rotatingScaledDpr)) {
+                    const qreal dpr = scaled->devicePixelRatio();
+                    const int w = qRound(scaled->width() / dpr);
+                    const int h = qRound(scaled->height() / dpr);
+                    painter.drawPixmap((width() - w) / 2, (height() - h) / 2, *scaled);
                 } else {
                     painter.fillRect(rect(), QColor(15, 23, 42));
                 }

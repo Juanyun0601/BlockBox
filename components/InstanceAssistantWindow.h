@@ -37,6 +37,7 @@ class QPaintEvent;
 class QParallelAnimationGroup;
 
 class AiChatPage;
+class CommandBuilderDialog;
 class GameAchievementWatcher;
 class InstanceHomePage;
 class InstanceJavaDownloadPage;
@@ -267,6 +268,18 @@ private:
     /** @brief 重新加载内置数据库 + 所有已启用指令包 */
     void reloadCommandDatabase();
 
+    /** @brief 应用分类筛选：category 为空表示全部（快捷指令页筛选条） */
+    void applyCategoryFilter(const QString &category);
+    /** @brief 打开可视化指令拼装器对话框，拼装结果回填输入/输出框 */
+    void showCommandBuilderDialog();
+    /**
+     * @brief 接收拼装器的拼装结果：中文句进输入框、英文指令进输出框并记入历史
+     *
+     * 提成独立方法便于探针直接验证回填路径（含防抖防护）。
+     */
+    void applyAssembledCommand(const QString &chineseSentence, const QString &englishCommand,
+                               const QString &description);
+
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -346,6 +359,9 @@ private:
     QPushButton *m_historyBtn;       ///< 历史记录按钮（点击弹出对话框）
     QPushButton *m_packBtn;          ///< 指令包管理按钮
     QPushButton *m_presetBtn;        ///< 句子预设按钮（点击弹出按分类分组的预设菜单）
+    QPushButton *m_buildBtn;         ///< 可视化指令拼装按钮（打开拼装器对话框）
+    QList<QPushButton *> m_categoryChips; ///< 分类筛选条按钮（index 0 = 全部，其余对应 CommandCategories::allCategories()）
+    QString m_activeCategory;        ///< 当前筛选分类（空 = 全部）
 
     // ---- 快捷指令核心模块 ----
     CommandDatabase *m_commandDb;    ///< 指令数据库

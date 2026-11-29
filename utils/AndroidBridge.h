@@ -14,6 +14,13 @@
 #pragma once
 
 #include <QString>
+#include <QtGlobal>
+
+#include <functional>
+
+QT_BEGIN_NAMESPACE
+class QPixmap;
+QT_END_NAMESPACE
 
 namespace AndroidBridge
 {
@@ -95,5 +102,45 @@ bool isAppInstalled(const QString &packageName);
  * @return 未安装、URI 组装失败或 Intent 被拒绝时返回 false，由调用方回退
  */
 bool openPathWith(const QString &packageName, const QString &path, const QString &mimeType);
+
+/**
+ * @brief 安卓桌面快捷启动：把一个目标固定到手机桌面（系统 ShortcutManager）
+ *
+ * 系统会先弹确认框，用户点「添加」后桌面出现带图标的快捷方式；快捷方式的
+ * Intent 携带 @p payloadJson（extra blockbox.quicklaunch）拉起应用，C++ 侧
+ * 经 takePendingQuickLaunchPayload（冷启动）或 setQuickLaunchPayloadHandler
+ * 注册的回调（应用已运行，singleTop onNewIntent）收到同一份载荷。
+ *
+ * @param shortcutId  稳定 ID：同 ID 重新发送会更新桌面上已有的快捷方式
+ * @param label       桌面图标下显示的名字
+ * @param payloadJson 快捷启动载荷 JSON（与 .blockbox 文件载荷同一格式）
+ * @param icon        桌面图标（存档封面 / 服务器图标），为空时用应用图标兜底
+ * @return 是否成功发起固定请求（系统确认框应当已弹出）。
+ *         系统版本低于 Android 8.0 或桌面不支持时返回 false 并给出原因。
+ */
+bool requestHomeScreenShortcut(const QString &shortcutId, const QString &label,
+                               const QString &payloadJson, const QPixmap &icon,
+                               QString *errorMessage = nullptr);
+
+/**
+ * @brief 取走冷启动时暂存的快捷启动载荷（点桌面快捷方式拉起应用的那次）
+ *
+ * 冷启动路径上 Qt 还没就绪，Java 侧先把载荷存了起来；启动流程完成、
+ * 主窗口就绪后调这个接口取走处理。取走即清空，保证只处理一次。
+ * 应用已运行（onNewIntent）的载荷不走这里，直接经 handler 回调送达。
+ */
+QString takePendingQuickLaunchPayload();
+
+/** 快捷启动载荷回调：收到快捷方式 Intent 里的载荷 JSON（Qt 主线程调用） */
+using QuickLaunchPayloadHandler = std::function<void(const QString &payloadJson)>;
+
+/**
+ * @brief 注册热启动（应用运行中再次点桌面快捷方式）的载荷回调
+ *
+ * 内部在 com/blockbox/launcher/BlockBoxBridge 上注册 native
+ * dispatchQuickLaunchPayload：Android UI 线程触发，自动转投 Qt 主线程
+ * 后调用 @p handler（载荷 JSON）。应用生命周期内注册一次即可。
+ */
+void setQuickLaunchPayloadHandler(QuickLaunchPayloadHandler handler);
 
 } // namespace AndroidBridge

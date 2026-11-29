@@ -69,6 +69,9 @@ public:
 
     bool isValid() const { return !m_atlas.isNull() && m_textureCount > 0; }
 
+    /** 当前图集对应的客户端 jar 绝对路径（未加载成功时为空） */
+    QString jarPath() const { return m_cacheKey; }
+
     /** 构建好的图集图像（32 位 RGB） */
     QImage atlasImage() const { return m_atlas; }
 

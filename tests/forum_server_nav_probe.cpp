@@ -1,12 +1,14 @@
 /**
  * @file   forum_server_nav_probe.cpp
- * @brief  服务器导航板块「来源」设置探针：真实页面 + 真实主题 QSS，截图核对排版
+ * @brief  服务器导航 / 网站导航板块探针：真实页面 + 真实主题 QSS，截图核对排版
  *
- * 不启动 MainWindow、不联网：直接把论坛帖和 Modrinth 服务器注入列表，
- * 核对三件事：
+ * 不启动 MainWindow、不联网：直接把论坛帖和 Modrinth 服务器注入列表，核对：
  *   1. 地址抠取（IP / 域名 / 带端口 / 中文标签 / 纯链接不算）；
  *   2. 来源下拉只有全部源 / 方块盒子源 / Modrinth 源三项，切换后列表跟着变；
- *   3. 合并列表的小标题、地址行、复制按钮、分页在亮 / 暗主题下都排得下。
+ *   3. 卡片与「下载模组」等页的模组卡片同款：列表项 modCardListItem、
+ *      瀑布流 contentCard，名称 / 芯片 / 图标按钮都在；
+ *   4. 列表 / 瀑布流两种视图都能切、都能把两个来源排出来；
+ *   5. 网站导航板块同样用模组卡片（列表项 + 瀑布流）。
  *
  * 输出：.tmp_forum_nav_probe/probe_out/forum_nav_*.png
  * 退出码 0 = 全部断言通过。
@@ -16,17 +18,21 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFontDatabase>
 #include <QImage>
 #include <QLabel>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
 #include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <cstdio>
 
+#include "components/ContentViewSwitch.h"
 #include "components/ForumKit.h"
 #include "utils/ForumContentService.h"
 #include "utils/StyleKit.h"
@@ -67,6 +73,8 @@ void pump()
         QCoreApplication::processEvents();
     // 列表重建走 deleteLater：探针要显式把延迟删除跑掉，否则旧行还在树里
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    for (int i = 0; i < 3; ++i)
+        QCoreApplication::processEvents();
 }
 
 /** 页面上某个 objectName 的标签文字合集 */
@@ -79,31 +87,27 @@ QStringList labelTexts(QWidget *root, const QString &objectName)
     return texts;
 }
 
-int buttonCount(QWidget *root, const QString &text)
+int widgetCount(QWidget *root, const QString &objectName)
 {
-    int count = 0;
-    const auto buttons = root->findChildren<QPushButton *>();
-    for (const QPushButton *button : buttons)
-    {
-        if (button->text() == text)
-            ++count;
-    }
-    return count;
+    return root->findChildren<QWidget *>(objectName).count();
 }
 
 ForumThreadInfo makeNavThread(int id, const QString &title, const QString &address,
-                              const QString &author, int comments, int views, qint64 minutesAgo)
+                              const QString &author, int comments, int views, qint64 minutesAgo,
+                              const QString &kind = QStringLiteral("server"))
 {
     ForumThreadInfo info;
     info.id = id;
     info.title = title;
-    info.boardSlug = QStringLiteral("server-nav");
-    info.boardName = QStringLiteral("服务器导航");
+    info.boardSlug = kind == QStringLiteral("server") ? QStringLiteral("server-nav")
+                                                      : QStringLiteral("website-nav");
+    info.boardName = kind == QStringLiteral("server") ? QStringLiteral("服务器导航")
+                                                      : QStringLiteral("网站导航");
     info.authorName = author;
     info.comments = comments;
     info.views = views;
     info.lastPostAt = QDateTime::currentSecsSinceEpoch() - minutesAgo * 60;
-    info.navigation.kind = QStringLiteral("server");
+    info.navigation.kind = kind;
     info.navigation.url = address;
     return info;
 }
@@ -122,6 +126,14 @@ ModInfo makeServer(const QString &id, const QString &name, const QString &descri
     info.pageUrl = QStringLiteral("https://modrinth.com/server/%1").arg(id);
     return info;
 }
+
+/** 把页面上的卡片数量 / 名称一起打出来，失败时好定位 */
+void reportCards(ForumThreadListPage *page, const char *label)
+{
+    fprintf(stderr, "[probe] %s：modCardListItem=%d contentCard=%d\n", label,
+            widgetCount(page, QStringLiteral("modCardListItem")),
+            widgetCount(page, QStringLiteral("contentCard")));
+}
 } // namespace
 
 int main(int argc, char *argv[])
@@ -130,6 +142,29 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("BlockBoxServerNavProbe"));
     app.setOrganizationName(QStringLiteral("BlockBoxProbe"));
+
+    // offscreen / 无字体环境下中文会画成方框：探针里手动挂一份系统字体
+    for (const QString &fontFile : {QStringLiteral("C:/Windows/Fonts/msyh.ttc"),
+                                    QStringLiteral("C:/Windows/Fonts/simhei.ttf")})
+    {
+        if (QFile::exists(fontFile))
+        {
+            QFontDatabase::addApplicationFont(fontFile);
+            QFont font = app.font();
+            font.setFamily(QStringLiteral("Microsoft YaHei"));
+            app.setFont(font);
+            break;
+        }
+    }
+
+    // 视图偏好是持久化的：探针自己定，不受上一次跑的结果影响
+    QSettings settings;
+    settings.setValue(ContentViewSwitch::persistedKey(QStringLiteral("forum_thread_flow:server-nav")),
+                      int(ContentViewSwitch::List));
+    settings.setValue(ContentViewSwitch::persistedKey(QStringLiteral("forum_thread_flow:website-nav")),
+                      int(ContentViewSwitch::List));
+    settings.sync();
+
     ThemeManager::instance()->loadTheme(ThemeManager::LightTheme);
 
     QDir().mkpath(QStringLiteral(".tmp_forum_nav_probe/probe_out"));
@@ -185,6 +220,9 @@ int main(int argc, char *argv[])
                                      && page->m_sourceCombo->itemText(1) == QStringLiteral("方块盒子源"));
     expect("第三项是 Modrinth 源", page->m_sourceCombo
                                        && page->m_sourceCombo->itemText(2) == QStringLiteral("Modrinth 源"));
+    expect("服务器导航有列表 / 瀑布流切换", page->m_viewSwitch != nullptr);
+    expect("服务器导航默认列表视图",
+           page->m_viewSwitch && page->m_viewSwitch->viewMode() == ContentViewSwitch::List);
 
     // 注入两个来源的数据（不联网）
     QVector<ForumThreadInfo> threads;
@@ -217,61 +255,112 @@ int main(int argc, char *argv[])
     host->show();
     pump();
 
-    // ── 3. 全部源：两部分都在，小标题 + 地址行 + 复制按钮 ──
+    // ── 3. 列表视图（默认）：卡片与模组列表卡同款 ──
     page->m_serverSource = int(ForumThreadListPage::SourceAll);
     page->finishLoad();
     pump();
+    reportCards(page, "全部源 / 列表");
 
     const QStringList sections = labelTexts(page, QStringLiteral("forumSectionTitle"));
     expect("全部源有两个来源小标题", sections.size() == 2);
     expect("小标题写着方块盒子源", sections.contains(QStringLiteral("方块盒子源")));
     expect("小标题写着 Modrinth 源", sections.contains(QStringLiteral("Modrinth 源")));
-    expect("论坛服务器地址显示在行里",
-           labelTexts(page, QStringLiteral("forumMuted")).contains(QStringLiteral("mc.example.cn:25565")));
-    expect("两个来源各有复制地址按钮（论坛 2 + Modrinth 2）",
-           buttonCount(page, QStringLiteral("复制地址")) == 4);
-    expect("Modrinth 行有「在 Modrinth 查看」", buttonCount(page, QStringLiteral("在 Modrinth 查看")) == 2);
+
+    expect("列表：4 台服务器 4 张模组卡片",
+           widgetCount(page, QStringLiteral("modCardListItem")) == 4);
+    expect("列表：没有瀑布流卡片", widgetCount(page, QStringLiteral("contentCard")) == 0);
+    expect("列表：卡片名称用 modCardName",
+           labelTexts(page, QStringLiteral("modCardName")).size() == 4);
+    expect("列表：卡片有信息芯片", labelTexts(page, QStringLiteral("modChip")).size() >= 8);
+    expect("列表：每张卡两个图标按钮",
+           widgetCount(page, QStringLiteral("modCardActionBtn")) == 8);
+    expect("列表：芯片标出来源",
+           labelTexts(page, QStringLiteral("modChip")).contains(QStringLiteral("方块盒子"))
+               && labelTexts(page, QStringLiteral("modChip")).contains(QStringLiteral("Modrinth")));
+
+    const QStringList descs = labelTexts(page, QStringLiteral("contentCardDesc"));
+    expect("列表：论坛服务器地址显示在卡片上", descs.contains(QStringLiteral("mc.example.cn:25565")));
+    expect("列表：Modrinth 地址来自批量正文",
+           descs.contains(QStringLiteral("play.aero.example.com:25565")));
     expect("分页取两个来源的较大页数", page->m_pager->totalPages() == 127);
     expect("状态行写着两个来源的数量",
            page->m_statusLabel && page->m_statusLabel->text().contains(QStringLiteral("Modrinth 源 2 台")));
-    expect("地址来自批量正文（play.aero...）",
-           labelTexts(page, QStringLiteral("forumMuted")).contains(QStringLiteral("play.aero.example.com:25565")));
-    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_all_light.png"));
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_list_light.png"));
+
+    // ── 4. 切到瀑布流：同一批数据换成模组瀑布流卡 ──
+    page->m_viewSwitch->setViewMode(ContentViewSwitch::Masonry);
+    pump();
+    reportCards(page, "全部源 / 瀑布流");
+
+    expect("瀑布流：4 台服务器 4 张瀑布流卡片",
+           widgetCount(page, QStringLiteral("contentCard")) == 4);
+    expect("瀑布流：列表卡片已全部移除",
+           widgetCount(page, QStringLiteral("modCardListItem")) == 0);
+    expect("瀑布流：卡片有封面 banner", widgetCount(page, QStringLiteral("contentCardBanner")) == 4);
+    expect("瀑布流：卡片名称用 contentCardName",
+           labelTexts(page, QStringLiteral("contentCardName")).size() == 4);
+    expect("瀑布流：卡片有信息芯片", labelTexts(page, QStringLiteral("contentChip")).size() >= 8);
+    expect("瀑布流：卡片有图标按钮",
+           widgetCount(page, QStringLiteral("contentCardActionBtn")) >= 8);
+    expect("瀑布流：两个来源的小标题不再重复出现",
+           labelTexts(page, QStringLiteral("forumSectionTitle")).isEmpty());
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_masonry_light.png"));
 
     // 暗色主题：文字 / 边框不能糊
     ThemeManager::instance()->loadTheme(ThemeManager::DarkTheme);
     restyleHost();
     page->finishLoad();
     pump();
-    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_all_dark.png"));
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_masonry_dark.png"));
+    page->m_viewSwitch->setViewMode(ContentViewSwitch::List);
+    pump();
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_list_dark.png"));
     ThemeManager::instance()->loadTheme(ThemeManager::LightTheme);
     restyleHost();
+    pump();
 
-    // ── 4. 只看 Modrinth 源：论坛帖不该掺进来 ──
+    // ── 5. 只看 Modrinth 源：论坛帖不该掺进来 ──
     page->m_serverSource = int(ForumThreadListPage::SourceModrinth);
     page->finishLoad();
     pump();
+    const QStringList modrinthNames = labelTexts(page, QStringLiteral("modCardName"));
     expect("Modrinth 源不显示来源小标题",
            labelTexts(page, QStringLiteral("forumSectionTitle")).isEmpty());
     expect("Modrinth 源不显示论坛帖子",
-           !labelTexts(page, QStringLiteral("forumRowTitle")).contains(QStringLiteral("周末生存服 · 一起盖房子")));
+           !modrinthNames.contains(QStringLiteral("周末生存服 · 一起盖房子")));
     expect("Modrinth 源仍有两台服务器",
-           labelTexts(page, QStringLiteral("forumRowTitle")).contains(QStringLiteral("Aero SMP")));
+           widgetCount(page, QStringLiteral("modCardListItem")) == 2
+               && modrinthNames.contains(QStringLiteral("Aero SMP")));
     expect("Modrinth 源分页是 Modrinth 的页数", page->m_pager->totalPages() == 127);
     savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_modrinth.png"));
 
-    // ── 5. 只看方块盒子源：Modrinth 卡片不该出现 ──
+    // ── 6. 只看方块盒子源：Modrinth 卡片不该出现 ──
     page->m_serverSource = int(ForumThreadListPage::SourceBlockBox);
     page->finishLoad();
     pump();
     expect("方块盒子源不显示 Modrinth 卡片",
-           !labelTexts(page, QStringLiteral("forumRowTitle")).contains(QStringLiteral("Aero SMP")));
-    expect("方块盒子源有论坛帖", buttonCount(page, QStringLiteral("复制地址")) == 2);
-    expect("方块盒子源没有再查看 Modrinth 的按钮",
-           buttonCount(page, QStringLiteral("在 Modrinth 查看")) == 0);
+           !labelTexts(page, QStringLiteral("modCardName")).contains(QStringLiteral("Aero SMP")));
+    expect("方块盒子源有两台论坛服务器",
+           widgetCount(page, QStringLiteral("modCardListItem")) == 2);
     savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_forum.png"));
 
-    // ── 6. 全空：给出「还没有人分享」的提示而不是白屏 ──
+    // ── 7. 窄窗口：来源下拉 + 排序 + 视图切换 + 模组卡片别挤爆 ──
+    page->m_serverSource = int(ForumThreadListPage::SourceAll);
+    page->finishLoad();
+    pump();
+    host->resize(760, 900);
+    pump();
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_server_narrow.png"));
+    page->m_viewSwitch->setViewMode(ContentViewSwitch::Masonry);
+    pump();
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_server_narrow_masonry.png"));
+    expect("窄窗口瀑布流：卡片仍是瀑布流卡",
+           widgetCount(page, QStringLiteral("contentCard")) == 4);
+    page->m_viewSwitch->setViewMode(ContentViewSwitch::List);
+    host->resize(1180, 940);
+    pump();
+
+    // ── 8. 全空：给出「还没有人分享」的提示而不是白屏 ──
     page->m_serverSource = int(ForumThreadListPage::SourceAll);
     page->m_forumThreads.clear();
     page->m_modrinthServers.clear();
@@ -284,23 +373,68 @@ int main(int argc, char *argv[])
             hasEmptyHint = true;
     }
     expect("全空时有占位提示", hasEmptyHint);
+    expect("全空时不留卡片",
+           widgetCount(page, QStringLiteral("modCardListItem")) == 0
+               && widgetCount(page, QStringLiteral("contentCard")) == 0);
     savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_empty.png"));
 
-    // ── 7. 窄窗口：来源下拉 + 排序按钮别把表头挤爆 ──
-    page->m_forumThreads = threads;
-    page->m_modrinthServers = servers;
+    // ── 9. 网站导航板块：同样是模组卡片 + 列表 / 瀑布流切换 ──
+    page->m_boardSlug = QStringLiteral("website-nav");
+    page->m_boardName = QStringLiteral("网站导航");
+    page->m_serverSource = int(ForumThreadListPage::SourceAll);
+    page->renderHeader();
+    QVector<ForumThreadInfo> websites;
+    websites << makeNavThread(201, QStringLiteral("Minecraft Wiki · 全版本资料站"),
+                              QStringLiteral("https://zh.minecraft.wiki"), QStringLiteral("阿草"), 12, 900, 30,
+                              QStringLiteral("website"));
+    websites << makeNavThread(202, QStringLiteral("MCBBS 存档站 · 建筑作品集"),
+                              QStringLiteral("https://archives.example.com/mc"), QStringLiteral("小林"), 4, 210, 700,
+                              QStringLiteral("website"));
+    page->m_forumThreads = websites;
+    page->m_modrinthServers.clear();
+    page->m_forumDone = true;
+    page->m_modrinthDone = true;
+    page->m_totalPages = 1;
+    page->m_page = 1;
+    page->m_viewSwitch->setViewMode(ContentViewSwitch::List);
     page->finishLoad();
     pump();
+    reportCards(page, "网站导航 / 列表");
+
+    expect("网站导航也有视图切换", page->m_viewSwitch != nullptr);
+    expect("网站导航列表：两张模组卡片",
+           widgetCount(page, QStringLiteral("modCardListItem")) == 2);
+    expect("网站导航列表：网址显示在卡片上",
+           labelTexts(page, QStringLiteral("contentCardDesc")).contains(QStringLiteral("https://zh.minecraft.wiki")));
+    expect("网站导航列表：芯片写「网站」",
+           labelTexts(page, QStringLiteral("modChip")).contains(QStringLiteral("网站")));
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_website_list.png"));
+
+    page->m_viewSwitch->setViewMode(ContentViewSwitch::Masonry);
+    pump();
+    reportCards(page, "网站导航 / 瀑布流");
+    expect("网站导航瀑布流：两张瀑布流卡片",
+           widgetCount(page, QStringLiteral("contentCard")) == 2);
+    expect("网站导航瀑布流：卡片有封面 banner",
+           widgetCount(page, QStringLiteral("contentCardBanner")) == 2);
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_website_masonry.png"));
+
+    // ── 10. 窄窗口：表头来源下拉 + 排序 + 视图切换别把卡片挤爆 ──
+    page->m_viewSwitch->setViewMode(ContentViewSwitch::List);
     host->resize(760, 900);
     pump();
-    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_narrow.png"));
+    savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_website_narrow.png"));
     host->resize(1180, 940);
     pump();
 
-    // ── 8. 真实联网（可选）：PROBE_NETWORK=1 时确认 Modrinth 整条链路能用 ──
+    // ── 11. 真实联网（可选）：PROBE_NETWORK=1 时确认 Modrinth 整条链路能用 ──
     if (qEnvironmentVariableIsSet("PROBE_NETWORK"))
     {
+        page->m_mode = ForumThreadListPage::BoardMode;
+        page->m_boardSlug = QStringLiteral("server-nav");
+        page->m_boardName = QStringLiteral("服务器导航");
         page->m_serverSource = int(ForumThreadListPage::SourceModrinth);
+        page->renderHeader();
         page->loadPage(1);
         QElapsedTimer timer;
         timer.start();
@@ -317,7 +451,7 @@ int main(int argc, char *argv[])
                    && page->m_modrinthServers.first().pageUrl.contains(QStringLiteral("/server/")));
         expect("联网：卡片图标地址非空",
                !page->m_modrinthServers.isEmpty()
-               && !page->m_modrinthServers.first().iconUrl.isEmpty());
+                   && !page->m_modrinthServers.first().iconUrl.isEmpty());
         int withAddress = 0;
         for (const ModInfo &server : page->m_modrinthServers)
         {
@@ -334,31 +468,53 @@ int main(int argc, char *argv[])
         expect("联网：状态行写明了总数",
                page->m_statusLabel && page->m_statusLabel->text().contains(QStringLiteral("Modrinth")));
 
-        // 图标是异步下载的：等第一张图落地再截图，否则看着像空占位
+        // 图标是异步下载的：等第一张真图落地再截图，否则看着像空占位
         QElapsedTimer iconTimer;
         iconTimer.start();
         while (iconTimer.elapsed() < 10000)
         {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
             QThread::msleep(30);
-            const auto iconLabels = host->findChildren<QLabel *>(QStringLiteral("forumAvatar"));
-            bool anyPixmap = false;
-            for (const QLabel *label : iconLabels)
+            bool anyCover = false;
+            for (const QLabel *label : host->findChildren<QLabel *>(QStringLiteral("modCardIcon")))
             {
-                const QPixmap pixmap = label->pixmap();
-                if (!pixmap.isNull())
+                if (label->property("navCover").toBool())
                 {
-                    anyPixmap = true;
+                    anyCover = true;
                     break;
                 }
             }
-            if (anyPixmap)
+            if (anyCover)
                 break;
         }
-        savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_online.png"));
+        fprintf(stderr, "[probe] 图标下载等了 %lld ms\n", iconTimer.elapsed());
+        savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_online_list.png"));
+        page->m_viewSwitch->setViewMode(ContentViewSwitch::Masonry);
+        pump();
+        // 封面 / 图标也是异步的：等一张真实图落到 banner 上再截图
+        QElapsedTimer bannerTimer;
+        bannerTimer.start();
+        int coveredBanners = 0;
+        while (bannerTimer.elapsed() < 5000)
+        {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+            QThread::msleep(30);
+            coveredBanners = 0;
+            for (const QLabel *banner : host->findChildren<QLabel *>(
+                     QStringLiteral("contentCardBanner")))
+            {
+                if (banner->property("navCover").toBool())
+                    ++coveredBanners;
+            }
+            if (coveredBanners > 0)
+                break;
+        }
+        fprintf(stderr, "[probe] 瀑布流里 %d 张卡用上了真实图标 / 封面\n", coveredBanners);
+        expect("联网：瀑布流卡片加载出真实图标 / 封面", coveredBanners > 0);
+        savePng(host, QStringLiteral(".tmp_forum_nav_probe/probe_out/forum_nav_online_masonry.png"));
     }
 
-    // ── 9. 普通搜索模式的列表：不受来源设置影响，行为保持原样 ──
+    // ── 12. 普通搜索模式的列表：不受视图切换影响，行为保持原样 ──
     page->m_mode = ForumThreadListPage::SearchMode;
     page->m_boardSlug.clear();
     page->m_query = QStringLiteral("生存");
@@ -372,7 +528,9 @@ int main(int argc, char *argv[])
     page->finishLoad();
     pump();
     expect("搜索模式没有来源下拉", page->m_sourceCombo == nullptr);
-    expect("搜索模式照常显示帖子", buttonCount(page, QStringLiteral("复制地址")) == 2);
+    expect("搜索模式没有视图切换", page->m_viewSwitch == nullptr);
+    expect("搜索模式照常显示论坛帖子",
+           widgetCount(page, QStringLiteral("forumThreadRow")) == 2);
     expect("搜索模式没有来源小标题",
            labelTexts(page, QStringLiteral("forumSectionTitle")).isEmpty());
     expect("搜索模式分页用论坛的页数", page->m_pager->totalPages() == 3);

@@ -32,6 +32,14 @@ public:
     /** 进入页面：回到默认登录方式，清掉上一次填过的账号密码 */
     void open();
 
+    /**
+     * @brief 直接进入第三方登录并预填认证服务器（万能拖入 authlib 链接时用）
+     *
+     * 服务器地址会先规范化；已经登记过的会直接选中，没有的会加进下拉框。
+     * 传空字符串时只切到第三方页。
+     */
+    void openThirdPartyLogin(const QString &serverUrl = QString());
+
 signals:
     /** 账户已经写进本地列表（携带账户名），调用方可据此刷新账户 / 角色页 */
     void accountAdded(const QString &accountName);

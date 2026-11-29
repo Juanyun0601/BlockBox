@@ -1,0 +1,11 @@
+{
+  "modelVersion": "5.0.0",
+  "license": "",
+  "devDependencies": {},
+  "author": "",
+  "name": "blockbox-probe",
+  "description": "BlockBox HarmonyOS runtime probe",
+  "main": "",
+  "version": "1.0.0",
+  "dependencies": {}
+}

@@ -3,13 +3,13 @@
  * @brief  插件管理挪进「设置」后的导航探针（集成验证）
  *
  * 链接主程序全部目标文件（只重编被改动的翻译单元），验证：
- *   1. 「更多」子导航里已经没有「插件管理」，落地页也没有这张卡片；
+ *   1. 「更多」落地页没有「插件管理」卡片，且进「更多」不再弹左侧子导航气泡；
  *   2. 「设置」子导航最后一项是「插件管理」，且序号等于 SettingsPage 的
  *      pluginManageTabIndex()（设置内容页数量）；
  *   3. 点「插件管理」进入插件整页：侧边栏仍选中「设置」、子导航保持展开并高亮该项、
  *      顶栏标题是「方块盒子>设置>插件管理」；
  *   4. 从插件页点子导航里的「常规设置」能切回设置内容页（顶栏标题同步）；
- *   5. 回到「更多」子导航不再出现「插件管理」。
+ *   5. 回到「更多」落地页，也不再出现「插件管理」。
  *
  * 只读本地设置与插件目录，不做下载 / 安装 / 登录。
  */
@@ -253,15 +253,19 @@ int main(int argc, char *argv[])
         failures += fail("设置子导航里找不到「常规设置」按钮");
     }
 
-    // ---- 4. 「更多」里不再有插件管理（子导航与落地页卡片）----
+    // ---- 4. 「更多」里不再有插件管理（落地页卡片），且不再弹子导航气泡 ----
     if (QPushButton *moreBtn = navButton(bar, 7)) {
         moreBtn->click();
         pump(&w, 1800);
         grab(&w, outDir + QStringLiteral("/44_more_page.png"));
         const QStringList moreItems = subNavTexts(panel, 7);
-        fprintf(stderr, "[probe] 更多子导航 %d 项：%s\n", static_cast<int>(moreItems.size()),
+        fprintf(stderr, "[probe] 更多子导航残留 %d 项：%s\n", static_cast<int>(moreItems.size()),
                 moreItems.join(QStringLiteral(" / ")).toLocal8Bit().constData());
         fflush(stderr);
+        if (panel && panel->isVisible())
+            failures += fail("进「更多」还弹着左侧子导航气泡");
+        if (!moreItems.isEmpty())
+            failures += fail("进「更多」仍渲染了子导航条目");
         if (moreItems.contains(QString::fromUtf8("插件管理")))
             failures += fail("「更多」子导航里还有「插件管理」");
         const QStringList cards = cardTitles(&w);

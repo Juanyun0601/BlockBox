@@ -25,9 +25,54 @@
 #include <QTimer>
 
 #include "utils/ErrorAnalyzer.h"
+#include "utils/JarUtils.h"
+#include "utils/Safety.h"
 #include "utils/SettingsManager.h"
 
 namespace {
+
+/**
+ * 进程内解压 natives 动态库：
+ * 以前每个 native jar 都要拉起一次 tar，失败再退到 PowerShell，还要用嵌套事件循环
+ * 最多等 35 秒——慢盘或杀毒拦截时，光是启动前的解压就要多花几秒。
+ * natives jar 里的动态库都在根目录，直接按文件名铺到 natives 目录即可。
+ */
+bool extractNativesInProcess(const QString &jarPath, const QString &nativesPath)
+{
+    const QStringList entries = JarUtils::listEntriesInJar(jarPath);
+    if (entries.isEmpty())
+        return false;
+
+    QDir().mkpath(nativesPath);
+    QDir nativesDir(nativesPath);
+
+    int written = 0;
+    for (const QString &entry : entries)
+    {
+        if (entry.endsWith('/'))
+            continue;
+        const QString lower = entry.toLower();
+        if (!(lower.endsWith(".dll") || lower.endsWith(".so") || lower.endsWith(".dylib")
+              || lower.endsWith(".jnilib")))
+            continue;
+
+        const QString fileName = QFileInfo(entry).fileName();
+        if (fileName.isEmpty() || !Safety::isSafeEntryName(fileName))
+            continue;
+
+        QByteArray data;
+        if (!JarUtils::extractFromJarToMemory(jarPath, entry, data) || data.isEmpty())
+            continue;
+
+        QFile out(nativesDir.filePath(fileName));
+        if (!out.open(QIODevice::WriteOnly))
+            continue;
+        out.write(data);
+        out.close();
+        ++written;
+    }
+    return written > 0;
+}
 
 // ── 当前平台上某个库可用的 Natives classifier 下载信息 ──
 // 1.13~1.18 的版本 JSON 把本地库放在 downloads.classifiers 里
@@ -1035,7 +1080,15 @@ bool GameLauncher::extractNativesFromJar(const QString& jarPath, const QString& 
 
     bool success = false;
 
+    // 进程内解压优先（毫秒级、不阻塞界面），失败才退回外部工具
+    if (extractNativesInProcess(jarPath, nativesPath))
+    {
+        success = true;
+        emit launchDetailAdded("已解压 Natives（进程内）");
+    }
+
 #ifdef Q_OS_WIN
+    if (!success)
     {
         QProcess process;
         QStringList args;
@@ -1108,6 +1161,7 @@ bool GameLauncher::extractNativesFromJar(const QString& jarPath, const QString& 
         }
     }
 #elif defined(Q_OS_LINUX) || defined(Q_OS_MAC) || defined(Q_OS_ANDROID)
+    if (!success)
     {
         QProcess process;
 

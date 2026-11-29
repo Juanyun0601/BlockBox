@@ -8,6 +8,7 @@
 #pragma once
 
 #include <QAtomicInt>
+#include <QHash>
 #include <QList>
 #include <QRecursiveMutex>
 #include <QMap>
@@ -15,6 +16,8 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+
+#include <functional>
 
 enum class DownloadStage {
     ManifestFetch,
@@ -39,8 +42,20 @@ enum class TaskType
     ChatP2P,           ///< 聊天文件直传（好友私聊 P2P）
     AiModel,           ///< AI 模型下载
     SystemTool,        ///< 系统组件下载
+    DirectDownload,    ///< 直链下载（更多 > 多线程下载）
     RuntimeDependency  ///< 运行依赖安装
 };
+
+/// 任务控制动作：任务栏 / 任务列表 / 任务详情页上的「暂停 / 继续 / 取消」
+enum class TaskControlAction
+{
+    Pause,
+    Resume,
+    Cancel
+};
+
+/// 任务拥有者注册的控制回调：返回 true 表示已接手（例如页面里的直链下载器）
+using TaskControlHandler = std::function<bool(TaskControlAction)>;
 
 /// 各任务类型在详情页的展示名
 QString taskTypeDisplayName(TaskType type);
@@ -137,6 +152,15 @@ public:
     void cancelTask(const QString &taskId);
     void pauseTask(const QString &taskId);
     void resumeTask(const QString &taskId);
+
+    /// 让任务拥有者接管「暂停 / 继续 / 取消」：同一个任务再次绑定会替换旧的绑定，
+    /// owner 销毁时会自动解绑，避免回调打到已经关掉的页面上
+    void bindTaskController(const QString &taskId, QObject *owner,
+                            const TaskControlHandler &handler);
+    void unbindTaskController(const QString &taskId);
+    /// 把控制请求交给任务的拥有者；没人接管时回落到内置安装引擎（历史行为）
+    bool requestTaskControl(const QString &taskId, TaskControlAction action);
+
     bool isTaskCancellable(const QString &taskId) const;
     bool isTaskPausable(const QString &taskId) const;
     QList<DownloadTask> getAllTasks() const;
@@ -162,6 +186,13 @@ private:
     DownloadTaskManager();
     ~DownloadTaskManager();
 
+    /// 一次任务控制绑定的内容（owner 只用来判断绑定是否还有效）
+    struct TaskControllerBinding
+    {
+        QObject *owner = nullptr;
+        TaskControlHandler handler;
+    };
+
     QString generateTaskId();
     void emitActiveTaskCountChanged();
 
@@ -172,5 +203,7 @@ private:
     /// QMutex 会自死锁（多线程互斥语义不变）
     mutable QRecursiveMutex m_tasksMutex;
     QMap<QString, DownloadTask> m_tasks;
+    /// 任务 id → 接管「暂停 / 继续 / 取消」的拥有者（只登记自己管下载的任务）
+    QHash<QString, TaskControllerBinding> m_controllers;
     QAtomicInt m_nextTaskId;
 };

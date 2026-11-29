@@ -10,7 +10,6 @@
 #include <QTimer>
 
 #include "utils/ThemeManager.h"
-#include "utils/VersionDownloader.h"
 
 TaskListPage::TaskListPage(QWidget *parent)
     : QWidget(parent)
@@ -147,14 +146,14 @@ void TaskListPage::loadTasks()
         DownloadTaskCard *card = new DownloadTaskCard(task.taskId);
         card->updateFromTask(task);
         connect(card, &DownloadTaskCard::cardClicked, this, &TaskListPage::taskDetailRequested);
-        connect(card, &DownloadTaskCard::cancelRequested, this, [](const QString &) {
-            VersionDownloader::instance()->cancelDownload();
+        connect(card, &DownloadTaskCard::cancelRequested, this, [](const QString &id) {
+            DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Cancel);
         });
-        connect(card, &DownloadTaskCard::pauseRequested, this, [](const QString &) {
-            VersionDownloader::instance()->pauseDownload();
+        connect(card, &DownloadTaskCard::pauseRequested, this, [](const QString &id) {
+            DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Pause);
         });
-        connect(card, &DownloadTaskCard::resumeRequested, this, [](const QString &) {
-            VersionDownloader::instance()->resumeDownload();
+        connect(card, &DownloadTaskCard::resumeRequested, this, [](const QString &id) {
+            DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Resume);
         });
         m_taskCards[task.taskId] = card;
     }
@@ -316,14 +315,14 @@ void TaskListPage::onTaskAdded(const QString &taskId)
     DownloadTaskCard *card = new DownloadTaskCard(taskId);
     card->updateFromTask(task);
     connect(card, &DownloadTaskCard::cardClicked, this, &TaskListPage::taskDetailRequested);
-    connect(card, &DownloadTaskCard::cancelRequested, this, [](const QString &) {
-        VersionDownloader::instance()->cancelDownload();
+    connect(card, &DownloadTaskCard::cancelRequested, this, [](const QString &id) {
+        DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Cancel);
     });
-    connect(card, &DownloadTaskCard::pauseRequested, this, [](const QString &) {
-        VersionDownloader::instance()->pauseDownload();
+    connect(card, &DownloadTaskCard::pauseRequested, this, [](const QString &id) {
+        DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Pause);
     });
-    connect(card, &DownloadTaskCard::resumeRequested, this, [](const QString &) {
-        VersionDownloader::instance()->resumeDownload();
+    connect(card, &DownloadTaskCard::resumeRequested, this, [](const QString &id) {
+        DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Resume);
     });
     m_taskCards[taskId] = card;
 

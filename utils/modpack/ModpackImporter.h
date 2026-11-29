@@ -14,6 +14,8 @@
 #include <QObject>
 #include <QString>
 
+#include <atomic>
+
 class QNetworkAccessManager;
 class QNetworkReply;
 
@@ -119,7 +121,8 @@ private:
   int m_modsFailed;
 
   /// 用户通过进度对话框请求取消
-  bool m_abortRequested = false;
+  // 解压覆盖文件时由工作线程轮询，必须是原子的
+  std::atomic<bool> m_abortRequested{false};
 };
 
 } // namespace modpack

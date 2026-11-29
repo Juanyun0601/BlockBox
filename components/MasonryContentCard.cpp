@@ -1,4 +1,5 @@
 #include "MasonryContentCard.h"
+#include "CardActionBar.h"
 #include "utils/IconHelper.h"
 #include "utils/McimHelper.h"
 #include "utils/ThemeManager.h"
@@ -492,12 +493,16 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
 
     bv->addStretch();
 
-    // 操作按钮
+    // 操作按钮：最常用的 4 个直出，其余收进「更多」浮层
     if (!actions.isEmpty()) {
         QHBoxLayout *btnLayout = new QHBoxLayout();
         btnLayout->setSpacing(4);
         btnLayout->setContentsMargins(0, 4, 0, 0);
         QColor themeColor(ThemeManager::instance()->currentThemeColor());
+
+        auto *actionBar = new CardActionBar(body);
+        actionBar->setActionButtonStyle(QStringLiteral("contentCardActionBtn"));
+
         for (const ActionSpec &spec : actions) {
             QPushButton *btn = new QPushButton();
             btn->setObjectName("contentCardActionBtn");
@@ -511,8 +516,10 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
             btn->setIconSize(QSize(18, 18));
             if (spec.onClick)
                 QObject::connect(btn, &QPushButton::clicked, btn, [cb = spec.onClick]() { cb(); });
-            btnLayout->addWidget(btn);
+            actionBar->addAction(btn);
         }
+        actionBar->finish();
+        btnLayout->addWidget(actionBar);
         btnLayout->addStretch();
         bv->addLayout(btnLayout);
     }

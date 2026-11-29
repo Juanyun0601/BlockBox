@@ -5,12 +5,15 @@
 #include "AndroidBridge.h"
 
 #if defined(Q_OS_ANDROID)
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QJniObject>
 #include <QJniEnvironment>
+#include <QMetaObject>
+#include <QPixmap>
 #include <QTimer>
 #include <QWidget>
 #include <QWindow>
@@ -661,6 +664,140 @@ bool requestLegacyStoragePermissions()
     return true; // 系统授权框已弹出，结果异步返回
 }
 
+// ---- 桌面快捷启动（固定快捷方式 / ShortcutManager） ----
+
+/// 热启动回调（main.cpp 注册），在 Qt 主线程被调；null 表示还没注册
+QuickLaunchPayloadHandler g_quickLaunchPayloadHandler;
+
+/// JNI 回调：BlockBoxBridge.dispatchQuickLaunchPayload（Android UI 线程触发）。
+/// qApp 已就绪时转投 Qt 主线程调 handler；还没就绪（极窄窗口）时把载荷
+/// 存回 Java 侧 pending，让启动完成后的兜底读取路径统一处理。
+static void dispatchQuickLaunchPayload(JNIEnv *env, jobject /*thiz*/, jstring payload)
+{
+    if (!payload || !env)
+        return;
+
+    const QString json = QJniObject(payload).toString();
+
+    if (!QCoreApplication::instance())
+    {
+        QJniObject::callStaticMethod<void>(
+            "com/blockbox/launcher/BlockBoxBridge",
+            "stashPendingQuickLaunchPayload",
+            "(Ljava/lang/String;)V",
+            QJniObject::fromString(json).object<jstring>());
+        return;
+    }
+
+    // handler 也在 Qt 主线程读，无并发竞争
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [&handler = g_quickLaunchPayloadHandler, json]() {
+            if (handler)
+                handler(json);
+        },
+        Qt::QueuedConnection);
+}
+
+bool requestHomeScreenShortcut(const QString &shortcutId, const QString &label,
+                               const QString &payloadJson, const QPixmap &icon,
+                               QString *errorMessage)
+{
+    auto fail = [errorMessage](const QString &message) {
+        if (errorMessage)
+            *errorMessage = message;
+        return false;
+    };
+
+    if (QNativeInterface::QAndroidApplication::sdkVersion() < 26)
+        return fail(QObject::tr("手机系统版本较低，需要 Android 8.0 及以上才能把快捷方式放到桌面"));
+
+    QJniObject activity = activityContext();
+    if (!activity.isValid())
+        return fail(QObject::tr("暂时拿不到系统上下文，请回到软件里再试一次"));
+
+    // 图标 → PNG 字节（存档封面 / 服务器图标；空图标时 Java 侧用应用图标兜底）
+    QByteArray png;
+    if (!icon.isNull())
+    {
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        icon.save(&buffer, "PNG");
+    }
+
+    QJniEnvironment env;
+    jbyteArray iconArray = nullptr;
+    if (!png.isEmpty())
+    {
+        iconArray = env->NewByteArray(png.size());
+        if (iconArray)
+        {
+            env->SetByteArrayRegion(iconArray, 0, png.size(),
+                                    reinterpret_cast<const jbyte *>(png.constData()));
+        }
+        if (env->ExceptionCheck())
+        {
+            env->ExceptionClear();
+            iconArray = nullptr;
+        }
+    }
+
+    const jboolean ok = QJniObject::callStaticMethod<jboolean>(
+        "com/blockbox/launcher/BlockBoxBridge",
+        "pinShortcut",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;)Z",
+        activity.object<jobject>(),
+        QJniObject::fromString(shortcutId).object<jstring>(),
+        QJniObject::fromString(label).object<jstring>(),
+        iconArray,
+        QJniObject::fromString(payloadJson).object<jstring>());
+
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return fail(QObject::tr("系统没有接受这次快捷方式请求，请稍后再试"));
+    }
+    if (!ok)
+        return fail(QObject::tr("当前的桌面（启动器）不支持添加快捷方式"));
+
+    return true; // 系统确认框已弹出，用户点了「添加」桌面就有图标
+}
+
+QString takePendingQuickLaunchPayload()
+{
+    QJniEnvironment env;
+    QJniObject payload = QJniObject::callStaticObjectMethod(
+        "com/blockbox/launcher/BlockBoxBridge",
+        "takePendingQuickLaunchPayload",
+        "()Ljava/lang/String;");
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return QString();
+    }
+    return payload.isValid() ? payload.toString() : QString();
+}
+
+void setQuickLaunchPayloadHandler(QuickLaunchPayloadHandler handler)
+{
+    g_quickLaunchPayloadHandler = std::move(handler);
+
+    static const JNINativeMethod methods[] = {
+        {"dispatchQuickLaunchPayload", "(Ljava/lang/String;)V",
+         reinterpret_cast<void *>(&dispatchQuickLaunchPayload)},
+    };
+
+    QJniEnvironment env;
+    if (!env.isValid())
+        return;
+    if (!env.registerNativeMethods("com/blockbox/launcher/BlockBoxBridge", methods, 1))
+    {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        qWarning() << "[AndroidBridge]" << "注册快捷启动回调失败（onNewIntent 路径不可用）";
+    }
+}
+
 } // namespace AndroidBridge
 
 #else // !Q_OS_ANDROID — 桌面空实现
@@ -681,6 +818,15 @@ bool installApk(const QString &) { return false; }
 bool shareFile(const QString &, const QString &) { return false; }
 bool isAppInstalled(const QString &) { return false; }
 bool openPathWith(const QString &, const QString &, const QString &) { return false; }
+bool requestHomeScreenShortcut(const QString &, const QString &, const QString &,
+                               const QPixmap &, QString *errorMessage)
+{
+    if (errorMessage)
+        *errorMessage = QStringLiteral("桌面快捷启动在当前平台走 .blockbox 文件，无需固定快捷方式");
+    return false;
+}
+QString takePendingQuickLaunchPayload() { return QString(); }
+void setQuickLaunchPayloadHandler(QuickLaunchPayloadHandler) {}
 
 } // namespace AndroidBridge
 

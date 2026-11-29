@@ -1,8 +1,8 @@
 {
-  "_comment": "BlockBox 鸿蒙端运行依赖清单（客户端默认从 https://raw.githubusercontent.com/Juanyun0601/BlockBox/main/deps/harmony-runtime.json 拉取，所以这份文件必须待在仓库的 deps/ 目录里）。鸿蒙是 OpenHarmony + musl 环境，安卓的 JDK 装上去也跑不起来，因此单独一份。",
-  "_publishHint": "发布某个运行时：把包传到 GitHub Releases（tag 例：deps-jre21-harmony），把下面该项的 available 改成 true、note 删掉，并在 packages 里按架构填 url / size / sha256，例如 \"harmony-arm64-v8a\": {\"url\": \"https://github.com/Juanyun0601/BlockBox/releases/download/deps-jre21-harmony/jre21-harmony-arm64-v8a.tar.gz\", \"size\": 0, \"sha256\": \"\"}。改完跑一遍 软件发布/packaging/check_runtime_deps.ps1 自检。",
+  "_comment": "BlockBox 鸿蒙端运行依赖清单（客户端默认从 https://raw.githubusercontent.com/Juanyun0601/BlockBox/main/deps/harmony-runtime.json 拉取，所以这份文件必须待在仓库的 deps/ 目录里）。鸿蒙是 OpenHarmony + musl 环境，安卓或桌面 Linux 的 JDK 装上去跑不起来，因此单独一份。包地址指向 AMCL 项目发布的 ohos 版 OpenJDK（OpenJDK，GPLv2 + Classpath Exception），其构建号、大小与 SHA-256 取自 AMCL 的运行目录 catalog/v2/stable.json，已逐项核对过。",
+  "_publishHint": "换包时：从 https://amcl.lovedhy.cn/runtimes/catalog/v2/stable.json 取对应 build（payload 是 base64url 的 JSON），把该 build 的 archive.sizeBytes / archive.sha256 与 downloads.sourceId=web 的 url 填进来，version 用 catalog 里的 javaVersion。自己另存一份也没问题：把 .zip 传到 BlockBox Releases 后改用自己地址即可（用 deps/pack_harmony_jdk.ps1 可重打包并算好 size/sha256）。注意目前只有 arm64-v8a，x86_64 模拟器没有可用包。",
   "schema": 1,
-  "updatedAt": "2026-11-27",
+  "updatedAt": "2026-11-28",
   "dependencies": [
     {
       "id": "jre21",
@@ -11,31 +11,83 @@
       "version": "21.0.5",
       "required": true,
       "description": "Minecraft 1.20.5 及更高版本需要 Java 21 才能启动。",
-      "available": false,
-      "note": "官方安装包尚未发布：鸿蒙端需要专门构建的 ohos JDK，准备好后这里会直接出现安装按钮。",
-      "packages": {}
+      "available": true,
+      "note": "鸿蒙 arm64 版 OpenJDK 21（约 191 MB），只提供 arm64-v8a 设备，x86_64 模拟器用不了。",
+      "packages": {
+        "harmony-arm64-v8a": {
+          "url": "https://amcl.lovedhy.cn/runtimes/packages/jdk21-ohos-20261027-code2.zip",
+          "size": 200497110,
+          "sha256": "a9765c3c8779f696f5d37a112108e3ae760a3b123d781640dcd29126e66c66ce"
+        }
+      }
     },
     {
       "id": "jre17",
       "name": "Java 17 运行环境",
       "kind": "java",
-      "version": "17.0.13",
+      "version": "17.0.19",
       "required": true,
       "description": "Minecraft 1.18 至 1.20.4 需要 Java 17。",
-      "available": false,
-      "note": "官方安装包尚未发布：鸿蒙端需要专门构建的 ohos JDK，准备好后这里会直接出现安装按钮。",
-      "packages": {}
+      "available": true,
+      "note": "鸿蒙 arm64 版 OpenJDK 17（约 179 MB），只提供 arm64-v8a 设备，x86_64 模拟器用不了。",
+      "packages": {
+        "harmony-arm64-v8a": {
+          "url": "https://amcl.lovedhy.cn/runtimes/packages/jdk17-ohos-20261027-code1.zip",
+          "size": 187472573,
+          "sha256": "6f8503d4d85c0bc8228b979a6a5827ad8a3960ad0a231384e76531ca0576f6cf"
+        }
+      }
     },
     {
       "id": "jre8",
       "name": "Java 8 运行环境",
       "kind": "java",
-      "version": "8.0.432",
+      "version": "8.0.452",
       "required": false,
       "description": "Minecraft 1.16.5 及更早版本需要 Java 8。",
+      "available": true,
+      "note": "鸿蒙 arm64 版 OpenJDK 8（约 102 MB），只提供 arm64-v8a 设备，x86_64 模拟器用不了。",
+      "packages": {
+        "harmony-arm64-v8a": {
+          "url": "https://amcl.lovedhy.cn/runtimes/packages/jdk8-ohos-20261027-code1.zip",
+          "size": 106785307,
+          "sha256": "a50d049bebdbc07c1a678d51cd078e68e6b6b1533035d18693e36d7b493174c5"
+        }
+      }
+    },
+    {
+      "id": "graphics-gl4es",
+      "name": "鸿蒙图形运行库",
+      "kind": "runtime",
+      "version": "1.0.0",
+      "required": false,
+      "description": "OpenGL 2.1 → GLES 翻译层（gl4es）+ 窗口层（libglfw）+ LWJGL 原生库，供 Java 版游戏在鸿蒙上出画面。",
       "available": false,
-      "note": "官方安装包尚未发布：鸿蒙端需要专门构建的 ohos JDK，准备好后这里会直接出现安装按钮。",
-      "packages": {}
+      "note": "包已经构建好（arm64-v8a，747 KB），上传到 Releases 后把 available 改成 true 即可；当前还没有设备验证，所以先不对外提供下载。",
+      "packages": {
+        "harmony-arm64-v8a": {
+          "url": "https://github.com/Juanyun0601/BlockBox/releases/download/deps-graphics-gl4es/graphics-gl4es-harmony-arm64-v8a.tar.gz",
+          "size": 747039,
+          "sha256": "093e3a61940f6109b046717d72b145e0a56e0d93f36fbfd8eb3f679f84247de5"
+        }
+      }
+    },
+    {
+      "id": "graphics-mobileglues",
+      "name": "鸿蒙图形运行库（MobileGlues，新版/光影）",
+      "kind": "runtime",
+      "version": "1.0.0",
+      "required": false,
+      "description": "OpenGL 3.2 → GLES 翻译层（MobileGlues）+ 窗口层 + LWJGL 原生库，供 Minecraft 1.13+ 与光影使用。",
+      "available": false,
+      "note": "包已经构建好（arm64-v8a，3.8 MB），上传到 Releases 后把 available 改成 true 即可；与 gl4es 版二选一，两个都装时优先 gl4es。当前还没有设备验证。",
+      "packages": {
+        "harmony-arm64-v8a": {
+          "url": "https://github.com/Juanyun0601/BlockBox/releases/download/deps-graphics-mobileglues/graphics-mobileglues-harmony-arm64-v8a.tar.gz",
+          "size": 3996357,
+          "sha256": "2a7de3fc36c74e74289bf3e1c86276ee0acaff2af5a927c0c29cedd79f48d73d"
+        }
+      }
     }
   ]
 }

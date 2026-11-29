@@ -407,6 +407,14 @@ private:
      * @return 是否成功切换到设置的默认模型
      */
     bool applyDefaultModelSetting();
+    /**
+     * @brief 把设置页该服务商最新保存的 URL/Key 套用到当前模型
+     *
+     * 按 apiUrl 特征精确匹配服务商（不做显示名首词匹配，避免覆盖指向代理的
+     * 自定义模型）；本地模型跳过。发送/重新生成前调用，让设置页新填或修改的
+     * API Key 立即生效，不必重新选择模型（否则旧 Key 会被服务商 401 拒绝）。
+     */
+    void refreshCurrentModelProviderConfig();
     void saveThinkingEffort(); ///< 保存思考强度选择
     void loadThinkingEffort(); ///< 加载思考强度选择
     void savePermissionMode(); ///< 保存操作权限选择

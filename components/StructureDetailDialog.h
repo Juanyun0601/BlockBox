@@ -27,6 +27,7 @@ class QLabel;
 class QPushButton;
 class QSlider;
 class QTabWidget;
+class QTimer;
 class QToolButton;
 class QVBoxLayout;
 class QWidget;
@@ -187,6 +188,8 @@ private:
     QToolButton *m_previewLayerUp = nullptr;
     QLabel *m_previewLayerValue = nullptr;
     QToolButton *m_previewBelowToggle = nullptr;
+    /** 层滑块的去抖定时器：避免每挪一格就整份重建体素几何 */
+    QTimer *m_previewLayerTimer = nullptr;
     QToolButton *m_previewChestToggle = nullptr;
     QSet<int> m_previewChestCells;
 

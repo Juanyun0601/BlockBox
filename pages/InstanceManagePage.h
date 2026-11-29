@@ -47,6 +47,12 @@ public:
     InstanceGameSettingsPage *instanceSettingsPage() const { return m_instanceSettingsPage; }
     InstanceLogPage *instanceLogPage() const { return m_logPage; }
 
+    /**
+     * 页面还没建出来时先把「启动日志」记下来（实例管理页是懒加载的，
+     * 启动游戏可能发生在用户第一次进这一页之前）。建好后会自动补进去。
+     */
+    static void queuePendingLauncherLog(const QString &detail);
+
     /** 顶栏刷新按钮 / F5 触发：刷新当前所在子页（日志页重新读取日志） */
     Q_INVOKABLE void refresh();
 

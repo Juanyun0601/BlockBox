@@ -38,6 +38,8 @@
 #include <QtConcurrent>
 #include <QFutureWatcher>
 
+#include <algorithm>
+
 #include "platform.h"
 #include "utils/ResourceManager.h"
 #include "utils/SettingsManager.h"
@@ -46,9 +48,11 @@
 #include "utils/ForumAccountService.h"
 #include "utils/GameAchievementWatcher.h"
 #include "components/NotificationManager.h"
+#include "utils/CommandAssistant/CommandCategories.h"
 #include "utils/CommandAssistant/CommandPack.h"
 #include "utils/CommandAssistant/GameDetector.h"
 #include "utils/CommandAssistant/GameRegistry.h"
+#include "components/CommandBuilderDialog.h"
 #include "components/CommandPackManagerDialog.h"
 #include "pages/AiChatPage.h"
 #include "pages/InstanceHomePage.h"
@@ -1721,6 +1725,53 @@ void InstanceAssistantWindow::buildCommandAssistantPage(QWidget *page)
         flushInputImmediately();
     });
 
+    // 2.5 分类筛选条：全部 + 各分类，一排彩色单字徽章按钮，点一下只看某类指令
+    m_categoryChips.clear();
+    const QStringList chipCategories = CommandCategories::allCategories(); // index 0 = 全部
+    auto *chipBar = new QScrollArea(page);
+    chipBar->setObjectName(QStringLiteral("commandChipBar"));
+    chipBar->setWidgetResizable(true);
+    chipBar->setFixedHeight(34);
+    chipBar->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    chipBar->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    chipBar->setFrameShape(QFrame::NoFrame);
+    auto *chipHost = new QWidget(chipBar);
+    auto *chipLayout = new QHBoxLayout(chipHost);
+    chipLayout->setContentsMargins(0, 2, 0, 2);
+    chipLayout->setSpacing(6);
+    for (int i = 0; i < chipCategories.size(); ++i) {
+        const QString &category = chipCategories.at(i);
+        auto *chip = new QPushButton(chipHost);
+        chip->setObjectName(QStringLiteral("commandChip"));
+        chip->setCheckable(true);
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setText(category);
+        if (i > 0) {
+            // 分类徽章：分类色底 + 单字，固定数据色不随主题变化（同首页性能卡）
+            chip->setIcon(CommandCategories::badgeIcon(CommandCategories::categoryChar(category),
+                                                       CommandCategories::categoryColor(category), 16));
+        }
+        chipLayout->addWidget(chip);
+        m_categoryChips.append(chip);
+
+        connect(chip, &QPushButton::clicked, this, [this, i, chipCategories]() {
+            const QString category = (i == 0) ? QString() : chipCategories.at(i);
+            // 再点一次已选中的分类 → 回到全部
+            const QString target = (category == m_activeCategory) ? QString() : category;
+            for (int j = 0; j < m_categoryChips.size(); ++j) {
+                m_categoryChips.at(j)->setChecked(target.isEmpty()
+                                                      ? j == 0
+                                                      : chipCategories.at(j) == target);
+            }
+            applyCategoryFilter(target);
+        });
+    }
+    chipLayout->addStretch(1);
+    chipBar->setWidget(chipHost);
+    m_categoryChips.first()->setChecked(true); // 默认「全部」
+
+    layout->addWidget(chipBar);
+
     // 3. 候选列表（占据剩余空间，窗口拉高时同步增高，可显示更多候选）
     m_completionList = new QListWidget(page);
     m_completionList->setObjectName(QStringLiteral("completionList"));
@@ -1765,18 +1816,24 @@ void InstanceAssistantWindow::buildCommandAssistantPage(QWidget *page)
     m_presetBtn->setCursor(Qt::PointingHandCursor);
     m_presetBtn->setToolTip(tr("常用指令句子预设：按分类一键填入"));
 
+    m_buildBtn = new QPushButton(tr("拼装"), page);
+    m_buildBtn->setObjectName(QStringLiteral("buildBtn"));
+    m_buildBtn->setCursor(Qt::PointingHandCursor);
+    m_buildBtn->setToolTip(tr("可视化指令拼装器：像填表一样点选参数，拼出完整指令"));
+
     outputBar->addWidget(m_englishOutput, 1);
     outputBar->addWidget(m_copyBtn);
     outputBar->addWidget(m_injectBtn);
 
     layout->addLayout(outputBar);
 
-    // 5. 工具按钮行：预设 / 历史 / 指令包
+    // 5. 工具按钮行：预设 / 历史 / 指令包 / 拼装
     auto *toolBar = new QHBoxLayout();
     toolBar->setSpacing(6);
     toolBar->addWidget(m_presetBtn);
     toolBar->addWidget(m_historyBtn);
     toolBar->addWidget(m_packBtn);
+    toolBar->addWidget(m_buildBtn);
     toolBar->addStretch(1);
     layout->addLayout(toolBar);
 
@@ -1835,6 +1892,8 @@ void InstanceAssistantWindow::buildCommandAssistantPage(QWidget *page)
 
     connect(m_presetBtn, &QPushButton::clicked, this, &InstanceAssistantWindow::showPresetsMenu);
 
+    connect(m_buildBtn, &QPushButton::clicked, this, &InstanceAssistantWindow::showCommandBuilderDialog);
+
     // 初始化上下文显示
     updateContextDisplay();
 
@@ -1889,6 +1948,33 @@ void InstanceAssistantWindow::refreshCompletion()
     QString input = m_commandInput ? m_commandInput->text() : QString();
     QList<CompletionCandidate> candidates = m_completer->complete(input, m_commandContext);
 
+    // 分类筛选：只过滤「指令名」候选，参数候选（选择器/物品/枚举值等）不受影响
+    if (!m_activeCategory.isEmpty()) {
+        QList<CompletionCandidate> filtered;
+        filtered.reserve(candidates.size());
+        for (const auto &c : candidates) {
+            if (c.kind == QStringLiteral("command") && c.category != m_activeCategory) {
+                continue;
+            }
+            filtered.append(c);
+        }
+        candidates.swap(filtered);
+    }
+
+    // 空输入浏览模式：按分类归组排序（传送类排一起、物品类排一起…），翻起来更像图鉴
+    if (input.trimmed().isEmpty()) {
+        const QStringList order = CommandCategories::allCategories();
+        QHash<QString, int> categoryRank;
+        for (int i = 0; i < order.size(); ++i) {
+            categoryRank.insert(order.at(i), i);
+        }
+        std::stable_sort(candidates.begin(), candidates.end(),
+                         [&categoryRank, &order](const CompletionCandidate &a, const CompletionCandidate &b) {
+                             return categoryRank.value(a.category, order.size())
+                                    < categoryRank.value(b.category, order.size());
+                         });
+    }
+
     const int maxItems = 20;
     int count = qMin(candidates.size(), maxItems);
     for (int i = 0; i < count; ++i) {
@@ -1896,6 +1982,17 @@ void InstanceAssistantWindow::refreshCompletion()
         auto *item = new QListWidgetItem(c.displayText, m_completionList);
         item->setData(Qt::UserRole, c.insertText);
         item->setData(Qt::UserRole + 1, c.unavailableReason);
+
+        // 图形化徽章：指令候选用分类色单字徽章，参数候选按参数类型着色
+        if (c.kind == QStringLiteral("command")) {
+            item->setIcon(CommandCategories::badgeIcon(
+                CommandCategories::categoryChar(c.category),
+                CommandCategories::categoryColor(c.category), 18));
+        } else {
+            item->setIcon(CommandCategories::badgeIcon(
+                CommandCategories::typeChar(c.kind),
+                CommandCategories::typeColor(c.kind), 18));
+        }
 
         // 构造 tooltip
         QStringList tipParts;
@@ -2934,6 +3031,60 @@ void InstanceAssistantWindow::reloadCommandDatabase()
                  << "来自" << entry.first
                  << "(指令数:" << pack.info().commandCount << ")";
     }
+}
+
+void InstanceAssistantWindow::applyCategoryFilter(const QString &category)
+{
+    if (m_activeCategory == category) {
+        return;
+    }
+    m_activeCategory = category;
+    refreshCompletion();
+}
+
+void InstanceAssistantWindow::showCommandBuilderDialog()
+{
+    if (!m_commandDb) {
+        return;
+    }
+
+    CommandBuilderDialog dialog(m_commandDb, m_blockRegistry, m_commandContext, this);
+    connect(&dialog, &CommandBuilderDialog::commandAssembled, this,
+            &InstanceAssistantWindow::applyAssembledCommand);
+    dialog.exec();
+}
+
+void InstanceAssistantWindow::applyAssembledCommand(const QString &chineseSentence,
+                                                    const QString &englishCommand,
+                                                    const QString &description)
+{
+    if (!m_commandInput || !m_englishOutput) {
+        return;
+    }
+
+    // 与 applyPreset 相同的防抖防护：预置缓存让 60ms 后的
+    // 防抖刷新检测到输入未变而跳过，避免翻译覆盖拼装结果
+    m_lastCompletionInput = chineseSentence;
+    m_commandInput->setText(chineseSentence);
+
+    m_englishOutput->setText(englishCommand);
+    m_englishOutput->setStyleSheet(QString());
+    m_englishOutput->setToolTip(description.isEmpty()
+                                    ? englishCommand
+                                    : QStringLiteral("%1\n%2").arg(description, englishCommand));
+    if (m_copyBtn) {
+        m_copyBtn->setEnabled(true);
+    }
+    if (m_injectBtn) {
+        m_injectBtn->setEnabled(true);
+    }
+    if (m_outputHint) {
+        m_outputHint->clear();
+        m_outputHint->setVisible(false);
+    }
+
+    addHistory(chineseSentence, englishCommand);
+    m_commandInput->setFocus();
 }
 
 bool InstanceAssistantWindow::eventFilter(QObject *obj, QEvent *event)

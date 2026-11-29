@@ -64,7 +64,11 @@ Download::Ptr Download::makeFile(QUrl url, QString path, Options options)
     Download * dl = new Download();
     dl->m_url = url;
     dl->m_options = options;
-    dl->m_sink.reset(new FileSink(path));
+    auto *sink = new FileSink(path);
+    // 文件下载开启断点续传：失败 / 换源 / 重试时接着已下载的部分继续，
+    // 不必把几十上百 MB 的库文件从 0 重下一遍（服务器不支持 Range 时会自动退回整下）
+    sink->setResumeEnabled(true);
+    dl->m_sink.reset(sink);
     return dl;
 }
 
@@ -242,6 +246,8 @@ bool Download::handleRedirect()
 
     m_url = QUrl(redirect.toString());
     qDebug() << "跟随重定向到 " << m_url.toString();
+    // 上一跳的响应体不能算进目标文件（尤其是开了断点续传时）
+    m_sink->discardPartialData();
     start(m_network);
     return true;
 }

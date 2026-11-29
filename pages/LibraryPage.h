@@ -62,6 +62,14 @@ public:
     /** 文档包地址：默认线上地址，可用环境变量 BLOCKBOX_LIBRARY_URL 覆盖（本地联调用） */
     static QString contentUrl();
 
+    /**
+     * @brief 本地文档缓存文件路径
+     *
+     * 顶栏全局搜索要读它做教程全文检索（缓存是文档包原样的 JSON，
+     * 里面自带小节级检索索引），所以路径统一从这里取，避免两处各写一份。
+     */
+    static QString cachePath();
+
 protected:
     /** 窄窗口时收窄左侧目录，给正文留出空间 */
     void resizeEvent(QResizeEvent *event) override;

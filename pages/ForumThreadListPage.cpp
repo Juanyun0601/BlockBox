@@ -32,8 +32,10 @@
 #include "layouts/MasonryLayout.h"
 #include "utils/ForumAccountService.h"
 #include "utils/ForumImageStore.h"
+#include "utils/IconHelper.h"
 #include "utils/McimHelper.h"
 #include "utils/StyleKit.h"
+#include "utils/ThemeManager.h"
 #include "utils/mod/ModrinthAPI.h"
 
 namespace
@@ -115,6 +117,110 @@ QString plainTextOf(const QString &raw)
     static const QRegularExpression mdLinkRe(QStringLiteral("\\([^)]*\\)"));
     text.remove(mdLinkRe);
     return text;
+}
+
+/** 卡片胶囊行：与模组卡片的芯片行同款，最多排 maxCount 个，窄窗口也不至于挤成一团 */
+QWidget *makeChipRow(QWidget *parent, const QStringList &texts, const QString &objectName,
+                     int maxCount = 5)
+{
+    auto *chips = new QWidget(parent);
+    chips->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    auto *row = new QHBoxLayout(chips);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(6);
+
+    int shown = 0;
+    for (const QString &text : texts)
+    {
+        if (text.trimmed().isEmpty())
+            continue;
+        auto *chip = new QLabel(text, chips);
+        chip->setObjectName(objectName);
+        chip->setProperty("cardRole", "chip");
+        row->addWidget(chip);
+        if (++shown >= maxCount)
+            break;
+    }
+    row->addStretch(1);
+    return chips;
+}
+
+/** 卡片悬停提示：标题 + 地址 + 简介，不用点进去也知道是什么 */
+QString navCardTooltip(const QString &title, const QString &address, const QString &summary)
+{
+    QStringList parts;
+    if (!title.isEmpty())
+        parts << title;
+    if (!address.isEmpty())
+        parts << address;
+    if (!summary.isEmpty() && summary != title)
+        parts << summary;
+    return parts.join(QLatin1Char('\n'));
+}
+
+/** 列表卡图标：封面回来就换成圆角小图，与模组列表卡的方形图标同款 */
+void loadNavIcon(QLabel *icon, const QString &url, int size)
+{
+    if (!icon || url.isEmpty())
+        return;
+    QPointer<QLabel> guard(icon);
+    ForumImageStore::instance()->requestImage(url, [guard, size](const QImage &image) {
+        if (guard.isNull() || image.isNull())
+            return;
+        guard->setPixmap(MasonryContentCard::makeRoundIcon(QPixmap::fromImage(image), size));
+        guard->setProperty("navCover", true);   // 真图已就位（探针据此等图片下载完）
+    });
+}
+
+/** 瀑布流封面：作者传的小图铺满 banner、徽标收回右下角；没有封面就保持渐变 + 居中单字 */
+void loadNavBanner(QLabel *banner, QLabel *logo, const QString &url, int width, int height)
+{
+    if (!banner || url.isEmpty())
+        return;
+    QPointer<QLabel> bannerGuard(banner);
+    QPointer<QLabel> logoGuard(logo);
+    ForumImageStore::instance()->requestImage(
+        url, [bannerGuard, logoGuard, width, height](const QImage &image) {
+            if (bannerGuard.isNull() || image.isNull())
+                return;
+            bannerGuard->setPixmap(
+                MasonryContentCard::makeCoverPixmap(QPixmap::fromImage(image), width, height));
+            bannerGuard->setProperty("gradientBanner", false);
+            bannerGuard->setProperty("navCover", true);
+            if (!logoGuard.isNull())
+                MasonryContentCard::placeLogo(logoGuard, false, width, height);
+        });
+}
+
+/** 只有方形图标（Modrinth 项目）时：图标当封面区正中的徽标，
+ *  banner 底色改成图标同色系（与「下载模组」瀑布流卡拿不到封面时的做法一致） */
+void loadNavBadge(QLabel *banner, QLabel *logo, const QString &url, int width, int height)
+{
+    if (!logo || url.isEmpty())
+        return;
+    QPointer<QLabel> bannerGuard(banner);
+    QPointer<QLabel> logoGuard(logo);
+    ForumImageStore::instance()->requestImage(
+        url, [bannerGuard, logoGuard, width, height](const QImage &image) {
+            if (logoGuard.isNull() || image.isNull())
+                return;
+            const int badgeSize = logoGuard->width() > 0
+                                      ? logoGuard->width()
+                                      : MasonryContentCard::logoSizeFor(true, height);
+            logoGuard->setPixmap(MasonryContentCard::makeRoundIcon(QPixmap::fromImage(image),
+                                                                   badgeSize));
+            logoGuard->setProperty("navCover", true);
+            if (bannerGuard.isNull() || !bannerGuard->property("gradientBanner").toBool())
+                return;
+            QColor icon1;
+            QColor icon2;
+            if (MasonryContentCard::paletteForIcon(logoGuard->pixmap(), icon1, icon2))
+            {
+                bannerGuard->setPixmap(
+                    MasonryContentCard::makeBannerPixmap(icon1, icon2, width, height));
+                bannerGuard->setProperty("navCover", true);
+            }
+        });
 }
 } // namespace
 
@@ -695,6 +801,13 @@ void ForumThreadListPage::renderThreads(const QVector<ForumThreadInfo> &threads)
         return;
     }
 
+    if (isNavBoard())
+    {
+        // 网站导航：和「下载模组」等页同款——列表项 / 瀑布流两种模组卡片，可随时切换
+        renderNavCards(threads, QVector<ModInfo>());
+        return;
+    }
+
     if (coverFlowActive())
         renderCoverFlow(threads);
     else
@@ -849,7 +962,7 @@ QWidget *ForumThreadListPage::createThreadCoverCard(const ForumThreadInfo &threa
         copyButton->setToolTip(tr("复制服务器地址"));
         const QString address = thread.navigation.url.trimmed();
         connect(copyButton, &QPushButton::clicked, this,
-                [this, address]() { copyServerAddress(address); });
+                [this, address]() { copyAddress(address, true); });
         addrRow->addWidget(copyButton);
         bodyLayout->addLayout(addrRow);
     }
@@ -885,6 +998,429 @@ QWidget *ForumThreadListPage::createThreadCoverCard(const ForumThreadInfo &threa
 
     cardLayout->addWidget(body);
     return card;
+}
+
+/* ────────────────────────────────────────────────────────────────
+ * 网站 / 服务器导航板块的卡片
+ *
+ * 这两类板块的用法和「下载模组」一样（挑一个去用），所以卡片直接沿用模组那一套：
+ * 列表项用 modCardListItem、瀑布流用 contentCard，图标 / 封面 / 名称 / 芯片 / 图标按钮
+ * 都与模组卡片同款；右边照样支持列表 / 瀑布流切换（两种视图共用同一份数据）。
+ * ──────────────────────────────────────────────────────────────── */
+
+bool ForumThreadListPage::isNavBoard() const
+{
+    return m_mode == BoardMode
+           && (m_boardSlug == QLatin1String("server-nav")
+               || m_boardSlug == QLatin1String("website-nav"));
+}
+
+ForumThreadListPage::NavCard
+ForumThreadListPage::navCardForThread(const ForumThreadInfo &thread) const
+{
+    NavCard card;
+    card.seed = QStringLiteral("forum:nav:%1").arg(thread.id);
+    card.threadId = thread.id;
+    card.title = thread.title;
+    card.pinned = thread.pinned;
+    card.locked = thread.locked;
+    card.isServer = thread.navigation.isServer() || m_boardSlug == QLatin1String("server-nav");
+    card.kindLabel = card.isServer ? tr("服务器") : tr("网站");
+    card.sourceLabel = tr("方块盒子");
+    card.glyph = card.isServer ? tr("服") : tr("网");
+    card.address = thread.navigation.url.trimmed();
+    card.summary = elideForCard(thread.snippet, 72);
+    if (thread.cover.isValid())
+        card.coverUrl = ForumAccountService::instance()->absoluteUrl(thread.cover.bestUrl());
+    if (!thread.authorName.isEmpty())
+        card.chips << thread.authorName;
+    card.chips << tr("%1 评论").arg(formatCount(thread.comments));
+    card.chips << tr("%1 浏览").arg(formatCount(thread.views));
+
+    // 瀑布流卡片底部一行：作者 · 时间 · 评论 · 浏览（和模组瀑布流卡的 meta 行同款）
+    QStringList metaParts;
+    if (!thread.authorName.isEmpty())
+        metaParts << thread.authorName;
+    const qint64 stamp = thread.lastPostAt > 0 ? thread.lastPostAt : thread.createdAt;
+    if (stamp > 0)
+        metaParts << ForumKit::relativeTime(stamp);
+    metaParts << tr("%1 评论").arg(formatCount(thread.comments));
+    metaParts << tr("%1 浏览").arg(formatCount(thread.views));
+    card.meta = metaParts.join(QStringLiteral(" · "));
+
+    card.copyTip = card.isServer ? tr("复制服务器地址") : tr("复制网站地址");
+    card.openTip = card.isServer ? tr("打开原帖，看服务器介绍") : tr("在浏览器里打开这个网站");
+    return card;
+}
+
+ForumThreadListPage::NavCard
+ForumThreadListPage::navCardForModrinth(const ModInfo &server) const
+{
+    NavCard card;
+    card.seed = QStringLiteral("modrinth:server:%1").arg(server.id);
+    card.title = server.name;
+    card.isServer = true;
+    card.kindLabel = tr("服务器");
+    card.sourceLabel = tr("Modrinth");
+    card.glyph = tr("服");
+    card.summary = elideForCard(server.description, 72);
+    card.iconUrl = server.iconUrl;
+    card.pageUrl = server.pageUrl;
+
+    // 地址：批量正文里抠出来的优先，再退回搜索简介；有些服直接把地址当项目名
+    card.address = m_modrinthAddresses.value(server.id);
+    if (card.address.isEmpty())
+        card.address = extractServerAddress(server.description);
+    if (card.address.isEmpty())
+    {
+        static const QRegularExpression titleRe(
+            QStringLiteral("^([a-z0-9](?:[a-z0-9.\\-]{0,60})\\.[a-z]{2,}(?::\\d{2,5})?)$"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto match = titleRe.match(server.name.trimmed());
+        if (match.hasMatch())
+            card.address = match.captured(1).toLower();
+    }
+
+    if (!server.gameVersions.isEmpty())
+        card.chips << server.gameVersions.first();
+    if (server.downloadCount > 0)
+        card.chips << tr("%1 下载").arg(formatCount(server.downloadCount));
+
+    // 瀑布流卡片底部一行：版本 · 下载量（与论坛服务器的作者 / 计数行对齐）
+    QStringList metaParts;
+    if (!server.gameVersions.isEmpty())
+        metaParts << server.gameVersions.mid(0, 2).join(QStringLiteral(" / "));
+    if (server.downloadCount > 0)
+        metaParts << tr("%1 次下载").arg(formatCount(server.downloadCount));
+    if (!server.author.isEmpty())
+        metaParts << server.author;
+    card.meta = metaParts.join(QStringLiteral(" · "));
+
+    card.copyTip = tr("复制服务器地址");
+    card.openTip = tr("在 Modrinth 查看这台服务器");
+    return card;
+}
+
+QPushButton *ForumThreadListPage::createNavActionButton(QWidget *parent, const QString &iconPath,
+                                                       const QString &tip)
+{
+    auto *button = new QPushButton(parent);
+    button->setObjectName(QStringLiteral("modCardActionBtn"));
+    button->setProperty("cardRole", "actionBtn");
+    button->setFixedSize(32, 32);
+    button->setToolTip(tip);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setIcon(IconHelper::loadColoredIcon(
+        iconPath, QColor(ThemeManager::instance()->currentThemeColor()), 18));
+    button->setIconSize(QSize(18, 18));
+    return button;
+}
+
+void ForumThreadListPage::renderNavCards(const QVector<ForumThreadInfo> &threads,
+                                         const QVector<ModInfo> &servers)
+{
+    if (coverFlowActive())
+    {
+        // 瀑布流：两个来源的服务器卡排进同一个瀑布，靠卡片上的来源芯片区分
+        for (const ForumThreadInfo &thread : threads)
+            m_flowLayout->addWidget(createNavMasonryCard(navCardForThread(thread)));
+        for (const ModInfo &server : servers)
+            m_flowLayout->addWidget(createNavMasonryCard(navCardForModrinth(server)));
+        if (!m_flowAttached)
+        {
+            m_listLayout->addWidget(m_flowHost);
+            m_flowAttached = true;
+        }
+        m_flowHost->show();
+        m_flowHost->updateGeometry();
+        return;
+    }
+
+    for (const ForumThreadInfo &thread : threads)
+        m_listLayout->addWidget(createNavListCard(navCardForThread(thread)));
+    for (const ModInfo &server : servers)
+        m_listLayout->addWidget(createNavListCard(navCardForModrinth(server)));
+}
+
+QWidget *ForumThreadListPage::createNavListCard(const NavCard &card)
+{
+    auto *row = new ForumKit::ClickableCard(this);
+    row->setObjectName(QStringLiteral("modCardListItem"));
+    row->setProperty("cardRole", "container");
+    row->setFixedHeight(96);
+    row->setCursor(Qt::PointingHandCursor);
+    row->setToolTip(navCardTooltip(card.title, card.address, card.summary));
+    if (card.threadId > 0)
+    {
+        const int threadId = card.threadId;
+        row->onClick = [this, threadId]() { emit threadOpenRequested(threadId); };
+    }
+    else if (!card.pageUrl.isEmpty())
+    {
+        const QString pageUrl = card.pageUrl;
+        row->onClick = [pageUrl]() { QDesktopServices::openUrl(QUrl(pageUrl)); };
+    }
+
+    auto *layout = new QHBoxLayout(row);
+    layout->setContentsMargins(14, 10, 14, 10);
+    layout->setSpacing(14);
+
+    QColor c1;
+    QColor c2;
+    MasonryContentCard::paletteForSeed(card.seed, c1, c2);
+
+    // 图标：与模组列表卡的方形图标同款，有封面用封面、没有就渐变底 + 类型单字
+    auto *icon = new QLabel(row);
+    icon->setObjectName(QStringLiteral("modCardIcon"));
+    icon->setProperty("cardRole", "icon");
+    icon->setFixedSize(48, 48);
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setPixmap(MasonryContentCard::makeLogoPixmap(c1, c2, card.glyph, 48));
+    layout->addWidget(icon, 0, Qt::AlignTop);
+    loadNavIcon(icon, card.coverUrl.isEmpty() ? card.iconUrl : card.coverUrl, 48);
+
+    auto *info = new QWidget(row);
+    auto *infoLayout = new QVBoxLayout(info);
+    infoLayout->setContentsMargins(0, 0, 0, 0);
+    infoLayout->setSpacing(4);
+
+    auto *titleRow = new QHBoxLayout();
+    titleRow->setContentsMargins(0, 0, 0, 0);
+    titleRow->setSpacing(6);
+    auto *title = new ForumKit::ElidedLabel(info);
+    title->setObjectName(QStringLiteral("modCardName"));
+    title->setProperty("cardRole", "name");
+    title->setMinimumWidth(80);
+    title->setFullText(card.title);
+    title->setToolTip(card.title);
+    titleRow->addWidget(title, 1);
+    if (card.pinned)
+        titleRow->addWidget(ForumKit::makeBadge(info, tr("置顶")), 0);
+    else if (card.locked)
+        titleRow->addWidget(ForumKit::makeBadge(info, tr("锁定"), true), 0);
+    infoLayout->addLayout(titleRow);
+
+    // 地址行：服务器 IP / 网址直接摆出来，复制按钮就在右边
+    const QString secondLine = card.address.isEmpty() ? card.summary : card.address;
+    if (!secondLine.isEmpty())
+    {
+        auto *second = new ForumKit::ElidedLabel(info);
+        second->setObjectName(QStringLiteral("contentCardDesc"));
+        second->setFullText(secondLine);
+        second->setToolTip(card.address.isEmpty() ? card.summary
+                                                  : (card.isServer
+                                                         ? tr("服务器地址：%1").arg(card.address)
+                                                         : tr("网站地址：%1").arg(card.address)));
+        infoLayout->addWidget(second);
+    }
+
+    QStringList chips;
+    chips << card.kindLabel << card.sourceLabel << card.chips;
+    infoLayout->addWidget(makeChipRow(info, chips, QStringLiteral("modChip")));
+    layout->addWidget(info, 1);
+
+    // 右侧：复制地址 / 打开（与模组卡片的图标按钮同一套）
+    auto *actions = new QHBoxLayout();
+    actions->setContentsMargins(0, 0, 0, 0);
+    actions->setSpacing(4);
+
+    const QString address = card.address;
+    if (!address.isEmpty())
+    {
+        auto *copyButton = createNavActionButton(row, QStringLiteral(":/Images/Icons/copy.svg"),
+                                                 card.copyTip);
+        connect(copyButton, &QPushButton::clicked, this,
+                [this, address, isServer = card.isServer]() { copyAddress(address, isServer); });
+        actions->addWidget(copyButton);
+    }
+    if (!card.openTip.isEmpty())
+    {
+        const bool openThread = card.threadId > 0 && card.pageUrl.isEmpty();
+        auto *openButton = createNavActionButton(
+            row,
+            openThread ? QStringLiteral(":/Images/Icons/nav_forum.svg")
+                       : QStringLiteral(":/Images/Icons/external_link.svg"),
+            card.openTip);
+        if (openThread)
+        {
+            const int threadId = card.threadId;
+            connect(openButton, &QPushButton::clicked, this,
+                    [this, threadId]() { emit threadOpenRequested(threadId); });
+        }
+        else
+        {
+            const QString pageUrl = card.pageUrl;
+            const QString webUrl = card.isServer ? QString() : address;
+            connect(openButton, &QPushButton::clicked, this, [pageUrl, webUrl]() {
+                const QString target = pageUrl.isEmpty() ? webUrl : pageUrl;
+                if (target.isEmpty())
+                    return;
+                const QUrl url = target.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
+                                     ? QUrl(target)
+                                     : QUrl(QStringLiteral("https://") + target);
+                QDesktopServices::openUrl(url);
+            });
+        }
+        actions->addWidget(openButton);
+    }
+    layout->addLayout(actions);
+
+    return row;
+}
+
+QWidget *ForumThreadListPage::createNavMasonryCard(const NavCard &card)
+{
+    auto *widget = new ForumKit::ClickableCard(m_flowHost);
+    widget->setObjectName(QStringLiteral("contentCard"));
+    widget->setFixedWidth(260);
+    widget->setCursor(Qt::PointingHandCursor);
+    widget->setToolTip(navCardTooltip(card.title, card.address, card.summary));
+    if (card.threadId > 0)
+    {
+        const int threadId = card.threadId;
+        widget->onClick = [this, threadId]() { emit threadOpenRequested(threadId); };
+    }
+    else if (!card.pageUrl.isEmpty())
+    {
+        const QString pageUrl = card.pageUrl;
+        widget->onClick = [pageUrl]() { QDesktopServices::openUrl(QUrl(pageUrl)); };
+    }
+    MasonryContentCard::applyShadow(widget);
+
+    auto *cardLayout = new QVBoxLayout(widget);
+    cardLayout->setContentsMargins(1, 1, 1, 1);
+    cardLayout->setSpacing(0);
+
+    constexpr int kBannerW = 258;
+    constexpr int kBannerH = 120;
+
+    QColor c1;
+    QColor c2;
+    MasonryContentCard::paletteForSeed(card.seed, c1, c2);
+
+    auto *banner = new QLabel(widget);
+    banner->setObjectName(QStringLiteral("contentCardBanner"));
+    banner->setFixedHeight(kBannerH);
+    banner->setPixmap(MasonryContentCard::makeBannerPixmap(c1, c2, kBannerW, kBannerH));
+    banner->setProperty("gradientBanner", true);
+    cardLayout->addWidget(banner);
+
+    auto *logo = new QLabel(banner);
+    logo->setObjectName(QStringLiteral("contentCardLogo"));
+    logo->setAlignment(Qt::AlignCenter);
+    logo->setPixmap(MasonryContentCard::makeLogoPixmap(
+        c1, c2, card.glyph, MasonryContentCard::logoSizeFor(true, kBannerH)));
+    MasonryContentCard::placeLogo(logo, true, kBannerW, kBannerH);
+    logo->raise();
+    if (!card.coverUrl.isEmpty())
+        loadNavBanner(banner, logo, card.coverUrl, kBannerW, kBannerH);
+    else
+        loadNavBadge(banner, logo, card.iconUrl, kBannerW, kBannerH);
+
+    auto *body = new QWidget(widget);
+    auto *bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(12, 14, 12, 12);
+    bodyLayout->setSpacing(6);
+
+    auto *nameRow = new QHBoxLayout();
+    nameRow->setContentsMargins(0, 0, 0, 0);
+    nameRow->setSpacing(6);
+    auto *name = new ForumKit::ElidedLabel(body);
+    name->setObjectName(QStringLiteral("contentCardName"));
+    name->setMinimumWidth(80);
+    name->setFullText(card.title);
+    name->setToolTip(card.title);
+    nameRow->addWidget(name, 1);
+    if (card.pinned)
+        nameRow->addWidget(ForumKit::makeBadge(body, tr("置顶")), 0);
+    else if (card.locked)
+        nameRow->addWidget(ForumKit::makeBadge(body, tr("锁定"), true), 0);
+    bodyLayout->addLayout(nameRow);
+
+    // 简介；导航帖多半没简介，那就把地址当正文，一眼知道是哪个服 / 哪个网站
+    const QString secondLine = card.summary.isEmpty() ? card.address : card.summary;
+    if (!secondLine.isEmpty())
+    {
+        auto *desc = new QLabel(secondLine, body);
+        desc->setObjectName(QStringLiteral("contentCardDesc"));
+        desc->setWordWrap(true);
+        bodyLayout->addWidget(desc);
+    }
+    if (!card.summary.isEmpty() && !card.address.isEmpty())
+    {
+        auto *address = new ForumKit::ElidedLabel(body);
+        address->setObjectName(QStringLiteral("contentCardDesc"));
+        address->setFullText(card.address);
+        address->setToolTip(card.isServer ? tr("服务器地址：%1").arg(card.address)
+                                          : tr("网站地址：%1").arg(card.address));
+        bodyLayout->addWidget(address);
+    }
+
+    // meta 行：作者 / 时间 / 计数（与模组瀑布流卡的 meta 行同款）
+    if (!card.meta.isEmpty())
+    {
+        auto *meta = new QLabel(card.meta, body);
+        meta->setObjectName(QStringLiteral("forumMuted"));
+        meta->setWordWrap(true);
+        bodyLayout->addWidget(meta);
+    }
+
+    // 瀑布流卡片只有 260 宽：芯片只排类型 + 来源两条，更多信息在 meta 行
+    QStringList chips;
+    chips << card.kindLabel << card.sourceLabel << card.chips;
+    bodyLayout->addWidget(makeChipRow(body, chips, QStringLiteral("contentChip"), 2));
+
+    // 底部操作：复制地址 / 打开（沿用模组瀑布流卡的图标按钮）
+    auto *actionRow = new QHBoxLayout();
+    actionRow->setContentsMargins(0, 4, 0, 0);
+    actionRow->setSpacing(4);
+
+    const QString address = card.address;
+    if (!address.isEmpty())
+    {
+        auto *copyButton = createNavActionButton(body, QStringLiteral(":/Images/Icons/copy.svg"),
+                                                 card.copyTip);
+        copyButton->setObjectName(QStringLiteral("contentCardActionBtn"));
+        connect(copyButton, &QPushButton::clicked, this,
+                [this, address, isServer = card.isServer]() { copyAddress(address, isServer); });
+        actionRow->addWidget(copyButton);
+    }
+    if (!card.openTip.isEmpty())
+    {
+        const bool openThread = card.threadId > 0 && card.pageUrl.isEmpty();
+        auto *openButton = createNavActionButton(
+            body,
+            openThread ? QStringLiteral(":/Images/Icons/nav_forum.svg")
+                       : QStringLiteral(":/Images/Icons/external_link.svg"),
+            card.openTip);
+        openButton->setObjectName(QStringLiteral("contentCardActionBtn"));
+        if (openThread)
+        {
+            const int threadId = card.threadId;
+            connect(openButton, &QPushButton::clicked, this,
+                    [this, threadId]() { emit threadOpenRequested(threadId); });
+        }
+        else
+        {
+            const QString pageUrl = card.pageUrl;
+            const QString webUrl = card.isServer ? QString() : address;
+            connect(openButton, &QPushButton::clicked, this, [pageUrl, webUrl]() {
+                const QString target = pageUrl.isEmpty() ? webUrl : pageUrl;
+                if (target.isEmpty())
+                    return;
+                const QUrl url = target.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
+                                     ? QUrl(target)
+                                     : QUrl(QStringLiteral("https://") + target);
+                QDesktopServices::openUrl(url);
+            });
+        }
+        actionRow->addWidget(openButton);
+    }
+    actionRow->addStretch(1);
+    bodyLayout->addLayout(actionRow);
+
+    cardLayout->addWidget(body);
+    return widget;
 }
 
 void ForumThreadListPage::renderServerNavList()
@@ -934,17 +1470,20 @@ void ForumThreadListPage::renderServerNavList()
         return;
     }
 
+    // 瀑布流：两个来源的服务器卡排进同一个瀑布（卡片上带来源芯片），比夹小标题好看
+    if (coverFlowActive())
+    {
+        renderNavCards(hasForum ? m_forumThreads : QVector<ForumThreadInfo>(),
+                       hasModrinth ? m_modrinthServers : QVector<ModInfo>());
+        return;
+    }
+
     if (bothSources && forumOk)
         appendSectionHeader(tr("方块盒子源"),
                             hasForum ? tr("本页 %1 台").arg(m_forumThreads.size())
                                      : tr("本页没有服务器"));
     if (hasForum)
-    {
-        if (coverFlowActive())
-            renderCoverFlow(m_forumThreads);
-        else
-            appendThreadRows(m_forumThreads);
-    }
+        renderNavCards(m_forumThreads, QVector<ModInfo>());
 
     if (hasModrinth)
     {
@@ -953,8 +1492,7 @@ void ForumThreadListPage::renderServerNavList()
                                 tr("共 %1 台 · 本页 %2 台")
                                     .arg(formatCount(m_modrinthTotal))
                                     .arg(m_modrinthServers.size()));
-        for (const ModInfo &server : m_modrinthServers)
-            m_listLayout->addWidget(createModrinthServerRow(server));
+        renderNavCards(QVector<ForumThreadInfo>(), m_modrinthServers);
     }
     else if (bothSources && modrinthOk)
     {
@@ -1053,7 +1591,7 @@ void ForumThreadListPage::appendThreadRows(const QVector<ForumThreadInfo> &threa
             copyButton->setCursor(Qt::PointingHandCursor);
             copyButton->setFixedHeight(24);
             connect(copyButton, &QPushButton::clicked, this,
-                    [this, address]() { copyServerAddress(address); });
+                    [this, address]() { copyAddress(address, true); });
             addrRow->addWidget(copyButton);
             addrRow->addStretch(1);
             textColumn->addLayout(addrRow);
@@ -1100,133 +1638,14 @@ void ForumThreadListPage::appendThreadRows(const QVector<ForumThreadInfo> &threa
     }
 }
 
-QWidget *ForumThreadListPage::createModrinthServerRow(const ModInfo &server)
-{
-    auto *row = new ForumKit::ClickableCard(this);
-    row->setObjectName(QStringLiteral("forumThreadRow"));
-    const QString pageUrl = server.pageUrl;
-    row->onClick = [pageUrl]() {
-        if (!pageUrl.isEmpty())
-            QDesktopServices::openUrl(QUrl(pageUrl));
-    };
 
-    auto *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(14, 12, 14, 12);
-    rowLayout->setSpacing(12);
-
-    // 图标：Modrinth CDN 的 96px 图标，圆角与论坛头像一致
-    auto *icon = new QLabel(row);
-    icon->setObjectName(QStringLiteral("forumAvatar"));
-    icon->setFixedSize(44, 44);
-    icon->setAlignment(Qt::AlignCenter);
-    icon->setStyleSheet(StyleKit::resolve(
-        QStringLiteral("QLabel#forumAvatar{border-radius:12px;background:@BG_MUTED@;}")));
-    if (!server.iconUrl.isEmpty())
-    {
-        QPointer<QLabel> guard(icon);
-        ForumImageStore::instance()->requestImage(server.iconUrl, [guard](const QImage &image) {
-            if (guard.isNull() || image.isNull())
-                return;
-            const qreal dpr = guard->devicePixelRatioF();
-            QPixmap pixmap = QPixmap::fromImage(image)
-                                 .scaled(int(40 * dpr), int(40 * dpr), Qt::KeepAspectRatio,
-                                         Qt::SmoothTransformation);
-            guard->setPixmap(pixmap);
-        });
-    }
-    rowLayout->addWidget(icon, 0, Qt::AlignTop);
-
-    auto *textColumn = new QVBoxLayout();
-    textColumn->setSpacing(4);
-
-    auto *titleRow = new QHBoxLayout();
-    titleRow->setSpacing(6);
-    titleRow->addWidget(ForumKit::makeBadge(row, tr("Modrinth")));
-    auto *title = new ForumKit::ElidedLabel(row);
-    title->setObjectName(QStringLiteral("forumRowTitle"));
-    title->setFullText(server.name);
-    title->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    titleRow->addWidget(title, 1);
-    textColumn->addLayout(titleRow);
-
-    if (!server.description.isEmpty())
-    {
-        auto *desc = new ForumKit::ElidedLabel(row);
-        desc->setObjectName(QStringLiteral("forumMuted"));
-        desc->setFullText(server.description);
-        textColumn->addWidget(desc);
-    }
-
-    // 地址：先看批量正文里抠出来的，再退回搜索简介；有些服直接把地址当项目名
-    QString address = m_modrinthAddresses.value(server.id);
-    if (address.isEmpty())
-        address = extractServerAddress(server.description);
-    if (address.isEmpty())
-    {
-        static const QRegularExpression titleRe(
-            QStringLiteral("^([a-z0-9](?:[a-z0-9.\\-]{0,60})\\.[a-z]{2,}(?::\\d{2,5})?)$"),
-            QRegularExpression::CaseInsensitiveOption);
-        const auto match = titleRe.match(server.name.trimmed());
-        if (match.hasMatch())
-            address = match.captured(1).toLower();
-    }
-    if (!address.isEmpty())
-    {
-        auto *addrRow = new QHBoxLayout();
-        addrRow->setSpacing(8);
-        addrRow->addWidget(ForumKit::makeBadge(row, tr("服务器地址")));
-        auto *addrLabel = new QLabel(address, row);
-        addrLabel->setObjectName(QStringLiteral("forumMuted"));
-        addrLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        addrRow->addWidget(addrLabel, 0);
-        addrRow->addStretch(1);
-        textColumn->addLayout(addrRow);
-    }
-
-    QStringList metaParts;
-    if (!server.gameVersions.isEmpty())
-        metaParts << server.gameVersions.mid(0, 2).join(QStringLiteral(" / "));
-    if (server.downloadCount > 0)
-        metaParts << tr("%1 次下载").arg(formatCount(server.downloadCount));
-    if (metaParts.isEmpty())
-        metaParts << tr("来自 Modrinth 的 Java 版服务器");
-    auto *metaLabel = ForumKit::makeMuted(row, metaParts.join(QStringLiteral(" · ")));
-    textColumn->addWidget(metaLabel);
-
-    rowLayout->addLayout(textColumn, 1);
-
-    auto *actionColumn = new QVBoxLayout();
-    actionColumn->setSpacing(4);
-    if (!address.isEmpty())
-    {
-        auto *copyButton = new QPushButton(tr("复制地址"), row);
-        copyButton->setObjectName(QStringLiteral("forumGhostButton"));
-        copyButton->setCursor(Qt::PointingHandCursor);
-        copyButton->setFixedHeight(26);
-        connect(copyButton, &QPushButton::clicked, this,
-                [this, address]() { copyServerAddress(address); });
-        actionColumn->addWidget(copyButton);
-    }
-    auto *openButton = new QPushButton(tr("在 Modrinth 查看"), row);
-    openButton->setObjectName(QStringLiteral("forumGhostButton"));
-    openButton->setCursor(Qt::PointingHandCursor);
-    openButton->setFixedHeight(26);
-    connect(openButton, &QPushButton::clicked, this, [pageUrl]() {
-        if (!pageUrl.isEmpty())
-            QDesktopServices::openUrl(QUrl(pageUrl));
-    });
-    actionColumn->addWidget(openButton);
-    rowLayout->addLayout(actionColumn);
-
-    return row;
-}
-
-void ForumThreadListPage::copyServerAddress(const QString &address)
+void ForumThreadListPage::copyAddress(const QString &address, bool isServer)
 {
     if (address.isEmpty())
         return;
     QGuiApplication::clipboard()->setText(address);
-    NotificationManager::showSuccess(window(), tr("已复制服务器地址：%1").arg(address));
+    NotificationManager::showSuccess(window(), isServer ? tr("已复制服务器地址：%1").arg(address)
+                                                        : tr("已复制网址：%1").arg(address));
 }
 
 QString ForumThreadListPage::extractServerAddress(const QString &text)

@@ -251,6 +251,16 @@ void BedrockInstanceManager::refreshVersionInfo(const QString &id, const QString
     emit instancesChanged();
 }
 
+void BedrockInstanceManager::markLaunched(const QString &id)
+{
+    const int idx = indexOf(id);
+    if (idx < 0)
+        return;
+    m_instances[idx].lastPlayed = QDateTime::currentDateTime();
+    saveToDisk();
+    emit instancesChanged();
+}
+
 bool BedrockInstanceManager::activateInstance(const QString &id, QString *errorMessage)
 {
     if (errorMessage)

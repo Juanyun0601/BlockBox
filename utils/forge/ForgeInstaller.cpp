@@ -4,6 +4,9 @@
 #include "ForgeProfile.h"
 #include "LegacyForgeInstaller.h"
 #include "LoaderVersionDir.h"
+#if defined(HARMONY_OS)
+#include "../harmony/HarmonyJarTool.h"
+#endif
 
 #include <QDebug>
 #include <QDateTime>
@@ -18,6 +21,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
+#include <memory>
 #include <QProcessEnvironment>
 #include <QtConcurrent/QtConcurrent>
 
@@ -517,6 +521,12 @@ void ForgeInstaller::runInstallerDirectly()
         return;
     }
 
+#if defined(HARMONY_OS)
+    // 鸿蒙不允许 exec 外部程序，改用进程内 JVM 跑安装器
+    runInstallerOnHarmony(javaPath, minecraftDir);
+    return;
+#endif
+
     QProcess *process = new QProcess(this);
     process->setWorkingDirectory(minecraftDir);
     process->setProcessChannelMode(QProcess::MergedChannels);
@@ -632,8 +642,63 @@ void ForgeInstaller::runInstallerDirectly()
     progressTimer->start();
 }
 
-void ForgeInstaller::onNewInstallCompleted(bool success, const QString &error)
+void ForgeInstaller::runInstallerOnHarmony(const QString &javaPath, const QString &minecraftDir)
 {
+#if defined(HARMONY_OS)
+    auto *tool = new HarmonyJarTool(this);
+
+    // 安装器的控制台输出被重定向到日志文件，这里按关键词推进进度（与桌面端同一套关键词）
+    auto percent = std::make_shared<int>(91);
+    connect(tool, &HarmonyJarTool::output, this, [this, percent](const QString &line) {
+        static const QStringList keywords = {
+            QStringLiteral("Considering library"), QStringLiteral("Downloading library"),
+            QStringLiteral("Extracting"), QStringLiteral("Processing"),
+            QStringLiteral("Installing"), QStringLiteral("library"),
+            QStringLiteral("Downloaded")
+        };
+        for (const QString &kw : keywords) {
+            if (line.contains(kw, Qt::CaseInsensitive)) {
+                if (*percent < 99) {
+                    ++(*percent);
+                }
+                DownloadTaskManager::instance()->updateTaskProgressPercent(m_taskId, *percent);
+                break;
+            }
+        }
+        qInfo() << "[ForgeInstaller][harmony]" << line;
+    });
+
+    connect(tool, &HarmonyJarTool::finished, this, [this, tool](int code, const QString &detail) {
+        tool->deleteLater();
+        m_isInstalling = false;
+        if (code == 0) {
+            DownloadTaskManager::instance()->updateTaskStatus(
+                m_taskId, DownloadTaskStatus::Completed, tr("Forge安装完成"));
+            DownloadTaskManager::instance()->updateTaskProgressPercent(m_taskId, 100);
+            emit installCompleted(m_taskId);
+        } else {
+            QString msg = tr("Forge安装失败");
+            if (!detail.isEmpty()) {
+                msg += QStringLiteral(": ") + detail;
+            }
+            emit installFailed(m_taskId, msg);
+        }
+    });
+
+    QString error;
+    const QStringList args = {QStringLiteral("--installClient"), minecraftDir};
+    if (!tool->start(javaPath, m_installerJarPath, args, minecraftDir, &error)) {
+        tool->deleteLater();
+        m_isInstalling = false;
+        emit installFailed(m_taskId, error);
+    }
+#else
+    Q_UNUSED(javaPath);
+    Q_UNUSED(minecraftDir);
+#endif
+}
+
+void ForgeInstaller::onNewInstallCompleted(bool success, const QString &error){
     m_isInstalling = false;
 
     // 任务对象与其临时目录在这里统一回收：

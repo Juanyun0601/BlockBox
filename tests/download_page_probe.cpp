@@ -7,6 +7,7 @@
  *   2. 不支持分段的服务器（忽略 Range 直接 200）→ 自动退回单连接且文件正确；
  *   3. 暂停 / 继续：中途暂停后接着下，最终文件仍然完整；
  *   4. 页面接线：点「更多」页的「多线程下载」卡片能进页面、贴直链点「开始下载」能下到文件。
+ *   5. 任务栏接线：开始下载后任务栏出现这条任务，任务栏上的暂停 / 继续 / 取消能作用到页面下载。
  *
  * 只在本机 127.0.0.1 上跑一个临时 HTTP 服务，不访问外网。
  */
@@ -35,8 +36,10 @@
 #include "mainwindow.h"
 #include "components/SideBar.h"
 #include "components/SubNavPanel.h"
+#include "components/TaskBar.h"
 #include "pages/MorePage.h"
 #include "pages/MultiThreadDownloadPage.h"
+#include "utils/DownloadTaskManager.h"
 #include "utils/SegmentedDownloader.h"
 #include "utils/ThemeManager.h"
 
@@ -526,6 +529,100 @@ int main(int argc, char *argv[])
     }
 
     QFile::remove(uiPath);
+
+    // ---- 5. 任务栏接线：开始下载后出现任务，任务栏上的暂停 / 继续 / 取消真能作用到页面下载 ----
+    {
+        DownloadTaskManager *manager = DownloadTaskManager::instance();
+        auto findDirectTask = [manager](const QString &fileName) {
+            DownloadTask found;
+            const QList<DownloadTask> tasks = manager->getAllTasks();
+            for (const DownloadTask &t : tasks) {
+                if (t.type == TaskType::DirectDownload && t.instanceName == fileName)
+                    found = t;
+            }
+            return found;
+        };
+
+        const QString taskPath = workDir + QStringLiteral("/from_page_task.bin");
+        const QString taskName = QFileInfo(taskPath).fileName();
+        QFile::remove(taskPath);
+        edits.at(0)->setText(server.url());
+        edits.at(1)->setText(taskPath);
+        server.setChunkDelayMs(25);
+        pump(nullptr, 150);
+        startBtn->click();
+
+        const bool appeared = waitUntil(
+            [&]() { return !findDirectTask(taskName).taskId.isEmpty(); }, 5000, &w);
+        const QString taskId = findDirectTask(taskName).taskId;
+        TaskBar *taskBar = w.findChild<TaskBar *>();
+        const bool barShown =
+            waitUntil([taskBar]() { return taskBar && taskBar->isVisible(); }, 4000, &w);
+        pump(&w, 400);
+        grab(&w, outDir + QStringLiteral("/40_task_bar.png"));
+
+        fprintf(stderr, "[probe] 任务栏：出现=%d id=%s 任务栏可见=%d\n", appeared ? 1 : 0,
+                taskId.toLocal8Bit().constData(), barShown ? 1 : 0);
+
+        // 等真有数据再暂停：任务栏上的暂停要能把页面里的下载停住
+        waitUntil([&]() { return findDirectTask(taskName).bytesReceived > 0; }, 8000, &w);
+        manager->requestTaskControl(taskId, TaskControlAction::Pause);
+        pump(nullptr, 400);
+        const DownloadTask paused = findDirectTask(taskName);
+        const qint64 bytesAtPause = paused.bytesReceived;
+        pump(nullptr, 500);
+        const qint64 bytesAfterWait = findDirectTask(taskName).bytesReceived;
+
+        manager->requestTaskControl(taskId, TaskControlAction::Resume);
+        const bool completed = waitUntil(
+            [&]() { return findDirectTask(taskName).status == DownloadTaskStatus::Completed; },
+            30000, &w);
+        const DownloadTask finalTask = findDirectTask(taskName);
+        grab(&w, outDir + QStringLiteral("/50_task_bar_done.png"));
+
+        fprintf(stderr,
+                "[probe] 任务栏暂停/继续：暂停状态=%d 暂停时=%lld 等待后=%lld 完成=%d 进度=%d\n",
+                paused.status == DownloadTaskStatus::Paused ? 1 : 0,
+                static_cast<long long>(bytesAtPause), static_cast<long long>(bytesAfterWait),
+                completed ? 1 : 0, finalTask.progress);
+        if (!appeared || !barShown || taskId.isEmpty()
+            || paused.status != DownloadTaskStatus::Paused || bytesAtPause <= 0
+            || bytesAfterWait != bytesAtPause || !completed || finalTask.progress != 100
+            || !fileEquals(taskPath, payload)) {
+            qWarning() << "PROBE-FAIL: 任务栏任务没跟页面下载对上";
+            ++failures;
+        }
+        QFile::remove(taskPath);
+
+        // 任务栏上的取消：页面里的下载停掉，半成品也不留
+        const QString cancelPath = workDir + QStringLiteral("/from_page_cancel.bin");
+        const QString cancelName = QFileInfo(cancelPath).fileName();
+        QFile::remove(cancelPath);
+        edits.at(1)->setText(cancelPath);
+        pump(nullptr, 150);
+        startBtn->click();
+        const bool cancelAppeared = waitUntil(
+            [&]() { return !findDirectTask(cancelName).taskId.isEmpty(); }, 5000, &w);
+        const QString cancelTaskId = findDirectTask(cancelName).taskId;
+        if (!cancelTaskId.isEmpty())
+            manager->requestTaskControl(cancelTaskId, TaskControlAction::Cancel);
+        const bool cancelled = waitUntil(
+            [&]() {
+                return findDirectTask(cancelName).status == DownloadTaskStatus::Cancelled;
+            },
+            5000, &w);
+        pump(nullptr, 300);
+        const bool noPartial = !QFileInfo::exists(cancelPath)
+                               && !QFileInfo::exists(cancelPath + QStringLiteral(".part"));
+        fprintf(stderr, "[probe] 任务栏取消：任务出现=%d 已取消=%d 无半成品=%d\n",
+                cancelAppeared ? 1 : 0, cancelled ? 1 : 0, noPartial ? 1 : 0);
+        if (!cancelAppeared || !cancelled || !noPartial) {
+            qWarning() << "PROBE-FAIL: 任务栏取消没作用到页面下载";
+            ++failures;
+        }
+        server.setChunkDelayMs(0);
+    }
+
     QDir(workDir).removeRecursively();
 
     fprintf(stderr, failures == 0 ? "PROBE-OK\n" : "PROBE-FAILURES=%d\n", failures);

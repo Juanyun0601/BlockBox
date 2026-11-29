@@ -18,6 +18,10 @@
  * ".blockbox" 扩展名与方块盒子的关联（无需管理员权限）。双击该文件即可
  * 打开方块盒子，并按文件里记录的目标直接启动：实例、某个存档，或某台服务器。
  *
+ * 安卓端没有桌面文件的概念：同名入口改为调用系统 ShortcutManager 把目标
+ * 固定到手机桌面（系统确认后出现带图标的快捷方式），载荷 JSON 与
+ * .blockbox 文件完全同一格式，点图标拉起应用后走同一条启动链。
+ *
  * 文件结构（图标与数据合一，从前往后）：
  *   [多尺寸 ICO 图标数据][载荷标记\n][JSON 载荷]
  * 资源管理器通过 ProgID 的 DefaultIcon = %1 直接把文件自身的 ICO 部分
@@ -58,17 +62,24 @@ public:
 
     /** 在桌面创建（或刷新）指定实例的 .blockbox 快捷启动文件 */
     static bool createDesktopShortcut(const QString &instancePath, QString *errorMessage = nullptr);
-    /** 在桌面创建「启动并直接进入存档」的 .blockbox 快捷启动文件 */
+    /** 桌面创建「启动并直接进入存档」的快捷启动（Windows 生成 .blockbox 文件，安卓固定到手机桌面） */
     static bool createSaveShortcut(const QString &instancePath, const QString &saveName,
                                    QString *errorMessage = nullptr);
-    /** 在桌面创建「启动并自动连接服务器」的 .blockbox 快捷启动文件
+    /** 桌面创建「启动并自动连接服务器」的快捷启动（平台差异同上）
      *  @param icon 服务器卡片上显示的图标（离线时为空，退回实例图标） */
     static bool createServerShortcut(const QString &instancePath, const QString &serverName,
                                      const QString &address, quint16 port,
                                      const QPixmap &icon = QPixmap(),
                                      QString *errorMessage = nullptr);
-    /** 按目标结构创建快捷启动文件（上面三个入口的公共实现） */
+    /** 按目标结构创建快捷启动文件（上面三个入口的公共实现，Windows 专用） */
     static bool createShortcut(const Target &target, QString *errorMessage = nullptr);
+    /** 安卓：把目标固定到手机桌面（系统 ShortcutManager，确认后出现快捷方式）；仅安卓有真实实现 */
+    static bool createHomeScreenShortcut(const Target &target, QString *errorMessage = nullptr);
+    /** 当前平台的桌面快捷启动是否走「系统快捷方式」（安卓）而非 .blockbox 文件 */
+    static bool usesHomeScreenShortcuts();
+    /** 解析快捷启动载荷 JSON（安卓快捷方式 extra 与 .blockbox 文件载荷同一格式） */
+    static bool parseQuickLaunchPayload(const QString &json, Target *target,
+                                        QString *errorMessage = nullptr);
     /** 解析 .blockbox 快捷启动文件，取出完整目标（实例 / 存档 / 服务器） */
     static bool parseQuickLaunchFile(const QString &filePath, Target *target,
                                      QString *errorMessage = nullptr);

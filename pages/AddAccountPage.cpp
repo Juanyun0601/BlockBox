@@ -98,6 +98,44 @@ void AddAccountPage::open()
     updateColumnHeight();
 }
 
+void AddAccountPage::openThirdPartyLogin(const QString &serverUrl)
+{
+    // open() 已经清过表单；这里只负责切页 + 预填服务器
+    const QString normalizedUrl = AuthManager::normalizeAuthServerUrl(serverUrl);
+    if (m_tabs)
+        m_tabs->setCurrentIndex(2);
+
+    if (normalizedUrl.isEmpty() || !m_serverCombo) {
+        updateColumnHeight();
+        return;
+    }
+
+    int targetIndex = -1;
+    for (int i = 0; i < m_serverCombo->count(); ++i) {
+        if (AuthManager::normalizeAuthServerUrl(m_serverCombo->itemData(i).toString())
+            == normalizedUrl) {
+            targetIndex = i;
+            break;
+        }
+    }
+
+    if (targetIndex < 0) {
+        QString serverName;
+        if (SettingsManager::instance())
+            SettingsManager::instance()->addAuthServer(normalizedUrl, QUrl(normalizedUrl).host());
+        serverName = QUrl(normalizedUrl).host();
+        targetIndex = qMax(0, m_serverCombo->count() - 1); // 插在「添加自定义服务器」之前
+        m_serverCombo->insertItem(targetIndex, serverName, normalizedUrl);
+    }
+
+    // 先清空再选中，确保当前项没变时也会重新触发一次连通性检测
+    m_serverCombo->setCurrentIndex(-1);
+    m_serverCombo->setCurrentIndex(targetIndex);
+    updateColumnHeight();
+    if (m_thirdPartyUserEdit)
+        m_thirdPartyUserEdit->setFocus();
+}
+
 void AddAccountPage::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);

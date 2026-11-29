@@ -12,10 +12,14 @@
  *
  * 「服务器导航」板块额外带来源设置：全部源 / 方块盒子源 / Modrinth 源，
  * 论坛帖与 Modrinth 的 Java 服务器项目会合并进同一份在线服务器列表。
+ *
+ * 「服务器导航 / 网站导航」的卡片与「下载模组」等页同款（列表项 / 瀑布流两种模组卡片，
+ * 可随时切换），其余板块仍用论坛帖子行。
  */
 #pragma once
 
 #include <QHash>
+#include <QStringList>
 #include <QWidget>
 
 #include "components/ForumKit.h"
@@ -100,9 +104,50 @@ private:
     void applyViewMode();
     /** 合并列表里的来源小标题（「方块盒子源 · 本页 12 台」这种） */
     void appendSectionHeader(const QString &title, const QString &note);
-    /** Modrinth 服务器行（图标 / 描述 / 版本 / 地址 / 复制与打开按钮） */
-    QWidget *createModrinthServerRow(const ModInfo &server);
-    void copyServerAddress(const QString &address);
+
+    // ── 网站 / 服务器导航板块：与「下载模组」等页同款的模组卡片 ──
+    /** 当前板块是不是「网站导航 / 服务器导航」（这两类用模组卡片样式） */
+    bool isNavBoard() const;
+
+    /** 导航卡片的统一数据：论坛导航帖与 Modrinth 服务器都折成这一份 */
+    struct NavCard
+    {
+        QString seed;        ///< 渐变取色种子（同一张卡片始终同一套色）
+        QString title;
+        QString address;     ///< 服务器地址 / 网址
+        QString summary;     ///< 简介（论坛导航帖多数没有）
+        QString kindLabel;   ///< 服务器 / 网站
+        QString sourceLabel; ///< 方块盒子 / Modrinth
+        QString glyph;       ///< 没有封面时画在图标 / 封面上的单字
+        QString coverUrl;    ///< 宽封面（作者上传的展示图，可空）
+        QString iconUrl;     ///< 方形图标（Modrinth 项目图标，可空）
+        QStringList chips;   ///< 作者 / 评论 / 版本 / 下载量等胶囊
+        QString meta;        ///< 瀑布流卡片底部的作者 · 时间 · 计数行
+        QString copyTip;     ///< 复制按钮的提示
+        QString openTip;     ///< 打开按钮的提示（空则不出打开按钮）
+        bool isServer = false;
+        bool pinned = false;
+        bool locked = false;
+        int threadId = 0;    ///< > 0：点卡片进帖子详情
+        QString pageUrl;     ///< 非空：点卡片在浏览器打开
+    };
+
+    /** 论坛导航帖 → 卡片数据 */
+    NavCard navCardForThread(const ForumThreadInfo &thread) const;
+    /** Modrinth 服务器 → 卡片数据 */
+    NavCard navCardForModrinth(const ModInfo &server) const;
+    /** 列表项卡片（modCardListItem，与模组列表卡同款） */
+    QWidget *createNavListCard(const NavCard &card);
+    /** 瀑布流卡片（contentCard，与模组瀑布流卡同款） */
+    QWidget *createNavMasonryCard(const NavCard &card);
+    /** 导航卡片右下角的图标按钮（与模组卡片一致） */
+    QPushButton *createNavActionButton(QWidget *parent, const QString &iconPath,
+                                       const QString &tip);
+    /** 导航板块：按当前视图把两类条目排出来（列表项 / 瀑布流） */
+    void renderNavCards(const QVector<ForumThreadInfo> &threads, const QVector<ModInfo> &servers);
+
+    /** 复制服务器地址 / 网址到剪贴板（提示文案按类型区分） */
+    void copyAddress(const QString &address, bool isServer = true);
     void setSort(const QString &sort);
     void setStatus(const QString &text, bool error = false);
     void updatePager();

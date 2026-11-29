@@ -10,6 +10,8 @@
 #include <QDateTime>
 #include <QtGlobal>
 
+#include "utils/VersionDownloader.h"
+
 DownloadTaskManager* DownloadTaskManager::m_instance = nullptr;
 QMutex DownloadTaskManager::m_instanceMutex;
 
@@ -63,6 +65,7 @@ QString taskTypeDisplayName(TaskType type)
     case TaskType::ChatP2P:           return QObject::tr("聊天直传");
     case TaskType::AiModel:           return QObject::tr("AI 模型");
     case TaskType::SystemTool:        return QObject::tr("系统组件");
+    case TaskType::DirectDownload:    return QObject::tr("直链下载");
     case TaskType::RuntimeDependency: return QObject::tr("运行依赖");
     case TaskType::Generic:           break;
     }
@@ -391,6 +394,74 @@ void DownloadTaskManager::resumeTask(const QString &taskId)
     emit taskResumed(taskId);
     emit taskStatusChanged(taskId, DownloadTaskStatus::Downloading);
     emitActiveTaskCountChanged();
+}
+
+void DownloadTaskManager::bindTaskController(const QString &taskId, QObject *owner,
+                                            const TaskControlHandler &handler)
+{
+    if (taskId.isEmpty() || !handler) {
+        return;
+    }
+
+    {
+        QMutexLocker locker(&m_tasksMutex);
+        m_controllers[taskId] = TaskControllerBinding{owner, handler};
+    }
+
+    if (!owner) {
+        return;
+    }
+
+    // 拥有者（页面 / 引擎）先被销毁时把绑定一起收走：只清掉仍指向它的那条，
+    // 免得同一个任务被重新绑定后，旧对象销毁时误删新绑定
+    connect(owner, &QObject::destroyed, this, [this, taskId, owner]() {
+        QMutexLocker locker(&m_tasksMutex);
+        auto it = m_controllers.find(taskId);
+        if (it != m_controllers.end() && it.value().owner == owner) {
+            m_controllers.erase(it);
+        }
+    });
+}
+
+void DownloadTaskManager::unbindTaskController(const QString &taskId)
+{
+    QMutexLocker locker(&m_tasksMutex);
+    m_controllers.remove(taskId);
+}
+
+bool DownloadTaskManager::requestTaskControl(const QString &taskId, TaskControlAction action)
+{
+    TaskControlHandler handler;
+    {
+        QMutexLocker locker(&m_tasksMutex);
+        const auto it = m_controllers.constFind(taskId);
+        if (it != m_controllers.constEnd()) {
+            handler = it.value().handler;
+        }
+    }
+
+    if (handler) {
+        // 回调在锁外执行：里面会改任务状态、发信号，甚至回头再上锁
+        return handler(action);
+    }
+
+    // 已经结束的任务没有可控制的东西，别再往内置引擎上转
+    const DownloadTask task = getTaskCopy(taskId);
+    if (task.taskId.isEmpty()
+        || (task.status != DownloadTaskStatus::Queued
+            && task.status != DownloadTaskStatus::Downloading
+            && task.status != DownloadTaskStatus::Paused)) {
+        return false;
+    }
+
+    // 没人接管（安装实例 / 安装加载器这类）：仍交给内置下载引擎，保持原来的行为
+    VersionDownloader *downloader = VersionDownloader::instance();
+    switch (action) {
+    case TaskControlAction::Pause:  downloader->pauseDownload();  break;
+    case TaskControlAction::Resume: downloader->resumeDownload(); break;
+    case TaskControlAction::Cancel: downloader->cancelDownload(); break;
+    }
+    return false;
 }
 
 bool DownloadTaskManager::isTaskCancellable(const QString &taskId) const

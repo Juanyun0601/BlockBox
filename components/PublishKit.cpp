@@ -58,7 +58,7 @@ QString kindDescription(ResourceKind kind)
         // 「插件」指的是方块盒子自己的插件（.BlockBox 启动器扩展），不是给服务器用的插件
         return QCoreApplication::translate("PublishKit", "方块盒子的插件，上传 .BlockBox 包发到插件分享板块");
     case ResourceKind::Schematic:
-        return QCoreApplication::translate("PublishKit", "分享你搭建的建筑投影，.litematic / .schem 都能发");
+        return QCoreApplication::translate("PublishKit", "分享建筑投影，.litematic / .schem 都能发，可发到方块盒子或拾木空间");
     }
     return QString();
 }

@@ -1,0 +1,11 @@
+export const runBasic: () => string;
+export const runMemory: () => string;
+export const runExec: (sandboxDir: string) => string;
+export const startGl: (surfaceId: string) => string;
+export const stopGl: () => string;
+export const dumpReport: () => string;
+export const startStack: (surfaceId: string) => string;
+export const stopStack: () => string;
+export const runJvm: (jdkRoot: string, classPath: string) => string;
+export const startMobileGlues: (surfaceId: string) => string;
+export const stopMobileGlues: () => string;

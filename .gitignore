@@ -56,3 +56,7 @@ _hits.txt
 
 # 存档互转引擎（首次使用时在线下载到 BlockBox/world_convert/，不随仓库分发）
 libs/chunker-cli-*.jar
+.tmp_action_bar/
+.tmp_card_action_probe/
+.tmp_card_action_visual/
+

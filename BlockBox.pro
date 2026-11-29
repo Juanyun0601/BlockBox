@@ -85,11 +85,13 @@ SOURCES += \
     main.cpp \
     mainwindow.cpp \
     MainWindowPages.cpp \
+    MainWindowDrop.cpp \
     platform.cpp \
     layouts/FlowLayout.cpp \
     layouts/MasonryLayout.cpp \
     components/TopBar.cpp \
     components/UpdateProgressButton.cpp \
+    components/CardActionBar.cpp \
     components/TaskBar.cpp \
     components/SideBar.cpp \
     components/SystemTray.cpp \
@@ -101,6 +103,7 @@ components/CustomCheckBox.cpp \
     components/LanTransferDialog.cpp \
     components/ShareToFriendDialog.cpp \
     components/ForumClaimDialog.cpp \
+    components/ForumProfileEditDialog.cpp \
     components/ThreadTipDialog.cpp \
     components/CreateGroupDialog.cpp \
     components/ChatForwardDialog.cpp \
@@ -117,8 +120,7 @@ components/ProgressDialog.cpp \
       components/BlurLoadingOverlay.cpp \
      components/AppMessageBox.cpp \
      components/AppDialogBase.cpp \
-     components/QrLoginDialog.cpp \
-     components/LaunchLogDialog.cpp \
+      components/LaunchLogDialog.cpp \
      components/LobbyPublishDialog.cpp \
      components/LobbyJoinPrepDialog.cpp \
      components/WorldConvertDialog.cpp \
@@ -156,6 +158,7 @@ components/ProgressDialog.cpp \
      components/LocalModelDialog.cpp \
      components/CommandPackManagerDialog.cpp \
      components/CommandPackEditor.cpp \
+     components/CommandBuilderDialog.cpp \
      components/ResourceReferenceDialog.cpp \
      components/FavoriteFolderDialog.cpp \
      components/ContentCategoryFilterDialog.cpp \
@@ -192,6 +195,7 @@ components/ProjectionBuildGuideDialog.cpp \
      components/AnnualReportCard.cpp \
      components/FileDropOverlay.cpp \
      components/InstanceSelectDialog.cpp \
+     components/UniversalDropDialog.cpp \
      pages/ShaderPackSettingsPage.cpp \
      utils/shader/ShaderPackParser.cpp \
     pages/HomePage.cpp \
@@ -272,6 +276,14 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/RuntimeArchive.cpp \
     utils/RuntimeDependencyManager.cpp \
     utils/HarmonyBridge.cpp \
+    utils/harmony/HarmonyJvmHost.cpp \
+    utils/harmony/HarmonyJavaCommand.cpp \
+    utils/harmony/HarmonyGameProcess.cpp \
+    utils/harmony/HarmonyRuntimePaths.cpp \
+    utils/harmony/HarmonyGameSurface.cpp \
+    utils/harmony/HarmonyJarTool.cpp \
+    utils/harmony/HarmonyBootstrap.cpp \
+    utils/harmony/HarmonyJvmSession.cpp \
     utils/LanguageManager.cpp \
     utils/LanTransfer.cpp \
     utils/ChatP2P.cpp \
@@ -311,6 +323,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/net/MetaCacheSink.cpp \
     utils/net/HttpMetaCache.cpp \
     utils/DownloadTaskManager.cpp \
+    utils/LocalSearchProvider.cpp \
     utils/DownloadUtils.cpp \
     utils/StartupProgressWidget.cpp \
     utils/AsyncInitializer.cpp \
@@ -390,10 +403,13 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/content/ContentListCache.cpp \
      utils/ClipboardMonitor.cpp \
      utils/FileImportRouter.cpp \
+     utils/drop/UniversalDrop.cpp \
      utils/AiService.cpp \
+     utils/AiSearchSummary.cpp \
      utils/AiMarkdownStyle.cpp \
      utils/mcp/McpServer.cpp \
      utils/mcp/McpToolCatalog.cpp \
+     utils/browserbridge/BrowserBridgeServer.cpp \
      utils/dsh/DshPluginInstaller.cpp \
      utils/zcode/ZcodePluginInstaller.cpp \
     utils/GameScreenshot.cpp \
@@ -432,9 +448,11 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/Schematic/SchematicOrthoViewRenderer.cpp \
     utils/Schematic/EntityModelLoader.cpp \
     utils/Schematic/InstanceEntityTextures.cpp \
+    utils/Schematic/ChestModel.cpp \
     utils/CommandAssistant/CommandDatabase.cpp \
     utils/CommandAssistant/CommandTranslator.cpp \
     utils/CommandAssistant/CommandCompleter.cpp \
+    utils/CommandAssistant/CommandCategories.cpp \
     utils/CommandAssistant/GameDetector.cpp \
     utils/CommandAssistant/GameRegistry.cpp \
     utils/CommandAssistant/BlockRegistry.cpp \
@@ -519,6 +537,8 @@ pages/settings/SettingsAdvancedPage.cpp \
     pages/SeedMapPage.cpp \
     pages/MemoryOptimizePage.cpp \
     pages/MultiThreadDownloadPage.cpp \
+    utils/Shimu/ShimuAuth.cpp \
+    utils/Shimu/ShimuProjectionApi.cpp \
 
 HEADERS += \
     platform.h \
@@ -527,6 +547,7 @@ HEADERS += \
     layouts/MasonryLayout.h \
     components/TopBar.h \
     components/UpdateProgressButton.h \
+    components/CardActionBar.h \
     components/TaskBar.h \
     components/SideBar.h \
     components/SystemTray.h \
@@ -538,6 +559,7 @@ components/CustomCheckBox.h \
     components/LanTransferDialog.h \
     components/ShareToFriendDialog.h \
     components/ForumClaimDialog.h \
+    components/ForumProfileEditDialog.h \
     components/ThreadTipDialog.h \
     components/CreateGroupDialog.h \
     components/ChatForwardDialog.h \
@@ -554,7 +576,6 @@ components/ProgressDialog.h \
        components/BlurLoadingOverlay.h \
        components/AppMessageBox.h \
        components/AppDialogBase.h \
-       components/QrLoginDialog.h \
        components/LaunchLogDialog.h \
        components/LobbyPublishDialog.h \
        components/LobbyJoinPrepDialog.h \
@@ -596,6 +617,7 @@ components/ProgressDialog.h \
       components/LocalModelDialog.h \
       components/CommandPackManagerDialog.h \
       components/CommandPackEditor.h \
+      components/CommandBuilderDialog.h \
        components/ResourceReferenceDialog.h \
         components/FavoriteFolderDialog.h \
          components/ContentCategoryFilterDialog.h \
@@ -608,7 +630,7 @@ components/ProgressDialog.h \
          components/NetworkCheckDialog.h \
          components/SourceSwitchBar.h \
          components/MasonryContentCard.h \
-         components/CardSelectionOverlay.h \
+             components/CardSelectionOverlay.h \
          components/TranslateSwitchCard.h \
          components/AutoHeightTextBrowser.h \
          components/CardListTranslator.h \
@@ -629,6 +651,7 @@ components/ProjectionBuildGuideDialog.h \
          components/HomeDataVisuals.h \
          components/FileDropOverlay.h \
          components/InstanceSelectDialog.h \
+         components/UniversalDropDialog.h \
         pages/ShaderPackSettingsPage.h \
        utils/shader/ShaderPackParser.h \
     pages/HomePage.h \
@@ -681,6 +704,14 @@ components/ProjectionBuildGuideDialog.h \
     utils/RuntimeArchive.h \
     utils/RuntimeDependencyManager.h \
     utils/HarmonyBridge.h \
+    utils/harmony/HarmonyJvmHost.h \
+    utils/harmony/HarmonyJavaCommand.h \
+    utils/harmony/HarmonyGameProcess.h \
+    utils/harmony/HarmonyRuntimePaths.h \
+    utils/harmony/HarmonyGameSurface.h \
+    utils/harmony/HarmonyJarTool.h \
+    utils/harmony/HarmonyBootstrap.h \
+    utils/harmony/HarmonyJvmSession.h \
     utils/LanguageManager.h \
     utils/LanTransfer.h \
     utils/ChatP2P.h \
@@ -709,6 +740,8 @@ components/ProjectionBuildGuideDialog.h \
     utils/MemoryAllocator.h \
     utils/VersionDownloader.h \
     utils/DownloadTaskManager.h \
+    utils/LocalSearchProvider.h \
+    utils/search/SearchMatch.h \
     utils/DownloadUtils.h \
     utils/net/Task.h \
     utils/net/NetAction.h \
@@ -828,10 +861,13 @@ pages/ProjectionManagePage.h \
     utils/content/ContentListCache.h \
      utils/ClipboardMonitor.h \
      utils/FileImportRouter.h \
+     utils/drop/UniversalDrop.h \
      utils/AiService.h \
+     utils/AiSearchSummary.h \
  utils/AiMarkdownStyle.h \
      utils/mcp/McpServer.h \
      utils/mcp/McpToolCatalog.h \
+     utils/browserbridge/BrowserBridgeServer.h \
      utils/dsh/DshPluginInstaller.h \
      utils/zcode/ZcodePluginInstaller.h \
     utils/GameScreenshot.h \
@@ -859,6 +895,7 @@ pages/ProjectionManagePage.h \
     utils/Schematic/SchematicOrthoViewRenderer.h \
     utils/Schematic/EntityModelLoader.h \
     utils/Schematic/InstanceEntityTextures.h \
+    utils/Schematic/ChestModel.h \
     utils/Saves/LevelDatEditor.h \
     utils/ServersDatIO.h \
     utils/McServerPinger.h \
@@ -873,6 +910,7 @@ pages/ProjectionManagePage.h \
     utils/WorldConvert/WorldConverter.h \
     utils/CommandAssistant/CommandTranslator.h \
     utils/CommandAssistant/CommandCompleter.h \
+    utils/CommandAssistant/CommandCategories.h \
     utils/CommandAssistant/GameDetector.h \
     utils/CommandAssistant/GameRegistry.h \
     utils/CommandAssistant/BlockRegistry.h \
@@ -960,6 +998,8 @@ pages/ProjectionManagePage.h \
     pages/SeedMapPage.h \
     pages/MemoryOptimizePage.h \
     pages/MultiThreadDownloadPage.h \
+    utils/Shimu/ShimuAuth.h \
+    utils/Shimu/ShimuProjectionApi.h \
     components/AiModelFetchRow.h \
     utils/TouchScroll.h
 
@@ -973,7 +1013,8 @@ FORMS += \
 # resources_panorama.qrc 仅保留给开发探针使用，正式版不加入编译。
 RESOURCES += \
     resources.qrc \
-    resources_data.qrc
+    resources_data.qrc \
+    resources_bootstrap.qrc
 
 # Default rules for deployment.
 qnx: target.path = /tmp/$${TARGET}/bin
@@ -1007,6 +1048,8 @@ QMAKE_EXTRA_COMPILERS += lrelease
 contains(QMAKE_PLATFORM, ohos): {
     TARGET = BlockBoxHarmony
     DEFINES += HARMONY_OS
+    # 游戏 surface 注入：从 Qt 窗口拿 OHNativeWindow 再取 surfaceId
+    LIBS += -lnative_window
     # 更新检查鸿蒙桥接:QtCore 私有 JS 线程接口 + NAPI
     QT += core-private
     LIBS += -lace_napi.z
@@ -1030,6 +1073,26 @@ win32: {
     RC_ICONS = Images/icon.ico
     # Kill any running instance before linking to avoid permission error
     QMAKE_PRE_LINK = -taskkill /f /im $${TARGET}.exe 2>nul
+    # 鸿蒙端进程内运行环境是 OHOS/POSIX 专用实现（dladdr/opendir、ohos 事件接口），
+    # Windows 桌面版编不了也不需要；调用方全部包在 HARMONY_OS 里，排除后不影响 Windows 构建与运行。
+    SOURCES -= \
+        utils/harmony/HarmonyJvmHost.cpp \
+        utils/harmony/HarmonyJavaCommand.cpp \
+        utils/harmony/HarmonyGameProcess.cpp \
+        utils/harmony/HarmonyRuntimePaths.cpp \
+        utils/harmony/HarmonyGameSurface.cpp \
+        utils/harmony/HarmonyJarTool.cpp \
+        utils/harmony/HarmonyBootstrap.cpp \
+        utils/harmony/HarmonyJvmSession.cpp
+    HEADERS -= \
+        utils/harmony/HarmonyJvmHost.h \
+        utils/harmony/HarmonyJavaCommand.h \
+        utils/harmony/HarmonyGameProcess.h \
+        utils/harmony/HarmonyRuntimePaths.h \
+        utils/harmony/HarmonyGameSurface.h \
+        utils/harmony/HarmonyJarTool.h \
+        utils/harmony/HarmonyBootstrap.h \
+        utils/harmony/HarmonyJvmSession.h
 }
 
 # macOS specific configurations

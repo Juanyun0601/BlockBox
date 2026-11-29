@@ -29,6 +29,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QUrl>
+#include <QFutureWatcher>
 #include <QtConcurrent>
 
 #include <zlib.h>
@@ -1127,143 +1128,197 @@ void ModpackImporter::extractOverrides()
     return;
   }
 
-  ZipReader zip;
-  if (!zip.open(m_zipPath))
+  // 覆盖文件动辄几千个、几百 MB，以前整段在界面线程同步解压、中途一次进度都不发，
+  // 长任务会被系统判成「未响应」、取消按钮也没反应。现在整段丢进线程池，
+  // 进度按处理条数投递回界面线程，解压完再回主线程建实例。
+  struct OverridesResult
   {
-    emitProgress(90, tr("无法打开整合包文件，跳过覆盖文件解压"));
+    bool opened = true;
+    bool aborted = false;
+    int extracted = 0;
+  };
+
+  const QString zipPath = m_zipPath;
+  const QString instancePath = m_instancePath;
+  const ModpackType packType = m_info.type;
+  const QString packOverridesPath = m_info.overridesPath;
+
+  emitProgress(72, tr("正在解压覆盖文件..."));
+
+  auto *watcher = new QFutureWatcher<OverridesResult>(this);
+  connect(watcher, &QFutureWatcher<OverridesResult>::finished, this, [this, watcher]() {
+    const OverridesResult result = watcher->result();
+    watcher->deleteLater();
+    // 解压途中点了取消：不要再往下建实例，按「用户取消」收尾
+    if (result.aborted)
+    {
+      emitAborted();
+      return;
+    }
+    if (!result.opened)
+    {
+      emitProgress(90, tr("无法打开整合包文件，跳过覆盖文件解压"));
+      createInstance();
+      return;
+    }
+    emitProgress(92, tr("已解压 %1 个覆盖文件").arg(result.extracted));
     createInstance();
-    return;
-  }
+  });
 
-  QString prefixToExtract;
-  QString prefixToStrip;
-  // Modrinth：覆盖文件可能在 overrides/ 或 client-overrides/ 下，统一剥前缀
-  bool modrinthStripOverrides = false;
-  // MultiMC：本家导出用 .minecraft/，外部包常见 minecraft/，两种都认
-  bool multimcStripMinecraft = false;
+  watcher->setFuture(QtConcurrent::run([this, zipPath, instancePath, packType, packOverridesPath]() {
+    OverridesResult result;
 
-  switch (m_info.type)
-  {
-  case ModpackType::CurseForge:
-    prefixToExtract = "overrides/";
-    prefixToStrip = "overrides/";
-    break;
-
-  case ModpackType::MultiMC:
-    multimcStripMinecraft = true;
-    break;
-
-  case ModpackType::Modrinth:
-    modrinthStripOverrides = true;
-    break;
-
-  case ModpackType::MCBBS:
-    if (!m_info.overridesPath.isEmpty())
+    ZipReader zip;
+    if (!zip.open(zipPath))
     {
-      prefixToExtract = m_info.overridesPath;
-      if (!prefixToExtract.endsWith('/'))
-        prefixToExtract += '/';
-      prefixToStrip = prefixToExtract;
-    }
-    break;
-
-  case ModpackType::HMCL:
-    if (!m_info.overridesPath.isEmpty())
-    {
-      prefixToExtract = m_info.overridesPath;
-      if (!prefixToExtract.endsWith('/'))
-        prefixToExtract += '/';
-      prefixToStrip = prefixToExtract;
-    }
-    break;
-
-  // 服务端整合包：清单在 zip 根，实际内容全在 overrides/ 下（剥掉该前缀铺到实例目录）
-  case ModpackType::Server:
-    prefixToExtract = "overrides/";
-    prefixToStrip = "overrides/";
-    break;
-
-  // BlockBox / Generic：文件按原始相对路径打在 zip 根，整包即覆盖内容
-  default:
-    break;
-  }
-
-  int extractedCount = 0;
-  const QList<ZipReader::Entry>& entries = zip.entries();
-
-  for (const auto& entry : entries)
-  {
-    // Skip directories
-    if (entry.fileName.endsWith('/'))
-      continue;
-
-    // Skip metadata / index files
-    if (entry.fileName == "modrinth.index.json" || entry.fileName == "pack.mrpack"
-        || entry.fileName == "blockbox.pack.json" || entry.fileName == "mcbbs.packmeta"
-        || entry.fileName == "server-manifest.json" || entry.fileName == "instance.json")
-      continue;
-
-    QString relativePath = entry.fileName;
-
-    if (multimcStripMinecraft)
-    {
-      if (relativePath.startsWith(".minecraft/"))
-        relativePath = relativePath.mid(11);
-      else if (relativePath.startsWith("minecraft/"))
-        relativePath = relativePath.mid(10);
-      else
-        continue; // mmc-pack.json / instance.cfg 等根文件不进实例目录
-    }
-    else if (modrinthStripOverrides)
-    {
-      if (relativePath.startsWith("client-overrides/"))
-        relativePath = relativePath.mid(17);
-      else if (relativePath.startsWith("overrides/"))
-        relativePath = relativePath.mid(10);
-      else
-        continue; // 只解压覆盖目录内容
-    }
-    else
-    {
-      // Filter by prefix if specified
-      if (!prefixToExtract.isEmpty() && !entry.fileName.startsWith(prefixToExtract))
-        continue;
-      if (!prefixToStrip.isEmpty() && relativePath.startsWith(prefixToStrip))
-        relativePath = relativePath.mid(prefixToStrip.length());
+      result.opened = false;
+      return result;
     }
 
-    if (relativePath.isEmpty())
-      continue;
+    QString prefixToExtract;
+    QString prefixToStrip;
+    // Modrinth：覆盖文件可能在 overrides/ 或 client-overrides/ 下，统一剥前缀
+    bool modrinthStripOverrides = false;
+    // MultiMC：本家导出用 .minecraft/，外部包常见 minecraft/，两种都认
+    bool multimcStripMinecraft = false;
 
-    // 条目名可能带 "../" 想写到实例目录之外，一律拒绝
-    if (!Safety::isSafeEntryName(relativePath))
-      continue;
-
-    QString destPath = QDir::cleanPath(m_instancePath + "/" + relativePath);
-    if (!Safety::isPathInside(m_instancePath, destPath))
-      continue;
-
-    // Create parent directory
-    QFileInfo fi(destPath);
-    QDir().mkpath(fi.absolutePath());
-
-    // Extract file
-    QByteArray data = zip.extractFile(entry.fileName);
-    if (!data.isEmpty())
+    switch (packType)
     {
-      QFile outFile(destPath);
-      if (outFile.open(QIODevice::WriteOnly))
+    case ModpackType::CurseForge:
+      prefixToExtract = "overrides/";
+      prefixToStrip = "overrides/";
+      break;
+
+    case ModpackType::MultiMC:
+      multimcStripMinecraft = true;
+      break;
+
+    case ModpackType::Modrinth:
+      modrinthStripOverrides = true;
+      break;
+
+    case ModpackType::MCBBS:
+      if (!packOverridesPath.isEmpty())
       {
-        outFile.write(data);
-        outFile.close();
-        ++extractedCount;
+        prefixToExtract = packOverridesPath;
+        if (!prefixToExtract.endsWith('/'))
+          prefixToExtract += '/';
+        prefixToStrip = prefixToExtract;
+      }
+      break;
+
+    case ModpackType::HMCL:
+      if (!packOverridesPath.isEmpty())
+      {
+        prefixToExtract = packOverridesPath;
+        if (!prefixToExtract.endsWith('/'))
+          prefixToExtract += '/';
+        prefixToStrip = prefixToExtract;
+      }
+      break;
+
+    // 服务端整合包：清单在 zip 根，实际内容全在 overrides/ 下（剥掉该前缀铺到实例目录）
+    case ModpackType::Server:
+      prefixToExtract = "overrides/";
+      prefixToStrip = "overrides/";
+      break;
+
+    // BlockBox / Generic：文件按原始相对路径打在 zip 根，整包即覆盖内容
+    default:
+      break;
+    }
+
+    int extractedCount = 0;
+    int processedCount = 0;
+    const QList<ZipReader::Entry>& entries = zip.entries();
+    const int entryTotal = qMax(1, int(entries.size()));
+
+    for (const auto& entry : entries)
+    {
+      if (m_abortRequested)
+        break;
+
+      // 每处理一批就把进度投回界面线程，长时间解压也看得出在动
+      if (++processedCount % 200 == 0)
+      {
+        const int percent = 72 + qMin(16, processedCount * 16 / entryTotal);
+        QMetaObject::invokeMethod(this, [this, percent]() {
+          emitProgress(percent, tr("正在解压覆盖文件..."));
+        }, Qt::QueuedConnection);
+      }
+
+      // Skip directories
+      if (entry.fileName.endsWith('/'))
+        continue;
+
+      // Skip metadata / index files
+      if (entry.fileName == "modrinth.index.json" || entry.fileName == "pack.mrpack"
+          || entry.fileName == "blockbox.pack.json" || entry.fileName == "mcbbs.packmeta"
+          || entry.fileName == "server-manifest.json" || entry.fileName == "instance.json")
+        continue;
+
+      QString relativePath = entry.fileName;
+
+      if (multimcStripMinecraft)
+      {
+        if (relativePath.startsWith(".minecraft/"))
+          relativePath = relativePath.mid(11);
+        else if (relativePath.startsWith("minecraft/"))
+          relativePath = relativePath.mid(10);
+        else
+          continue; // mmc-pack.json / instance.cfg 等根文件不进实例目录
+      }
+      else if (modrinthStripOverrides)
+      {
+        if (relativePath.startsWith("client-overrides/"))
+          relativePath = relativePath.mid(17);
+        else if (relativePath.startsWith("overrides/"))
+          relativePath = relativePath.mid(10);
+        else
+          continue; // 只解压覆盖目录内容
+      }
+      else
+      {
+        // Filter by prefix if specified
+        if (!prefixToExtract.isEmpty() && !entry.fileName.startsWith(prefixToExtract))
+          continue;
+        if (!prefixToStrip.isEmpty() && relativePath.startsWith(prefixToStrip))
+          relativePath = relativePath.mid(prefixToStrip.length());
+      }
+
+      if (relativePath.isEmpty())
+        continue;
+
+      // 条目名可能带 "../" 想写到实例目录之外，一律拒绝
+      if (!Safety::isSafeEntryName(relativePath))
+        continue;
+
+      QString destPath = QDir::cleanPath(instancePath + "/" + relativePath);
+      if (!Safety::isPathInside(instancePath, destPath))
+        continue;
+
+      // Create parent directory
+      QFileInfo fi(destPath);
+      QDir().mkpath(fi.absolutePath());
+
+      // Extract file
+      QByteArray data = zip.extractFile(entry.fileName);
+      if (!data.isEmpty())
+      {
+        QFile outFile(destPath);
+        if (outFile.open(QIODevice::WriteOnly))
+        {
+          outFile.write(data);
+          outFile.close();
+          ++extractedCount;
+        }
       }
     }
-  }
 
-  emitProgress(92,
-    tr("已解压 %1 个覆盖文件").arg(extractedCount));
-  createInstance();
+    result.extracted = extractedCount;
+    result.aborted = m_abortRequested.load();
+    return result;
+  }));
 }
 
 void ModpackImporter::createInstance()

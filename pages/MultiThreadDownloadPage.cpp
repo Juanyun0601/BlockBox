@@ -117,6 +117,7 @@ MultiThreadDownloadPage::MultiThreadDownloadPage(QWidget *parent)
             [this](SegmentedDownloader::State) {
                 updateStatus();
                 updateInputsEnabled();
+                syncTaskState();
             });
 
     connect(m_downloader, &SegmentedDownloader::prepared, this,
@@ -133,6 +134,21 @@ MultiThreadDownloadPage::MultiThreadDownloadPage(QWidget *parent)
                 m_lastSpeed = speed;
                 m_lastEta = eta;
                 updateStatus();
+
+                // 任务栏那张卡片跟着进度走：百分比、已下 / 总大小、速度
+                if (m_taskId.isEmpty())
+                    return;
+                DownloadTaskManager *manager = DownloadTaskManager::instance();
+                const double percent =
+                    total > 0
+                        ? qBound(0.0, static_cast<double>(received) * 100.0
+                                           / static_cast<double>(total),
+                                 100.0)
+                        : 0.0;
+                manager->updateTaskProgressDouble(m_taskId, percent, received, total, speed);
+                manager->updateTaskFileProgress(m_taskId,
+                                                QFileInfo(m_downloader->savePath()).fileName(),
+                                                received, total);
             });
 
     connect(m_downloader, &SegmentedDownloader::finished, this,
@@ -307,10 +323,10 @@ void MultiThreadDownloadPage::buildUi()
     connect(m_pauseBtn, &QPushButton::clicked, this, [this]() {
         if (!m_downloader)
             return;
-        if (m_downloader->state() == SegmentedDownloader::State::Paused)
-            m_downloader->resume();
-        else
-            m_downloader->pause();
+        // 和任务栏上的暂停 / 继续走同一条路，免得两边状态对不上
+        handleTaskControl(m_downloader->state() == SegmentedDownloader::State::Paused
+                              ? TaskControlAction::Resume
+                              : TaskControlAction::Pause);
     });
 
     m_cancelBtn = new QPushButton(tr("取消"), progressArea);
@@ -319,10 +335,7 @@ void MultiThreadDownloadPage::buildUi()
     m_cancelBtn->setMinimumHeight(40);
     m_cancelBtn->setMinimumWidth(88);
     connect(m_cancelBtn, &QPushButton::clicked, this, [this]() {
-        if (m_downloader) {
-            m_downloader->cancel();
-            NotificationManager::showInfo(window(), tr("已取消下载，没下完的文件也删掉了"));
-        }
+        handleTaskControl(TaskControlAction::Cancel);
     });
 
     m_openDirBtn = new QPushButton(tr("打开所在文件夹"), progressArea);
@@ -466,12 +479,119 @@ void MultiThreadDownloadPage::startDownload()
     m_lastSpeed = 0;
     m_lastEta = -1;
 
+    // 先挂任务再开始：任务栏会立刻多出一张卡片，用户点开就能看进度
+    beginTaskTracking(savePath);
+
     m_downloader->setSegmentCount(m_threadSpin ? m_threadSpin->value() : kThreadCountDefault);
     m_downloader->setUserAgent(m_userAgentEdit ? m_userAgentEdit->text() : QString());
     m_downloader->start(url, savePath);
 
     updateStatus();
     updateInputsEnabled();
+}
+
+void MultiThreadDownloadPage::beginTaskTracking(const QString &savePath)
+{
+    DownloadTaskManager *manager = DownloadTaskManager::instance();
+
+    // 上一次下载的任务已经结束：先把控制权收回来，再挂新的那条
+    if (!m_taskId.isEmpty())
+        manager->unbindTaskController(m_taskId);
+
+    const QFileInfo info(savePath);
+    m_taskId = manager->addTaskWithType(info.fileName(),
+                                        QDir::toNativeSeparators(savePath),
+                                        QString(), QStringList(),
+                                        TaskType::DirectDownload);
+    manager->updateTaskStatus(m_taskId, DownloadTaskStatus::Downloading, tr("连接服务器…"));
+
+    // 任务栏 / 任务列表 / 详情页上的暂停、继续、取消都交回给这个页面处理
+    manager->bindTaskController(m_taskId, this, [this](TaskControlAction action) {
+        return handleTaskControl(action);
+    });
+}
+
+void MultiThreadDownloadPage::syncTaskState()
+{
+    if (m_taskId.isEmpty() || !m_downloader)
+        return;
+
+    DownloadTaskManager *manager = DownloadTaskManager::instance();
+    const DownloadTask task = manager->getTaskCopy(m_taskId);
+    const QString fileName = QFileInfo(m_downloader->savePath()).fileName();
+
+    switch (m_downloader->state()) {
+    case SegmentedDownloader::State::Idle:
+        break;
+    case SegmentedDownloader::State::Probing:
+        if (task.status != DownloadTaskStatus::Downloading)
+            manager->updateTaskStatus(m_taskId, DownloadTaskStatus::Downloading,
+                                      tr("连接服务器…"));
+        break;
+    case SegmentedDownloader::State::Downloading:
+        // 继续下载时状态还是「已暂停」，这里补上；已经在下载就别反复发信号
+        if (task.status != DownloadTaskStatus::Downloading)
+            manager->updateTaskStatus(m_taskId, DownloadTaskStatus::Downloading,
+                                      m_rangeSupported ? tr("下载中") : tr("下载中（单连接）"));
+        break;
+    case SegmentedDownloader::State::Paused:
+        if (task.status == DownloadTaskStatus::Downloading)
+            manager->pauseTask(m_taskId);
+        break;
+    case SegmentedDownloader::State::Completed: {
+        const qint64 total = m_downloader->totalBytes() > 0 ? m_downloader->totalBytes()
+                                                            : m_downloader->receivedBytes();
+        manager->updateTaskProgress(m_taskId, 100, total, total);
+        manager->updateTaskSpeed(m_taskId, 0);
+        manager->updateTaskStatus(m_taskId, DownloadTaskStatus::Completed, tr("下载完成"));
+        manager->unbindTaskController(m_taskId);
+        break;
+    }
+    case SegmentedDownloader::State::Failed:
+        manager->updateTaskStatus(m_taskId, DownloadTaskStatus::Failed,
+                                  m_downloader->errorMessage().isEmpty()
+                                      ? tr("下载失败")
+                                      : m_downloader->errorMessage());
+        manager->unbindTaskController(m_taskId);
+        break;
+    case SegmentedDownloader::State::Cancelled:
+        if (manager->isTaskCancellable(m_taskId))
+            manager->cancelTask(m_taskId);
+        manager->unbindTaskController(m_taskId);
+        break;
+    }
+
+    manager->updateTaskCurrentFile(m_taskId, fileName);
+}
+
+bool MultiThreadDownloadPage::handleTaskControl(TaskControlAction action)
+{
+    if (!m_downloader)
+        return false;
+
+    switch (action) {
+    case TaskControlAction::Pause:
+        if (m_downloader->state() != SegmentedDownloader::State::Downloading
+            || !m_rangeSupported) {
+            // 单连接下载断不了点，暂停后再继续只能从头来，不如直接说明
+            NotificationManager::showInfo(
+                window(), tr("这个下载没法暂停：服务器不支持分段，只能取消重下"));
+            return true;
+        }
+        m_downloader->pause();
+        return true;
+    case TaskControlAction::Resume:
+        if (m_downloader->state() == SegmentedDownloader::State::Paused)
+            m_downloader->resume();
+        return true;
+    case TaskControlAction::Cancel:
+        if (m_downloader->state() != SegmentedDownloader::State::Idle) {
+            m_downloader->cancel();
+            NotificationManager::showInfo(window(), tr("已取消下载，没下完的文件也删掉了"));
+        }
+        return true;
+    }
+    return false;
 }
 
 void MultiThreadDownloadPage::updateInputsEnabled()

@@ -15,7 +15,6 @@
 #include "pages/BedrockMultiplayerPage.h"
 #include "pages/BedrockResourcesPage.h"
 #include "pages/settings/BedrockInstanceSettingsPage.h"
-#include "utils/BedrockLauncher.h"
 #include "utils/ThemeManager.h"
 #include "utils/bedrock/BedrockInstanceManager.h"
 
@@ -335,10 +334,11 @@ void BedrockInstanceAssistantWindow::buildHomePage(QWidget *page)
     m_homePage = new BedrockInstanceHomePage(page);
     layout->addWidget(m_homePage, 1);
 
-    // 连接首页信号
+    // 连接首页信号：启动请求带实例 ID 上抛，由主窗口统一入口处理
+    //（安装检测 / 实例激活 / 实例级启动设置 / 失败提示都在那边）
     connect(m_homePage, &BedrockInstanceHomePage::launchGameRequested,
-            this, []() {
-        BedrockLauncher::instance()->launchGame();
+            this, [this]() {
+        emit launchGameRequestedFor(m_instanceId);
     });
 
     connect(m_homePage, &BedrockInstanceHomePage::openDataDirRequested,

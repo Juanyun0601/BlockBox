@@ -21,7 +21,6 @@
 
 #include "utils/DownloadUtils.h"
 #include "utils/ThemeManager.h"
-#include "utils/VersionDownloader.h"
 
 TaskDetailPage::TaskDetailPage(QWidget *parent)
     : QWidget(parent)
@@ -755,6 +754,7 @@ void TaskDetailPage::updateDisplay()
     case TaskType::AiModel:           sourceLabel = tr("模型仓库"); break;
     case TaskType::RuntimeDependency: sourceLabel = tr("依赖清单"); break;
     case TaskType::JavaDownload:      sourceLabel = tr("镜像源"); break;
+    case TaskType::DirectDownload:    sourceLabel = tr("下载直链"); break;
     default: break;
     }
     setInfo(tr("下载来源"), sourceLabel);
@@ -1118,7 +1118,9 @@ void TaskDetailPage::onCancelButtonClicked()
 
     if (reply == AppMessageBox::Yes)
     {
-        VersionDownloader::instance()->cancelDownload();
+        // 交给任务的拥有者处理：直链下载会连页面里的下载器一起停掉，
+        // 安装类任务仍回落到内置下载引擎
+        DownloadTaskManager::instance()->requestTaskControl(m_taskId, TaskControlAction::Cancel);
         emit taskCancelled(m_taskId);
         appendLog(tr("正在取消任务…"), QStringLiteral("#FBBF24"));
     }
@@ -1128,10 +1130,10 @@ void TaskDetailPage::onPauseButtonClicked()
 {
     if (m_currentTask.status == DownloadTaskStatus::Downloading)
     {
-        VersionDownloader::instance()->pauseDownload();
+        DownloadTaskManager::instance()->requestTaskControl(m_taskId, TaskControlAction::Pause);
     }
     else if (m_currentTask.status == DownloadTaskStatus::Paused)
     {
-        VersionDownloader::instance()->resumeDownload();
+        DownloadTaskManager::instance()->requestTaskControl(m_taskId, TaskControlAction::Resume);
     }
 }

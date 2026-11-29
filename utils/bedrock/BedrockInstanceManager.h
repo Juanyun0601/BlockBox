@@ -67,6 +67,9 @@ public:
     /** 更新实例版本信息 */
     void refreshVersionInfo(const QString &id, const QString &version);
 
+    /** 记录实例已启动游玩（刷新上次游玩时间并持久化） */
+    void markLaunched(const QString &id);
+
     bool isInitialized() const { return m_initialized; }
 
 signals:

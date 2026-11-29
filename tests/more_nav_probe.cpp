@@ -4,16 +4,17 @@
  *
  * 链接主程序全部目标文件（仅替换 main.cpp 与被改动的翻译单元），验证：
  *   1. 侧边栏一级项变成 首页/资源/设置/AI助手/社区/发布/更多/反馈（插件已移除）；
- *   2. 「更多」子导航与落地页卡片都是：方块图书馆 / 方块皮肤站 / 种子地图 /
+ *   2. 「更多」落地页卡片是：方块图书馆 / 方块皮肤站 / 种子地图 /
  *      投影编辑器 / 文件传输 / 多线程下载 / 内存优化 / 迁移向导 / 新手引导
  *      （插件管理已挪进「设置」，不在这里）；
- *   3. 临时装一个带 ui.moreEntries 的探针插件后，「更多」子导航多出插件入口、
- *      落地页多出「插件入口」卡片（标题/说明来自插件清单）；
- *   4. 点「种子地图」真的要能出图（等渲染完再截）；
- *   5. 点「文件传输」进独立整页；点「方块图书馆」进图书馆；
- *   6. 插件管理在「设置」子导航最后一项，点开是插件整页；
- *   7. 顶栏已经没有「文档」按钮（topBarDocsBtn）；
- *   8. 反馈仍能打开、首页能回去。
+ *   3. 进「更多」不再弹左侧子导航气泡（这一页本身就是入口列表）；
+ *   4. 临时装一个带 ui.moreEntries 的探针插件后，「更多」落地页多出
+ *      「插件入口」卡片（标题/说明来自插件清单）；
+ *   5. 点「种子地图」真的要能出图（等渲染完再截）；
+ *   6. 点「文件传输」进独立整页；点「方块图书馆」进图书馆；
+ *   7. 插件管理在「设置」子导航最后一项，点开是插件整页；
+ *   8. 顶栏已经没有「文档」按钮（topBarDocsBtn）；
+ *   9. 反馈仍能打开、首页能回去。
  *
  * 只读设置与本地文件，不做下载 / 安装 / 登录；探针插件跑完即删。
  */
@@ -246,53 +247,68 @@ int main(int argc, char *argv[])
     }
     moreBtn->click();
     pump(&w, 2200);
-    // 侧边栏/子导航会因插件入口签名变化重建一次，旧按钮是 deleteLater 的，
+    // 侧边栏会因插件入口签名变化重建一次，旧按钮是 deleteLater 的，
     // processEvents 不处理 DeferredDelete，这里显式派发，避免数到两套按钮
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     pump(&w, 300);
     grab(&w, outDir + QStringLiteral("/31_more_page.png"));
 
-    // 子导航条目（MorePage 内置项 + 探针插件的两个入口）
-    const int expectedSubCount = MorePage::builtinEntryCount() + (probePluginPacked ? 2 : 0);
+    MorePage *morePage = w.findChild<MorePage *>();
+    if (!morePage) {
+        qWarning() << "PROBE-WARN: 没找到「更多」落地页";
+        ++failures;
+    }
+
+    // 进「更多」不该再弹左侧子导航气泡，也不该留着 parentIndex=7 的条目
     const QList<QPushButton *> subButtons = panel
         ? panel->findChildren<QPushButton *>(QStringLiteral("subNavButton"))
         : QList<QPushButton *>();
-    QStringList subTexts;
+    QStringList moreSubTexts;
     for (QPushButton *b : subButtons) {
-        if (b->property("parentIndex").toInt() != 7) continue;
-        subTexts << b->text();
-        fprintf(stderr, "[probe] 子导航 %d: %s\n", b->property("childIndex").toInt(),
-                b->text().toLocal8Bit().constData());
+        if (b && b->property("parentIndex").toInt() == 7)
+            moreSubTexts << b->text();
     }
+    fprintf(stderr, "[probe] 「更多」子导航残留 %d 项：%s\n",
+            static_cast<int>(moreSubTexts.size()),
+            moreSubTexts.join(QStringLiteral(" / ")).toLocal8Bit().constData());
     fflush(stderr);
-    if (subTexts.size() != expectedSubCount) {
-        qWarning() << "PROBE-WARN: 子导航条目数不是" << expectedSubCount << ":" << subTexts.size();
+    if (panel && panel->isVisible()) {
+        qWarning() << "PROBE-WARN: 「更多」页还弹着左侧子导航气泡";
         ++failures;
     }
-    if (subTexts.contains(QString::fromUtf8("插件管理"))) {
-        qWarning() << "PROBE-WARN: 「更多」子导航里不该再有「插件管理」（已挪进设置）";
+    if (!moreSubTexts.isEmpty()) {
+        qWarning() << "PROBE-WARN: 「更多」页仍渲染了子导航条目";
         ++failures;
     }
-    if (!subTexts.contains(QString::fromUtf8("文件传输"))) {
-        qWarning() << "PROBE-WARN: 左侧「更多」子导航没出现「文件传输」";
-        ++failures;
+
+    // 落地页卡片：内置入口必须齐（标题即入口名）
+    QStringList cardTitles;
+    const QList<QLabel *> titleLabels = w.findChildren<QLabel *>(
+        QStringLiteral("resourcesCardTitle"));
+    for (QLabel *l : titleLabels) {
+        if (l) cardTitles << l->text();
     }
-    if (probePluginPacked) {
-        if (!subTexts.contains(QString::fromUtf8("探针入口"))
-            || !subTexts.contains(QString::fromUtf8("探针脚本入口"))) {
-            qWarning() << "PROBE-WARN: 左侧「更多」子导航没出现插件入口";
+    fprintf(stderr, "[probe] 落地页卡片：%s\n",
+            cardTitles.join(QStringLiteral(" / ")).toLocal8Bit().constData());
+    fflush(stderr);
+    const QStringList builtinTitles = {
+        QString::fromUtf8("方块图书馆"), QString::fromUtf8("方块皮肤站"),
+        QString::fromUtf8("种子地图"),   QString::fromUtf8("投影编辑器"),
+        QString::fromUtf8("文件传输"),   QString::fromUtf8("多线程下载"),
+        QString::fromUtf8("内存优化"),   QString::fromUtf8("迁移向导"),
+        QString::fromUtf8("新手引导")};
+    for (const QString &title : builtinTitles) {
+        if (!cardTitles.contains(title)) {
+            qWarning() << "PROBE-WARN: 更多页缺少入口卡片" << title;
             ++failures;
         }
-        // 落地页卡片：插件入口排在「插件入口」区块，标题来自清单
-        QStringList cardTitles;
-        const QList<QLabel *> titleLabels = w.findChildren<QLabel *>(
-            QStringLiteral("resourcesCardTitle"));
-        for (QLabel *l : titleLabels) {
-            if (l) cardTitles << l->text();
-        }
-        fprintf(stderr, "[probe] 落地页卡片：%s\n",
-                cardTitles.join(QStringLiteral(" / ")).toLocal8Bit().constData());
-        fflush(stderr);
+    }
+    if (cardTitles.contains(QString::fromUtf8("插件管理"))) {
+        qWarning() << "PROBE-WARN: 「更多」落地页里不该再有「插件管理」（已挪进设置）";
+        ++failures;
+    }
+
+    if (probePluginPacked) {
         if (!cardTitles.contains(QString::fromUtf8("探针入口"))
             || !cardTitles.contains(QString::fromUtf8("探针脚本入口"))) {
             qWarning() << "PROBE-WARN: 更多页没渲染出插件入口卡片";
@@ -311,13 +327,12 @@ int main(int argc, char *argv[])
     tm->setTheme(&app, ThemeManager::LightTheme);
     pump(&w, 900);
 
-    // ---- 种子地图（index 2）----
-    if (QPushButton *child = subNavButton(panel, 7, 2)) {
-        child->click();
+    // ---- 种子地图：点落地页卡片进入 ----
+    if (morePage && clickCardByTitle(morePage, QString::fromUtf8("种子地图"))) {
         pump(&w, 9000); // 渲染 49 块 region，等它画完
         grab(&w, outDir + QStringLiteral("/32_seed_map.png"));
     } else {
-        qWarning() << "PROBE-WARN: 没找到子导航「种子地图」";
+        qWarning() << "PROBE-WARN: 更多页没找到「种子地图」卡片";
         ++failures;
     }
 
@@ -395,39 +410,42 @@ int main(int argc, char *argv[])
         ++failures;
     }
 
-    // ---- 子导航进「方块图书馆」----
+    // ---- 落地页卡片进「方块图书馆」----
     if (QPushButton *nb = navButton(bar, 7)) {
         nb->click();
         pump(&w, 900);
     }
-    if (QPushButton *child = subNavButton(panel, 7, 0)) {
-        child->click();
+    if (morePage && clickCardByTitle(morePage, QString::fromUtf8("方块图书馆"))) {
         pump(&w, 1500);
         grab(&w, outDir + QStringLiteral("/35_library.png"));
+    } else {
+        qWarning() << "PROBE-WARN: 更多页没找到「方块图书馆」卡片";
+        ++failures;
     }
 
-    // ---- 子导航进「方块皮肤站」----
+    // ---- 落地页卡片进「方块皮肤站」----
     if (QPushButton *nb = navButton(bar, 7)) {
         nb->click();
         pump(&w, 900);
     }
-    if (QPushButton *child = subNavButton(panel, 7, 1)) {
-        child->click();
+    if (morePage && clickCardByTitle(morePage, QString::fromUtf8("方块皮肤站"))) {
         pump(&w, 1500);
         grab(&w, outDir + QStringLiteral("/36_skin_station.png"));
+    } else {
+        qWarning() << "PROBE-WARN: 更多页没找到「方块皮肤站」卡片";
+        ++failures;
     }
 
-    // ---- 子导航进「文件传输」（独立整页，不依赖实例）----
+    // ---- 落地页卡片进「文件传输」（独立整页，不依赖实例）----
     if (QPushButton *nb = navButton(bar, 7)) {
         nb->click();
         pump(&w, 900);
     }
-    if (QPushButton *child = subNavButton(panel, 7, 4)) {
-        child->click();
+    if (morePage && clickCardByTitle(morePage, QString::fromUtf8("文件传输"))) {
         pump(&w, 1800);
         grab(&w, outDir + QStringLiteral("/36a_lan_transfer.png"));
     } else {
-        qWarning() << "PROBE-WARN: 没找到子导航「文件传输」";
+        qWarning() << "PROBE-WARN: 更多页没找到「文件传输」卡片";
         ++failures;
     }
 

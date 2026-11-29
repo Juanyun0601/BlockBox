@@ -54,6 +54,7 @@ build-win-release/release/ServerDownloadDialog.o
 build-win-release/release/NotificationHistoryDialog.o
 build-win-release/release/FileOpStepsDialog.o
 build-win-release/release/InstanceAssistantWindow.o
+build-win-release/release/InstancePluginExtPage.o
 build-win-release/release/GameFloatingIcon.o
 build-win-release/release/TouchControlOverlay.o
 build-win-release/release/TouchLayoutEditorDialog.o
@@ -78,6 +79,7 @@ build-win-release/release/ResourceSyncListWindow.o
 build-win-release/release/ContentViewSwitch.o
 build-win-release/release/ModRelationDialog.o
 build-win-release/release/CompatibilityCheckDialog.o
+build-win-release/release/MigrationWizardDialog.o
 build-win-release/release/NetworkCheckDialog.o
 build-win-release/release/SourceSwitchBar.o
 build-win-release/release/MasonryContentCard.o
@@ -166,6 +168,7 @@ build-win-release/release/ColorPickerPage.o
 build-win-release/release/TaskListPage.o
 build-win-release/release/TaskDetailPage.o
 build-win-release/release/SettingsManager.o
+build-win-release/release/QuickLaunchManager.o
 build-win-release/release/MobileControlSettings.o
 build-win-release/release/ForumAccountService.o
 build-win-release/release/HomeCarouselStore.o
@@ -274,6 +277,7 @@ build-win-release/release/BedrockContentInstaller.o
 build-win-release/release/OnboardingWizard.o
 build-win-release/release/JavaScanWorker.o
 build-win-release/release/LauncherImporter.o
+build-win-release/release/MigrationService.o
 build-win-release/release/LauncherLogger.o
 build-win-release/release/FileOpStepLog.o
 build-win-release/release/JavaDownloader.o
@@ -302,12 +306,15 @@ build-win-release/release/ContentListCache.o
 build-win-release/release/ClipboardMonitor.o
 build-win-release/release/FileImportRouter.o
 build-win-release/release/AiService.o
+build-win-release/release/AiMarkdownStyle.o
 build-win-release/release/McpServer.o
 build-win-release/release/McpToolCatalog.o
 build-win-release/release/GameScreenshot.o
 build-win-release/release/SystemTools.o
+build-win-release/release/MemoryOptimizer.o
 build-win-release/release/HardwareMonitor.o
 build-win-release/release/MultiThreadDownloader.o
+build-win-release/release/SegmentedDownloader.o
 build-win-release/release/LocalModelManager.o
 build-win-release/release/GithubAccelerator.o
 build-win-release/release/PageTransitionAnimator.o
@@ -318,6 +325,7 @@ build-win-release/release/LevelDatEditor.o
 build-win-release/release/ServersDatIO.o
 build-win-release/release/McServerPinger.o
 build-win-release/release/LocalServerManager.o
+build-win-release/release/ServerAdminStore.o
 build-win-release/release/WorldBackupManager.o
 build-win-release/release/PlaytimeStats.o
 build-win-release/release/StructureFinder.o
@@ -377,7 +385,6 @@ build-win-release/release/CreationCenterPage.o
 build-win-release/release/CreationWorkDetailPage.o
 build-win-release/release/ForumFriendsPage.o
 build-win-release/release/ForumPluginListPage.o
-build-win-release/release/ForumSchematicListPage.o
 build-win-release/release/CommunitySkinPage.o
 build-win-release/release/CommunitySkinDetailPage.o
 build-win-release/release/MultiplayerLobbyPage.o
@@ -398,6 +405,8 @@ build-win-release/release/ChatUiStore.o
 build-win-release/release/ChatPrefs.o
 build-win-release/release/ChatBookmarkStore.o
 build-win-release/release/FeedbackService.o
+build-win-release/release/CrashReporter.o
+build-win-release/release/Telemetry.o
 build-win-release/release/ForumImageStore.o
 build-win-release/release/CoverImageCache.o
 build-win-release/release/ForumKit.o
@@ -408,12 +417,16 @@ build-win-release/release/ForumCarouselEditor.o
 build-win-release/release/ForumPostBrowser.o
 build-win-release/release/PublishKit.o
 build-win-release/release/CommunityAgreementDialog.o
+build-win-release/release/CrashReportDialog.o
 build-win-release/release/UserAgreementDialog.o
 build-win-release/release/MailFeedbackDialog.o
 build-win-release/release/PublishPage.o
 build-win-release/release/PublishResourcePage.o
 build-win-release/release/PublishPlatformPage.o
 build-win-release/release/PublishBoardPage.o
+build-win-release/release/MemoryOptimizePage.o
+build-win-release/release/MultiThreadDownloadPage.o
+build-win-release/release/ShimuProjectionPage.o
 build-win-release/release/noise.o
 build-win-release/release/biomes.o
 build-win-release/release/layers.o
@@ -479,6 +492,7 @@ build-win-release/release/moc_NotificationHistoryDialog.o
 build-win-release/release/moc_FileOpStepsDialog.o
 build-win-release/release/moc_BackgroundWidget.o
 build-win-release/release/moc_InstanceAssistantWindow.o
+build-win-release/release/moc_InstancePluginExtPage.o
 build-win-release/release/moc_GameFloatingIcon.o
 build-win-release/release/moc_TouchControlOverlay.o
 build-win-release/release/moc_TouchLayoutEditorDialog.o
@@ -502,6 +516,7 @@ build-win-release/release/moc_ResourceSyncListWindow.o
 build-win-release/release/moc_ContentViewSwitch.o
 build-win-release/release/moc_ModRelationDialog.o
 build-win-release/release/moc_CompatibilityCheckDialog.o
+build-win-release/release/moc_MigrationWizardDialog.o
 build-win-release/release/moc_NetworkCheckDialog.o
 build-win-release/release/moc_SourceSwitchBar.o
 build-win-release/release/moc_CardSelectionOverlay.o
@@ -649,6 +664,7 @@ build-win-release/release/moc_SettingsKeyBindPage.o
 build-win-release/release/moc_SettingsBedrockGamePage.o
 build-win-release/release/moc_BedrockInstanceSettingsPage.o
 build-win-release/release/moc_JavaScanWorker.o
+build-win-release/release/moc_MigrationService.o
 build-win-release/release/moc_JavaDownloader.o
 build-win-release/release/moc_CurseForgeAPI.o
 build-win-release/release/moc_ModrinthAPI.o
@@ -668,6 +684,7 @@ build-win-release/release/moc_McpServer.o
 build-win-release/release/moc_SystemTools.o
 build-win-release/release/moc_HardwareMonitor.o
 build-win-release/release/moc_MultiThreadDownloader.o
+build-win-release/release/moc_SegmentedDownloader.o
 build-win-release/release/moc_LocalModelManager.o
 build-win-release/release/moc_GithubAccelerator.o
 build-win-release/release/moc_PageTransitionAnimator.o
@@ -711,7 +728,6 @@ build-win-release/release/moc_CreationCenterPage.o
 build-win-release/release/moc_CreationWorkDetailPage.o
 build-win-release/release/moc_ForumFriendsPage.o
 build-win-release/release/moc_ForumPluginListPage.o
-build-win-release/release/moc_ForumSchematicListPage.o
 build-win-release/release/moc_CommunitySkinPage.o
 build-win-release/release/moc_CommunitySkinDetailPage.o
 build-win-release/release/moc_MultiplayerLobbyPage.o
@@ -730,6 +746,8 @@ build-win-release/release/moc_ChatUiStore.o
 build-win-release/release/moc_ChatPrefs.o
 build-win-release/release/moc_ChatBookmarkStore.o
 build-win-release/release/moc_FeedbackService.o
+build-win-release/release/moc_CrashReporter.o
+build-win-release/release/moc_Telemetry.o
 build-win-release/release/moc_ForumImageStore.o
 build-win-release/release/moc_ForumKit.o
 build-win-release/release/moc_PlayerCountChart.o
@@ -738,12 +756,18 @@ build-win-release/release/moc_ForumTagEditor.o
 build-win-release/release/moc_ForumCarouselEditor.o
 build-win-release/release/moc_ForumPostBrowser.o
 build-win-release/release/moc_CommunityAgreementDialog.o
+build-win-release/release/moc_CrashReportDialog.o
 build-win-release/release/moc_UserAgreementDialog.o
 build-win-release/release/moc_MailFeedbackDialog.o
 build-win-release/release/moc_PublishPage.o
 build-win-release/release/moc_PublishResourcePage.o
 build-win-release/release/moc_PublishPlatformPage.o
 build-win-release/release/moc_PublishBoardPage.o
+build-win-release/release/moc_MemoryOptimizePage.o
+build-win-release/release/moc_MultiThreadDownloadPage.o
+build-win-release/release/moc_ShimuProjectionPage.o
+build-win-release/release/moc_ShimuAuth.o
+build-win-release/release/moc_ShimuProjectionApi.o
 build-win-release/release/moc_AiModelFetchRow.o
 build-win-release/release/moc_WorldMapModuleManager.o
 build-win-release/release/moc_DataPackManagerDialog.o
@@ -766,11 +790,15 @@ build-win-release/release/moc_DataPackManagerDialog.o
 .tmp_more_nav_probe/OreFinder.o
 .tmp_more_nav_probe/PluginManager.o
 .tmp_more_nav_probe/PluginPage.o
+.tmp_more_nav_probe/ForumSchematicListPage.o
+.tmp_more_nav_probe/ShimuAuth.o
+.tmp_more_nav_probe/ShimuProjectionApi.o
 .tmp_more_nav_probe/DshPluginInstaller.o
 .tmp_more_nav_probe/ZcodePluginInstaller.o
 .tmp_more_nav_probe/moc_mainwindow.o
 .tmp_more_nav_probe/moc_MorePage.o
 .tmp_more_nav_probe/moc_SeedMapPage.o
+.tmp_more_nav_probe/moc_ForumSchematicListPage.o
 -lz
 -lpdh
 -liphlpapi

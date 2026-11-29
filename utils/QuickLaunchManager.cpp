@@ -8,6 +8,7 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -24,6 +25,7 @@
 #include <utility>
 
 #include "SettingsManager.h"
+#include "AndroidBridge.h"
 #include "platform.h"
 
 #ifdef Q_OS_WIN
@@ -256,6 +258,28 @@ QString shortcutBaseName(const QuickLaunchManager::Target &target)
     return sanitizeFileName(base);
 }
 
+/** 目标 → 载荷 JSON：.blockbox 文件的正文与安卓快捷方式的 extra 共用同一格式 */
+QJsonObject payloadJsonForTarget(const QuickLaunchManager::Target &target)
+{
+    const QString instancePath = QDir::fromNativeSeparators(target.instancePath);
+    QJsonObject payload;
+    payload.insert("format", kPayloadFormat);
+    payload.insert("kind", kindToString(target.kind));
+    payload.insert("instancePath", instancePath);
+    payload.insert("instanceName", target.instanceName.isEmpty()
+                                       ? instanceDisplayName(instancePath)
+                                       : target.instanceName);
+    payload.insert("title", shortcutBaseName(target));
+    if (target.kind == QuickLaunchManager::Kind::Save)
+        payload.insert("saveName", target.saveName);
+    else if (target.kind == QuickLaunchManager::Kind::Server)
+    {
+        payload.insert("serverAddress", target.serverAddress.trimmed());
+        payload.insert("serverPort", int(target.serverPort));
+    }
+    return payload;
+}
+
 } // namespace
 
 bool QuickLaunchManager::createDesktopShortcut(const QString &instancePath, QString *errorMessage)
@@ -277,7 +301,11 @@ bool QuickLaunchManager::createSaveShortcut(const QString &instancePath, const Q
     target.instanceName = instanceDisplayName(instancePath);
     target.saveName = saveName;
     target.title = target.instanceName + QStringLiteral(" - ") + saveName;
+#ifdef Q_OS_ANDROID
+    return createHomeScreenShortcut(target, errorMessage);
+#else
     return createShortcut(target, errorMessage);
+#endif
 }
 
 bool QuickLaunchManager::createServerShortcut(const QString &instancePath,
@@ -297,7 +325,65 @@ bool QuickLaunchManager::createServerShortcut(const QString &instancePath,
         ? serverAddressText(target.serverAddress, target.serverPort)
         : serverName.trimmed();
     target.title = target.instanceName + QStringLiteral(" - ") + displayName;
+#ifdef Q_OS_ANDROID
+    return createHomeScreenShortcut(target, errorMessage);
+#else
     return createShortcut(target, errorMessage);
+#endif
+}
+
+bool QuickLaunchManager::usesHomeScreenShortcuts()
+{
+#ifdef Q_OS_ANDROID
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool QuickLaunchManager::createHomeScreenShortcut(const Target &target, QString *errorMessage)
+{
+    auto fail = [errorMessage](const QString &message) {
+        if (errorMessage)
+            *errorMessage = message;
+        return false;
+    };
+
+    if (target.instancePath.isEmpty() || !QDir(target.instancePath).exists())
+        return fail(QObject::tr("实例不存在，无法创建桌面快捷启动"));
+
+    // 目标参数校验：存档名不能跳出实例目录，服务器地址不能为空
+    if (target.kind == Kind::Save && !isSafeLeafName(target.saveName))
+        return fail(QObject::tr("存档名无效，无法创建桌面快捷启动"));
+    if (target.kind == Kind::Server && target.serverAddress.trimmed().isEmpty())
+        return fail(QObject::tr("服务器地址为空，无法创建桌面快捷启动"));
+
+    // 图标与 .blockbox 文件同一套回退顺序：服务器图标 → 实例图标 → 存档封面 → 应用图标
+    const QPixmap icon = iconPixmapForTarget(target);
+
+    // 桌面图标下的名字：与 .blockbox 文件名同一套生成规则
+    const QString label = sanitizeFileName(shortcutBaseName(target));
+    if (label.isEmpty())
+        return fail(QObject::tr("无法生成快捷启动名称"));
+
+    // 稳定 ID：同名目标重复发送时更新桌面上的同一个快捷方式，不会越堆越多
+    QString identity = QDir::fromNativeSeparators(target.instancePath) + QLatin1Char('|')
+        + kindToString(target.kind);
+    if (target.kind == Kind::Save)
+        identity += QLatin1Char('|') + target.saveName;
+    else if (target.kind == Kind::Server)
+        identity += QStringLiteral("|%1:%2").arg(target.serverAddress.trimmed())
+                                               .arg(target.serverPort);
+    const QString shortcutId = QStringLiteral("quicklaunch-%1")
+        .arg(QString::fromUtf8(QCryptographicHash::hash(identity.toUtf8(),
+                                                        QCryptographicHash::Md5).toHex()));
+
+    QString error;
+    const QString payloadJson = QString::fromUtf8(
+        QJsonDocument(payloadJsonForTarget(target)).toJson(QJsonDocument::Compact));
+    if (!AndroidBridge::requestHomeScreenShortcut(shortcutId, label, payloadJson, icon, &error))
+        return fail(error.isEmpty() ? QObject::tr("无法创建桌面快捷启动") : error);
+    return true;
 }
 
 bool QuickLaunchManager::createShortcut(const Target &target, QString *errorMessage)
@@ -325,22 +411,8 @@ bool QuickLaunchManager::createShortcut(const Target &target, QString *errorMess
     if (icoData.isEmpty())
         return fail(QObject::tr("图标编码失败，无法创建桌面快捷启动"));
 
-    // 2. 载荷部分：记录目标类型与实例/存档/服务器信息
-    QJsonObject payload;
-    payload.insert("format", kPayloadFormat);
-    payload.insert("kind", kindToString(target.kind));
-    payload.insert("instancePath", instancePath);
-    payload.insert("instanceName", target.instanceName.isEmpty()
-                                       ? instanceDisplayName(instancePath)
-                                       : target.instanceName);
-    payload.insert("title", shortcutBaseName(target));
-    if (target.kind == Kind::Save)
-        payload.insert("saveName", target.saveName);
-    else if (target.kind == Kind::Server)
-    {
-        payload.insert("serverAddress", target.serverAddress.trimmed());
-        payload.insert("serverPort", int(target.serverPort));
-    }
+    // 2. 载荷部分：记录目标类型与实例/存档/服务器信息（与安卓快捷方式 extra 同一格式）
+    const QJsonObject payload = payloadJsonForTarget(target);
 
     const QString baseName = shortcutBaseName(target);
     if (baseName.isEmpty())
@@ -379,8 +451,8 @@ bool QuickLaunchManager::createShortcut(const Target &target, QString *errorMess
     return true;
 }
 
-bool QuickLaunchManager::parseQuickLaunchFile(const QString &filePath, Target *target,
-                                              QString *errorMessage)
+bool QuickLaunchManager::parseQuickLaunchPayload(const QString &json, Target *target,
+                                                 QString *errorMessage)
 {
     auto fail = [errorMessage](const QString &message) {
         if (errorMessage)
@@ -388,21 +460,10 @@ bool QuickLaunchManager::parseQuickLaunchFile(const QString &filePath, Target *t
         return false;
     };
 
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly))
-        return fail(QObject::tr("无法读取快捷启动文件：%1").arg(filePath));
-    const QByteArray data = file.readAll();
-
-    const QByteArray marker(kPayloadMarker);
-    const int markerIndex = data.lastIndexOf(marker);
-    if (markerIndex < 0)
-        return fail(QObject::tr("不是有效的方块盒子快捷启动文件"));
-
     QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(
-        data.mid(markerIndex + marker.size()), &parseError);
+    const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject())
-        return fail(QObject::tr("快捷启动文件载荷解析失败"));
+        return fail(QObject::tr("快捷启动载荷解析失败"));
 
     const QJsonObject object = doc.object();
     const QString path = QDir::fromNativeSeparators(
@@ -441,6 +502,29 @@ bool QuickLaunchManager::parseQuickLaunchFile(const QString &filePath, Target *t
     if (target)
         *target = parsed;
     return true;
+}
+
+bool QuickLaunchManager::parseQuickLaunchFile(const QString &filePath, Target *target,
+                                              QString *errorMessage)
+{
+    auto fail = [errorMessage](const QString &message) {
+        if (errorMessage)
+            *errorMessage = message;
+        return false;
+    };
+
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return fail(QObject::tr("无法读取快捷启动文件：%1").arg(filePath));
+    const QByteArray data = file.readAll();
+
+    const QByteArray marker(kPayloadMarker);
+    const int markerIndex = data.lastIndexOf(marker);
+    if (markerIndex < 0)
+        return fail(QObject::tr("不是有效的方块盒子快捷启动文件"));
+
+    return parseQuickLaunchPayload(
+        QString::fromUtf8(data.mid(markerIndex + marker.size())), target, errorMessage);
 }
 
 bool QuickLaunchManager::parseQuickLaunchFile(const QString &filePath, QString *instancePath,

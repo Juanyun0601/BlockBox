@@ -14,7 +14,6 @@
 
 #include "utils/ResourceManager.h"
 #include "utils/ThemeManager.h"
-#include "utils/VersionDownloader.h"
 
 namespace {
 // 悬浮外边距：左右对称，底部略大给柔化阴影留呼吸空间
@@ -374,14 +373,14 @@ void TaskBar::setupCardConnections(DownloadTaskCard *card, const QString &taskId
 {
     Q_UNUSED(taskId);
     connect(card, &DownloadTaskCard::cardClicked, this, &TaskBar::onDownloadTaskCardClicked);
-    connect(card, &DownloadTaskCard::cancelRequested, this, [](const QString &) {
-        VersionDownloader::instance()->cancelDownload();
+    connect(card, &DownloadTaskCard::cancelRequested, this, [](const QString &id) {
+        DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Cancel);
     });
-    connect(card, &DownloadTaskCard::pauseRequested, this, [](const QString &) {
-        VersionDownloader::instance()->pauseDownload();
+    connect(card, &DownloadTaskCard::pauseRequested, this, [](const QString &id) {
+        DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Pause);
     });
-    connect(card, &DownloadTaskCard::resumeRequested, this, [](const QString &) {
-        VersionDownloader::instance()->resumeDownload();
+    connect(card, &DownloadTaskCard::resumeRequested, this, [](const QString &id) {
+        DownloadTaskManager::instance()->requestTaskControl(id, TaskControlAction::Resume);
     });
 }
 

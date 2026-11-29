@@ -56,8 +56,6 @@
  * �?QWidget 容器保持透明，让自定义背景完整透出�?*/
 QWidget {
     color: @TEXT_PRIMARY@;
-    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", Arial, sans-serif;
-    font-size: 14px;
 }
 
 /* 主窗口背�?*/
@@ -100,8 +98,8 @@ QPushButton#accountNameLabel:hover {
     color: @ACCENT_TEXT@;
 }
 
-/* 页面顶部过滤/搜索操作条：微透明玻璃态卡片
- * （安装新实例、基岩版下载、Mod/内容下载、基岩内容、实例/基岩资源页共用） */
+/* 椤甸潰椤堕儴杩囨护/鎼滅储鎿嶄綔鏉★細寰€忔槑鐜荤拑鎬佸崱鐗?
+ * 锛堝畨瑁呮柊瀹炰緥銆佸熀宀╃増涓嬭浇銆丮od/鍐呭涓嬭浇銆佸熀宀╁唴瀹广€佸疄渚?鍩哄博璧勬簮椤靛叡鐢級 */
 QWidget#filterCard {
     background-color: @BG_GLASS@;
     border: 1px solid @BORDER@;
@@ -211,7 +209,7 @@ QWidget#accountCard:hover {
 }
 
 /* 顶栏版本切换卡片 �?玻璃�?+ 版本色边框（Java 翠绿 / 基岩青） */
-/* 顶栏论坛快捷卡（系统消息 / 聊天） */
+/* 椤舵爮璁哄潧蹇嵎鍗★紙绯荤粺娑堟伅 / 鑱婂ぉ锛?*/
 QWidget#forumQuickCard {
     background-color: @BG_GLASS@;
     border: 1px solid @BORDER_LIGHT@;
@@ -628,7 +626,7 @@ SubNavPanel {
     border-radius: 16px;
 }
 
-/* 头部上缘随面板圆角收口，避免横线压在直角上 */
+/* 澶撮儴涓婄紭闅忛潰鏉垮渾瑙掓敹鍙ｏ紝閬垮厤妯嚎鍘嬪湪鐩磋涓?*/
 SubNavPanel #subNavHeader {
     border-top-left-radius: 15px;
     border-top-right-radius: 15px;
@@ -730,11 +728,11 @@ QLabel#subNavBadgeLabel {
 
 /* ---------- 子导航顶部搜索框（过滤当前页面内容） ----------
  * 结构：subNavSearchRow（只负责外边距，让胶囊四边都离气泡边缘留白）
- *       └ subNavSearchContainer（胶囊本体：底色 + 1px 描边）
- *           ├ subNavSearchIcon（16x16，颜色由代码跟随主题/聚焦态）
- *           └ subNavSearchEdit（透明输入框）
- * 三态层层递进：常态淡底细描边 → 悬停描边加深 → 聚焦浅底 + 主色描边环。
- * 聚焦态由 SubNavPanel 的 eventFilter 置 searchFocus 动态属性驱动（Qt 无 :focus-within）。 */
+ *       鈹?subNavSearchContainer锛堣兌鍥婃湰浣擄細搴曡壊 + 1px 鎻忚竟锛?
+ *           鈹?subNavSearchIcon锛?6x16锛岄鑹茬敱浠ｇ爜璺熼殢涓婚/鑱氱劍鎬侊級
+ *           鈹?subNavSearchEdit锛堥€忔槑杈撳叆妗嗭級
+ * 涓夋€佸眰灞傞€掕繘锛氬父鎬佹贰搴曠粏鎻忚竟 鈫?鎮仠鎻忚竟鍔犳繁 鈫?鑱氱劍娴呭簳 + 涓昏壊鎻忚竟鐜€?
+ * 鑱氱劍鎬佺敱 SubNavPanel 鐨?eventFilter 缃?searchFocus 鍔ㄦ€佸睘鎬ч┍鍔紙Qt 鏃?:focus-within锛夈€?*/
 QWidget#subNavSearchContainer {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER_STRONG@;
@@ -748,7 +746,7 @@ QWidget#subNavSearchContainer:hover {
     border-color: @BORDER_HOVER@;
 }
 
-/* 聚焦：底色抬到卡片色、描边转主色，焦点位置一眼可见 */
+/* 鑱氱劍锛氬簳鑹叉姮鍒板崱鐗囪壊銆佹弿杈硅浆涓昏壊锛岀劍鐐逛綅缃竴鐪煎彲瑙?*/
 QWidget#subNavSearchContainer[searchFocus="true"] {
     background-color: @BG_CARD@;
     border-color: @PRIMARY@;
@@ -1231,11 +1229,11 @@ QPlainTextEdit:focus {
     padding: 7px 11px;
 }
 
-/* QComboBox 下拉选择框 —— 全应用默认外观
- * 形状取自存档地图工具栏那枚：软底胶囊、文字与箭头之间不再有分隔线、
- * 悬停抬起成白卡、展开后是圆角列表 + 主色淡底选中。
- * 各页面不要再单独写下拉框的颜色 / 描边 / 箭头：需要更矮的只收字号与内距
- * （见下面的「紧凑变体」）。 */
+/* QComboBox 涓嬫媺閫夋嫨妗?鈥斺€?鍏ㄥ簲鐢ㄩ粯璁ゅ瑙?
+ * 褰㈢姸鍙栬嚜瀛樻。鍦板浘宸ュ叿鏍忛偅鏋氾細杞簳鑳跺泭銆佹枃瀛椾笌绠ご涔嬮棿涓嶅啀鏈夊垎闅旂嚎銆?
+ * 鎮仠鎶捣鎴愮櫧鍗°€佸睍寮€鍚庢槸鍦嗚鍒楄〃 + 涓昏壊娣″簳閫変腑銆?
+ * 鍚勯〉闈笉瑕佸啀鍗曠嫭鍐欎笅鎷夋鐨勯鑹?/ 鎻忚竟 / 绠ご锛氶渶瑕佹洿鐭殑鍙敹瀛楀彿涓庡唴璺?
+ * 锛堣涓嬮潰鐨勩€岀揣鍑戝彉浣撱€嶏級銆?*/
 QComboBox {
     background-color: @BG_HOVER@;
     color: @TEXT_PRIMARY@;
@@ -1245,19 +1243,19 @@ QComboBox {
     font-size: 13px;
 }
 
-/* 悬停：底色再压深一档（深色主题里是提亮一档），手感上像能按下去 */
+/* 鎮仠锛氬簳鑹插啀鍘嬫繁涓€妗ｏ紙娣辫壊涓婚閲屾槸鎻愪寒涓€妗ｏ級锛屾墜鎰熶笂鍍忚兘鎸変笅鍘?*/
 QComboBox:hover {
     background-color: @BG_PRESSED@;
     border-color: transparent;
 }
 
-/* 键盘焦点只换边框颜色，不加粗、不改内距（避免控件跳动） */
+/* 閿洏鐒︾偣鍙崲杈规棰滆壊锛屼笉鍔犵矖銆佷笉鏀瑰唴璺濓紙閬垮厤鎺т欢璺冲姩锛?*/
 QComboBox:focus {
     border-color: @PRIMARY@;
 }
 
-/* 展开：抬起成一块卡片，这时才出现边缘（本规则放在 :focus 之后，
- * 所以点开时看到的是中性描边，而不是主色焦点框） */
+/* 灞曞紑锛氭姮璧锋垚涓€鍧楀崱鐗囷紝杩欐椂鎵嶅嚭鐜拌竟缂橈紙鏈鍒欐斁鍦?:focus 涔嬪悗锛?
+ * 鎵€浠ョ偣寮€鏃剁湅鍒扮殑鏄腑鎬ф弿杈癸紝鑰屼笉鏄富鑹茬劍鐐规锛?*/
 QComboBox:on {
     background-color: @BG_CARD@;
     border-color: @BORDER_STRONG@;
@@ -1309,7 +1307,7 @@ QComboBox QAbstractItemView::item:selected {
     color: @TEXT_ACCENT@;
 }
 
-/* 可编辑下拉（翻译模型那种）里那枚输入框跟着外框走，别再套一层白底边框 */
+/* 鍙紪杈戜笅鎷夛紙缈昏瘧妯″瀷閭ｇ锛夐噷閭ｆ灇杈撳叆妗嗚窡鐫€澶栨璧帮紝鍒啀濂椾竴灞傜櫧搴曡竟妗?*/
 QComboBox QLineEdit {
     background: transparent;
     border: none;
@@ -1325,8 +1323,8 @@ QComboBox QLineEdit:focus {
     border: none;
 }
 
-/* 紧凑变体：筛选栏 / 工具栏 / 侧栏里那批矮一号的下拉。
- * 只收字号与内距，颜色、描边、箭头、弹出列表全部沿用上面的默认外观。 */
+/* 绱у噾鍙樹綋锛氱瓫閫夋爮 / 宸ュ叿鏍?/ 渚ф爮閲岄偅鎵圭煯涓€鍙风殑涓嬫媺銆?
+ * 鍙敹瀛楀彿涓庡唴璺濓紝棰滆壊銆佹弿杈广€佺澶淬€佸脊鍑哄垪琛ㄥ叏閮ㄦ部鐢ㄤ笂闈㈢殑榛樿澶栬銆?*/
 QComboBox#filterCombo,
 QComboBox#sortCombo,
 QComboBox#sourceCombo,
@@ -1614,9 +1612,9 @@ QCheckBox::indicator:indeterminate {
     border-radius: 6px;
 }
 
-/* QRadioButton 单选按钮 - 现代化样式
-   注意：Qt 对 ::indicator 的 border-radius 只认像素值，写 999px 会被忽略导致圆点变方框，
-   这里按「内容尺寸 16px + 2px 边框 = 20px 外径」把半径固定为 10px，保证是真圆。 */
+/* QRadioButton 鍗曢€夋寜閽?- 鐜颁唬鍖栨牱寮?
+   娉ㄦ剰锛歈t 瀵?::indicator 鐨?border-radius 鍙鍍忕礌鍊硷紝鍐?999px 浼氳蹇界暐瀵艰嚧鍦嗙偣鍙樻柟妗嗭紝
+   杩欓噷鎸夈€屽唴瀹瑰昂瀵?16px + 2px 杈规 = 20px 澶栧緞銆嶆妸鍗婂緞鍥哄畾涓?10px锛屼繚璇佹槸鐪熷渾銆?*/
 QRadioButton {
     background-color: transparent;
     color: @TEXT_PRIMARY@;
@@ -1644,7 +1642,7 @@ QRadioButton:disabled {
     background-color: transparent;
 }
 
-/* QRadioButton 指示器 - 默认未选中状态（20px 外径圆环） */
+/* QRadioButton 鎸囩ず鍣?- 榛樿鏈€変腑鐘舵€侊紙20px 澶栧緞鍦嗙幆锛?*/
 QRadioButton::indicator {
     width: 16px;
     height: 16px;
@@ -1654,13 +1652,13 @@ QRadioButton::indicator {
     margin: 0;
 }
 
-/* 悬停状态 - 边框变为主色（只换颜色，不改粗细，避免尺寸跳动） */
+/* 鎮仠鐘舵€?- 杈规鍙樹负涓昏壊锛堝彧鎹㈤鑹诧紝涓嶆敼绮楃粏锛岄伩鍏嶅昂瀵歌烦鍔級 */
 QRadioButton::indicator:hover {
     border-color: @PRIMARY@;
 }
 
-/* 选中状态 - 主色圆环 + 居中实心圆点
-   qradialgradient 必须显式写 fx/fy，否则焦点默认落在左上角、圆点会偏到角上。 */
+/* 閫変腑鐘舵€?- 涓昏壊鍦嗙幆 + 灞呬腑瀹炲績鍦嗙偣
+   qradialgradient 蹇呴』鏄惧紡鍐?fx/fy锛屽惁鍒欑劍鐐归粯璁よ惤鍦ㄥ乏涓婅銆佸渾鐐逛細鍋忓埌瑙掍笂銆?*/
 QRadioButton::indicator:checked {
     border: 2px solid @PRIMARY@;
     background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
@@ -1670,7 +1668,7 @@ QRadioButton::indicator:checked {
         stop:1 @BG_CARD@);
 }
 
-/* 选中悬停状态 - 圆环与圆点一起加深 */
+/* 閫変腑鎮仠鐘舵€?- 鍦嗙幆涓庡渾鐐逛竴璧峰姞娣?*/
 QRadioButton::indicator:checked:hover {
     border-color: @PRIMARY_HOVER@;
     background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
@@ -1680,7 +1678,7 @@ QRadioButton::indicator:checked:hover {
         stop:1 @BG_CARD@);
 }
 
-/* 禁用状态 - 灰环灰点 */
+/* 绂佺敤鐘舵€?- 鐏扮幆鐏扮偣 */
 QRadioButton::indicator:disabled {
     border-color: @BORDER_DISABLED@;
     background-color: @BG_DISABLED@;
@@ -2218,7 +2216,7 @@ QLabel[cardRole="iconOverlay"] {
     padding: 8px;
 }
 
-/* 卡片标题（无边框） */
+/* 鍗＄墖鏍囬锛堟棤杈规锛?*/
 QLabel[cardRole="name"] {
     background-color: transparent;
     color: @TEXT_PRIMARY@;
@@ -2239,8 +2237,8 @@ QLabel[cardRole="nameEnglish"] {
 }
 
 /* 卡片信息芯片（无边框胶囊，仅用淡主色底）
-   注意：radius 必须不超过芯片高度一半，Qt QSS 不会像 CSS 那样
-   自动收敛超大半径，999px 会被忽略渲染成直角 */
+   娉ㄦ剰锛歳adius 蹇呴』涓嶈秴杩囪姱鐗囬珮搴︿竴鍗婏紝Qt QSS 涓嶄細鍍?CSS 閭ｆ牱
+   鑷姩鏀舵暃瓒呭ぇ鍗婂緞锛?99px 浼氳蹇界暐娓叉煋鎴愮洿瑙?*/
 QLabel[cardRole="chip"] {
     background-color: @PRIMARY_BG@;
     color: @TEXT_ACCENT@;
@@ -2271,7 +2269,7 @@ QLabel[cardRole="downloadCount"] {
     font-weight: 500;
 }
 
-/* 卡片版本标签（无边框胶囊） */
+/* 鍗＄墖鐗堟湰鏍囩锛堟棤杈规鑳跺泭锛?*/
 QLabel[cardRole="version"] {
     background-color: @INFO_BG@;
     color: @INFO@;
@@ -2282,7 +2280,7 @@ QLabel[cardRole="version"] {
     font-weight: 500;
 }
 
-/* 卡片标签（无边框胶囊） */
+/* 鍗＄墖鏍囩锛堟棤杈规鑳跺泭锛?*/
 QLabel[cardRole="tag"] {
     background-color: @PRIMARY_BG@;
     color: @ACCENT_TEXT@;
@@ -2343,7 +2341,7 @@ QWidget#contentCard:hover {
     border-radius: 16px;
 }
 
-/* 实例选择页瀑布流卡片：无鼠标悬浮效果 */
+/* 瀹炰緥閫夋嫨椤电€戝竷娴佸崱鐗囷細鏃犻紶鏍囨偓娴晥鏋?*/
 QWidget#contentCard[flatCard="true"],
 QWidget#contentCard[flatCard="true"]:hover {
     background-color: @BG_CARD@;
@@ -2369,6 +2367,32 @@ QPushButton#contentCardActionBtn:pressed {
     background-color: @BG_PRESSED@;
 }
 
+/* 鍗＄墖銆屾洿澶氥€嶆诞灞傦細鎶婃姌鍙犺捣鏉ョ殑鍥炬爣鍔ㄤ綔甯﹀悕绉板垪鍑烘潵锛圕ardActionBar锛?*/
+QFrame#cardActionPanel {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+
+QPushButton#cardActionPanelItem {
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 10px;
+    color: @TEXT_PRIMARY@;
+    font-size: 12px;
+    text-align: left;
+}
+
+QPushButton#cardActionPanelItem:hover {
+    background-color: @BG_HOVER@;
+    color: @TEXT_ACCENT@;
+}
+
+QPushButton#cardActionPanelItem:pressed {
+    background-color: @BG_PRESSED@;
+}
+
 /* 性能卡片进度�?*/
 QProgressBar#perfProgressBar {
     background-color: @BG_TRACK@;
@@ -2386,8 +2410,8 @@ QProgressBar#perfProgressBar::chunk {
 }
 
 /* ============================================================
- * 首页最近游玩卡片（recentPlay* 专属样式）
- * 不与 contentCard / modCard 系列共用，观感可独立调整
+ * 棣栭〉鏈€杩戞父鐜╁崱鐗囷紙recentPlay* 涓撳睘鏍峰紡锛?
+ * 涓嶄笌 contentCard / modCard 绯诲垪鍏辩敤锛岃鎰熷彲鐙珛璋冩暣
  * ============================================================ */
 /* ── 卡片（与好友 / 热门帖卡片同宽，一栏只摆一行） ── */
 QWidget#recentPlayCard {
@@ -2456,9 +2480,9 @@ QPushButton#recentPlayActionBtnPinned:pressed {
     background-color: @PRIMARY_RGBA_51@;
 }
 
-/* 卡片启动按钮（主色填充圆角，图标 + 文字）
- * 注意：Qt 对超过控件高度一半的圆角不做过 clamp，而是直接跳过圆角渲染
- * （同 overviewLaunchBtn 的注释）。按钮 min-height 22px，故半角为 11px。 */
+/* 鍗＄墖鍚姩鎸夐挳锛堜富鑹插～鍏呭渾瑙掞紝鍥炬爣 + 鏂囧瓧锛?
+ * 娉ㄦ剰锛歈t 瀵硅秴杩囨帶浠堕珮搴︿竴鍗婄殑鍦嗚涓嶅仛杩?clamp锛岃€屾槸鐩存帴璺宠繃鍦嗚娓叉煋
+ * 锛堝悓 overviewLaunchBtn 鐨勬敞閲婏級銆傛寜閽?min-height 22px锛屾晠鍗婅涓?11px銆?*/
 QPushButton#recentPlayLaunchBtn {
     background-color: @PRIMARY@;
     color: @TEXT_ON_PRIMARY@;
@@ -2523,8 +2547,8 @@ QScrollArea#taskScrollArea > QWidget > QWidget {
 }
 
 /* 启动任务卡片 �?玻璃态近�?*/
-/* 卡片外观（玻璃卡面 / 状态徽章 / 底部进度轨）由 paintEvent 自绘，
- * 这里只声明对象名，不写 padding 与 border，避免样式表改变布局几何 */
+/* 鍗＄墖澶栬锛堢幓鐠冨崱闈?/ 鐘舵€佸窘绔?/ 搴曢儴杩涘害杞級鐢?paintEvent 鑷粯锛?
+ * 杩欓噷鍙０鏄庡璞″悕锛屼笉鍐?padding 涓?border锛岄伩鍏嶆牱寮忚〃鏀瑰彉甯冨眬鍑犱綍 */
 QWidget#launchTaskCard,
 QWidget#downloadTaskCard,
 QWidget#aggregateTaskCard {
@@ -2931,7 +2955,7 @@ QPushButton#carouselEmptyGhost:hover {
     color: @TEXT_PRIMARY@;
 }
 
-/* 首页轮播右侧皮肤面板：无账户时的「添加首个账户」空态按钮 */
+/* 棣栭〉杞挱鍙充晶鐨偆闈㈡澘锛氭棤璐︽埛鏃剁殑銆屾坊鍔犻涓处鎴枫€嶇┖鎬佹寜閽?*/
 QPushButton#homeSkinAddBtn {
     background-color: transparent;
     border: none;
@@ -2941,7 +2965,7 @@ QPushButton#homeSkinAddBtn:hover {
     background-color: @BG_HOVER@;
 }
 
-/* 首页好友栏（最近游玩下面一栏）：在线数 / 好友卡片 / 开房置顶的「一起玩」按钮 */
+/* 棣栭〉濂藉弸鏍忥紙鏈€杩戞父鐜╀笅闈竴鏍忥級锛氬湪绾挎暟 / 濂藉弸鍗＄墖 / 寮€鎴跨疆椤剁殑銆屼竴璧风帺銆嶆寜閽?*/
 QLabel#homeFriendsCount {
     background: transparent;
     color: @TEXT_TERTIARY@;
@@ -3037,7 +3061,7 @@ QPushButton#homeFriendsStateBtn:hover {
     background-color: @PRIMARY_RGBA_20@;
 }
 
-/* 首页论坛热门帖栏（好友栏下面一栏）：帖子卡片（标题 + 板块 / 回复 / 时间） */
+/* 棣栭〉璁哄潧鐑棬甯栨爮锛堝ソ鍙嬫爮涓嬮潰涓€鏍忥級锛氬笘瀛愬崱鐗囷紙鏍囬 + 鏉垮潡 / 鍥炲 / 鏃堕棿锛?*/
 QWidget#homeHotThreadsListHost,
 QWidget#homeHotThreadsState {
     background: transparent;
@@ -3143,7 +3167,7 @@ QPushButton#carouselDot[active="true"] {
     border-radius: 3px;
 }
 
-/* 设置 → 界面设置 → 首页轮播图：已添加图片的缩略图（点击可移除） */
+/* 璁剧疆 鈫?鐣岄潰璁剧疆 鈫?棣栭〉杞挱鍥撅細宸叉坊鍔犲浘鐗囩殑缂╃暐鍥撅紙鐐瑰嚮鍙Щ闄わ級 */
 QToolButton#carouselThumb {
     background: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -3155,7 +3179,7 @@ QToolButton#carouselThumb:hover {
     border: 1px solid @PRIMARY@;
 }
 
-/* 首页公告栏（封面图 + 皮肤模型下方）：文字来自官网 announcement.json */
+/* 棣栭〉鍏憡鏍忥紙灏侀潰鍥?+ 鐨偆妯″瀷涓嬫柟锛夛細鏂囧瓧鏉ヨ嚜瀹樼綉 announcement.json */
 QWidget#homeAnnouncementBar {
     background: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -3334,7 +3358,7 @@ QPushButton#aiChatNewConvBtn:pressed {
     background: @PRIMARY_RGBA_38@;
 }
 
-/* 对话列表空提示 */
+/* 瀵硅瘽鍒楄〃绌烘彁绀?*/
 QLabel#aiChatConvEmptyHint {
     background: transparent;
     border: none;
@@ -3393,8 +3417,8 @@ QScrollArea#aiChatConvScrollArea QScrollBar::sub-page:vertical {
     background: transparent;
 }
 
-/* 消息主栏跟随页面底色：经典模式下若自带 @BG_MSG@ 底色，会与页面其余区域
-   （输入区、顶栏下的页面背景）形成色差，与其他页面也不一致。 */
+/* 娑堟伅涓绘爮璺熼殢椤甸潰搴曡壊锛氱粡鍏告ā寮忎笅鑻ヨ嚜甯?@BG_MSG@ 搴曡壊锛屼細涓庨〉闈㈠叾浣欏尯鍩?
+   锛堣緭鍏ュ尯銆侀《鏍忎笅鐨勯〉闈㈣儗鏅級褰㈡垚鑹插樊锛屼笌鍏朵粬椤甸潰涔熶笉涓€鑷淬€?*/
 QScrollArea#aiChatMessageArea {
     background: transparent;
     border: none;
@@ -3456,8 +3480,8 @@ QPushButton#aiChatQuickBtn {
     font-weight: 500;
     min-width: 120px;
     max-width: 220px;
-    /* 布局压缩时按钮可能只剩 ~21px 高，扣掉上下 padding 文字区为 0，
-     * 表现为按钮上完全不绘制文字，故锁定最小高度 */
+    /* 甯冨眬鍘嬬缉鏃舵寜閽彲鑳藉彧鍓?~21px 楂橈紝鎵ｆ帀涓婁笅 padding 鏂囧瓧鍖轰负 0锛?
+     * 琛ㄧ幇涓烘寜閽笂瀹屽叏涓嶇粯鍒舵枃瀛楋紝鏁呴攣瀹氭渶灏忛珮搴?*/
     min-height: 40px;
 }
 
@@ -3524,7 +3548,7 @@ QFrame#aiChatAiBubble QLabel#msgContent pre {
     margin: 4px 0;
 }
 
-/* 流式期间的正文编辑器：只读增量追加，透明无边框，高度随内容增长 */
+/* 娴佸紡鏈熼棿鐨勬鏂囩紪杈戝櫒锛氬彧璇诲閲忚拷鍔狅紝閫忔槑鏃犺竟妗嗭紝楂樺害闅忓唴瀹瑰闀?*/
 QTextEdit#streamMsgContent,
 QTextEdit#streamMsgContent:hover,
 QTextEdit#streamMsgContent:focus,
@@ -3561,7 +3585,7 @@ QPushButton#bubbleActionBtn[active="true"] {
     border-radius: 14px;
 }
 
-/* AI 回答过程行（思考/搜索/工具调用）：一轮一行纯文字样式 */
+/* AI 鍥炵瓟杩囩▼琛岋紙鎬濊€?鎼滅储/宸ュ叿璋冪敤锛夛細涓€杞竴琛岀函鏂囧瓧鏍峰紡 */
 QPushButton#thinkingHeaderRow {
     background: transparent;
     border: none;
@@ -3743,7 +3767,7 @@ QWidget#aiChatBubbleRefChips {
     margin-top: 6px;
 }
 
-/* ── 待发送 / 已发送的游戏截图缩略图 ── */
+/* 鈹€鈹€ 寰呭彂閫?/ 宸插彂閫佺殑娓告垙鎴浘缂╃暐鍥?鈹€鈹€ */
 QWidget#aiChatImageStrip {
     background: transparent;
 }
@@ -3791,9 +3815,9 @@ QPushButton#aiChatImageChipClose:hover {
     border: 1px solid @DANGER_BORDER@;
 }
 
-/* 圆角取高度一半以内：Qt 对超出控件尺寸的 border-radius（999px）不钳制，
- * 会直接渲染成直角（见 contentViewSwitch 处说明，ref_chip_round_probe 实测）。
- * 标签高约 19-22px，取 8px 保证带/不带关闭按钮两种高度都出圆角 */
+/* 鍦嗚鍙栭珮搴︿竴鍗婁互鍐咃細Qt 瀵硅秴鍑烘帶浠跺昂瀵哥殑 border-radius锛?99px锛変笉閽冲埗锛?
+ * 浼氱洿鎺ユ覆鏌撴垚鐩磋锛堣 contentViewSwitch 澶勮鏄庯紝ref_chip_round_probe 瀹炴祴锛夈€?
+ * 鏍囩楂樼害 19-22px锛屽彇 8px 淇濊瘉甯?涓嶅甫鍏抽棴鎸夐挳涓ょ楂樺害閮藉嚭鍦嗚 */
 QFrame#aiChatRefChip {
     background: @PRIMARY_BG@;
     border: 1px solid @PRIMARY_LIGHT@;
@@ -4075,6 +4099,12 @@ QWidget#modCardListItem:hover {
     border: 1px solid @PRIMARY_RGBA_38@;
 }
 
+/* 鍏ㄥ眬鎼滅储锛氶敭鐩?鈫戔啌 閫変腑鐨勭粨鏋滃崱鐗囷紙涓庢偓娴悓瑙傛劅锛屼究浜庣‘璁ゅ綋鍓嶉」锛?*/
+QWidget#modCardListItem[kbSelected="true"] {
+    background-color: @BG_HOVER@;
+    border: 1px solid @PRIMARY@;
+}
+
 /* 安装新实例页 / 实例选择页：列表项卡片无鼠标悬浮效果 */
 QWidget#modCardListItem[flatCard="true"],
 QWidget#modCardListItem[flatCard="true"]:hover {
@@ -4084,7 +4114,7 @@ QWidget#modCardListItem[flatCard="true"]:hover {
     padding: 12px;
 }
 
-/* Mod 卡片图标 — 主色渐变（圆角与 cardRole="icon" 统一为 12px） */
+/* Mod 鍗＄墖鍥炬爣 鈥?涓昏壊娓愬彉锛堝渾瑙掍笌 cardRole="icon" 缁熶竴涓?12px锛?*/
 QLabel#modCardIcon {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 @PRIMARY@,
@@ -4129,7 +4159,7 @@ QLabel#modChip {
     font-weight: 500;
 }
 
-/* Mod 更新芯片（无边框胶囊） */
+/* Mod 鏇存柊鑺墖锛堟棤杈规鑳跺泭锛?*/
 QLabel#modUpdateChip {
     background-color: @WARNING_BG@;
     color: @WARNING_TEXT@;
@@ -4151,7 +4181,7 @@ QLabel#contentChip {
     font-weight: 500;
 }
 
-/* 实例分类芯片（列表卡片 / 瀑布流卡片，无边框胶囊） */
+/* 瀹炰緥鍒嗙被鑺墖锛堝垪琛ㄥ崱鐗?/ 鐎戝竷娴佸崱鐗囷紝鏃犺竟妗嗚兌鍥婏級 */
 QLabel#modChip[categoryChip="true"],
 QLabel#contentChip[categoryChip="true"] {
     background-color: @PRIMARY_RGBA_12@;
@@ -4163,7 +4193,7 @@ QLabel#contentChip[categoryChip="true"] {
     font-weight: 500;
 }
 
-/* 瀑布流卡片名称（无边框，主题令牌取色，深浅色主题通用） */
+/* 鐎戝竷娴佸崱鐗囧悕绉帮紙鏃犺竟妗嗭紝涓婚浠ょ墝鍙栬壊锛屾繁娴呰壊涓婚閫氱敤锛?*/
 QLabel#contentCardName {
     background-color: transparent;
     color: @TEXT_PRIMARY@;
@@ -4173,7 +4203,7 @@ QLabel#contentCardName {
     padding: 0;
 }
 
-/* 瀑布流卡片描述 / meta 行 */
+/* 鐎戝竷娴佸崱鐗囨弿杩?/ meta 琛?*/
 QLabel#contentCardDesc {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -4182,10 +4212,10 @@ QLabel#contentCardDesc {
     padding: 0;
 }
 
-/* ── 视图切换分段控件（列表 / 瀑布流） ── */
-/* 轨道底色与卡片区分，hover/pressed 令牌在三套主题下均与轨道有对比 */
+/* 鈹€鈹€ 瑙嗗浘鍒囨崲鍒嗘鎺т欢锛堝垪琛?/ 鐎戝竷娴侊級 鈹€鈹€ */
+/* 杞ㄩ亾搴曡壊涓庡崱鐗囧尯鍒嗭紝hover/pressed 浠ょ墝鍦ㄤ笁濂椾富棰樹笅鍧囦笌杞ㄩ亾鏈夊姣?*/
 /* 圆角取高度一半：Qt 对超出控件尺寸的 border-radius（如 999px）不做钳制，
- * 会直接渲染成直角（探针 view_switch_probe 实测），16/13 才是胶囊 */
+ * 浼氱洿鎺ユ覆鏌撴垚鐩磋锛堟帰閽?view_switch_probe 瀹炴祴锛夛紝16/13 鎵嶆槸鑳跺泭 */
 QWidget#contentViewSwitch {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -4207,8 +4237,8 @@ QPushButton#contentViewSwitchBtn:pressed {
     background-color: @BG_PRESSED@;
 }
 
-/* 选中段：主色实心药丸（图标反白见 ContentViewSwitch::updateButtons；
- * 文本段（SourceSwitchBar 来源切换）反白由 color 保证） */
+/* 閫変腑娈碉細涓昏壊瀹炲績鑽父锛堝浘鏍囧弽鐧借 ContentViewSwitch::updateButtons锛?
+ * 鏂囨湰娈碉紙SourceSwitchBar 鏉ユ簮鍒囨崲锛夊弽鐧界敱 color 淇濊瘉锛?*/
 QPushButton#contentViewSwitchBtn[active="true"] {
     background-color: @PRIMARY@;
     color: @TEXT_ON_PRIMARY@;
@@ -4242,7 +4272,7 @@ QPushButton#contentFilterBtn:pressed {
     background-color: @BG_PRESSED@;
 }
 
-/* 命中筛选：主色描边 + 计数文字，一眼看出列表正被筛过 */
+/* 鍛戒腑绛涢€夛細涓昏壊鎻忚竟 + 璁℃暟鏂囧瓧锛屼竴鐪肩湅鍑哄垪琛ㄦ琚瓫杩?*/
 QPushButton#contentFilterBtn[active="true"] {
     background-color: @PRIMARY_RGBA_12@;
     border: 1px solid @PRIMARY@;
@@ -4299,14 +4329,14 @@ QPushButton#modCardActionBtn:pressed {
 /* ============================================================
  * Section 19. 共享列表页组件样式（modBottomBar、filterLabel、modSearchEdit 等）
  * ============================================================ */
-/* 底部操作栏 —— 微透明玻璃态卡片（实例管理本地资源各页共用） */
+/* 搴曢儴鎿嶄綔鏍?鈥斺€?寰€忔槑鐜荤拑鎬佸崱鐗囷紙瀹炰緥绠＄悊鏈湴璧勬簮鍚勯〉鍏辩敤锛?*/
 QWidget#modBottomBar {
     background-color: @BG_GLASS@;
     border: 1px solid @BORDER@;
     border-radius: 12px;
 }
 
-/* 基岩资源页底部操作栏 —— 同款玻璃态卡片 */
+/* 鍩哄博璧勬簮椤靛簳閮ㄦ搷浣滄爮 鈥斺€?鍚屾鐜荤拑鎬佸崱鐗?*/
 QWidget#bedrockResBottomBar {
     background-color: @BG_GLASS@;
     border: 1px solid @BORDER@;
@@ -4416,7 +4446,7 @@ QPushButton#downloadSearchBtn:pressed {
     background-color: @PRIMARY_PRESSED@;
 }
 
-/* 本地资源页空状态「快速安装对应模组」按钮（光影包 / 投影 / 录像） */
+/* 鏈湴璧勬簮椤电┖鐘舵€併€屽揩閫熷畨瑁呭搴旀ā缁勩€嶆寜閽紙鍏夊奖鍖?/ 鎶曞奖 / 褰曞儚锛?*/
 QPushButton#quickInstallBtn {
     background-color: @PRIMARY@;
     border: none;
@@ -4501,7 +4531,7 @@ QLabel#dropZoneSubHint {
     border: none;
 }
 
-/* 拖入状态标签 */
+/* 鎷栧叆鐘舵€佹爣绛?*/
 QLabel#dropStatusLabel {
     background-color: transparent;
     color: @TEXT_PRIMARY@;
@@ -4608,7 +4638,7 @@ QLabel#relationCurrentLabel {
     border: none;
 }
 
-/* 统计胶囊：前置数量 / 缺失 / 建议 / 被依赖 */
+/* 缁熻鑳跺泭锛氬墠缃暟閲?/ 缂哄け / 寤鸿 / 琚緷璧?*/
 QLabel#relationStatChip,
 QLabel#relationStatChipDanger,
 QLabel#relationStatChipWarn,
@@ -4650,8 +4680,8 @@ QFrame#relationDivider {
     border: none;
 }
 
-/* 所属关系弹窗左侧模组列表 / 右侧依赖树：行高与行背景都由自绘委托负责，
- * 这里只保留容器外观，并清掉全局 ::item 的底色避免与自绘叠色 */
+/* 鎵€灞炲叧绯诲脊绐楀乏渚фā缁勫垪琛?/ 鍙充晶渚濊禆鏍戯細琛岄珮涓庤鑳屾櫙閮界敱鑷粯濮旀墭璐熻矗锛?
+ * 杩欓噷鍙繚鐣欏鍣ㄥ瑙傦紝骞舵竻鎺夊叏灞€ ::item 鐨勫簳鑹查伩鍏嶄笌鑷粯鍙犺壊 */
 QListWidget#relationModList,
 QTreeWidget#relationTree {
     background-color: @BG_CARD@;
@@ -5165,13 +5195,13 @@ QLabel#modDetailDepName {
     border: none;
 }
 
-/* 详情页前置资源图标 */
+/* 璇︽儏椤靛墠缃祫婧愬浘鏍?*/
 QLabel#modDetailDepIcon {
     background-color: transparent;
     border: none;
 }
 
-/* 详情页前置资源来源（CurseForge / Modrinth） */
+/* 璇︽儏椤靛墠缃祫婧愭潵婧愶紙CurseForge / Modrinth锛?*/
 QLabel#modDetailDepSource {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -5268,7 +5298,7 @@ QPushButton#modDetailDownloadBtn:disabled {
     color: @TEXT_DISABLED@;
 }
 
-/* 版本卡「已安装」对号按钮：固定成功色，禁用态也保持绿色以示“已装好” */
+/* 鐗堟湰鍗°€屽凡瀹夎銆嶅鍙锋寜閽細鍥哄畾鎴愬姛鑹诧紝绂佺敤鎬佷篃淇濇寔缁胯壊浠ョず鈥滃凡瑁呭ソ鈥?*/
 QPushButton#modDetailInstalledBtn {
     background-color: @SUCCESS@;
     border: none;
@@ -5286,7 +5316,7 @@ QPushButton#modDetailInstalledBtn:disabled {
     color: @TEXT_ON_PRIMARY@;
 }
 
-/* 详情页链接按钮 */
+/* 璇︽儏椤甸摼鎺ユ寜閽?*/
 QPushButton#modDetailLinkBtn {
     background-color: transparent;
     border: 1px solid @BORDER_STRONG@;
@@ -5403,7 +5433,7 @@ QWidget#forumCarouselStage {
     border: none;
 }
 
-/* 轮播里的 B 站视频缩略图：写成一张播放小卡 */
+/* 杞挱閲岀殑 B 绔欒棰戠缉鐣ュ浘锛氬啓鎴愪竴寮犳挱鏀惧皬鍗?*/
 QLabel#modDetailScreenshotThumb[bili="true"] {
     color: @TEXT_SECONDARY@;
     font-size: 12px;
@@ -6348,7 +6378,7 @@ QPushButton#searchResultActionBtn:hover {
 }
 
 /* ---------- 搜索页（单一搜索框） ---------- */
-/* 结果面板：分区标题与卡片共用一块玻璃底板，背景图再花也能看清 */
+/* 缁撴灉闈㈡澘锛氬垎鍖烘爣棰樹笌鍗＄墖鍏辩敤涓€鍧楃幓鐠冨簳鏉匡紝鑳屾櫙鍥惧啀鑺变篃鑳界湅娓?*/
 QWidget#searchResultsPanel {
     background-color: @BG_GLASS@;
     border: 1px solid @BORDER@;
@@ -6373,7 +6403,7 @@ QLineEdit#searchHeroInput:focus {
     border: 2px solid @PRIMARY@;
 }
 
-/* 未输入关键词时的弱提示 */
+/* 鏈緭鍏ュ叧閿瘝鏃剁殑寮辨彁绀?*/
 QLabel#searchIdleHint {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -6381,7 +6411,7 @@ QLabel#searchIdleHint {
     font-size: 12px;
 }
 
-/* 结果分区标题（在线资源 / 社区讨论） */
+/* 缁撴灉鍒嗗尯鏍囬锛堝湪绾胯祫婧?/ 绀惧尯璁ㄨ锛?*/
 QLabel#searchSectionTitle {
     background-color: transparent;
     color: @TEXT_SECONDARY@;
@@ -6391,13 +6421,43 @@ QLabel#searchSectionTitle {
     padding: 14px 2px 8px 2px;
 }
 
-/* 结果区底部状态：正在搜索 / 部分来源不可用 */
+/* 缁撴灉鍖哄簳閮ㄧ姸鎬侊細姝ｅ湪鎼滅储 / 閮ㄥ垎鏉ユ簮涓嶅彲鐢?*/
 QLabel#searchStatusLabel {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
     border: none;
     font-size: 12px;
     padding: 16px 0 8px 0;
+}
+
+/* ---------- 全局搜索页 · 空态最近搜索 / 常用入口 ---------- */
+QWidget#searchIdlePanel {
+    background: transparent;
+    border: none;
+}
+
+QLabel#searchChipGroupTitle {
+    background: transparent;
+    border: none;
+    color: @TEXT_TERTIARY@;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/* 空态关键词芯片：圆角要小于高度的一半，否则 Qt 不做圆角截断（会画成直角） */
+QLabel#searchQuickChip {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 10px;
+    padding: 4px 14px;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+}
+
+QLabel#searchQuickChip:hover {
+    border: 1px solid @PRIMARY@;
+    color: @PRIMARY@;
+    background-color: @BG_HOVER@;
 }
 
 /* ============================================================
@@ -6414,10 +6474,89 @@ QWidget#accountRightSidebar {
     border-radius: 16px;
 }
 
+/* ---------- 全局搜索页 · 结果范围芯片（全部 / 本地 / 在线 / 社区） ---------- */
+QWidget#searchScopeBar {
+    background: transparent;
+    border: none;
+}
+
+QPushButton#searchScopeChip {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 10px;
+    padding: 3px 12px;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+}
+
+QPushButton#searchScopeChip:hover {
+    border: 1px solid @PRIMARY@;
+    color: @PRIMARY@;
+}
+
+QPushButton#searchScopeChip:checked {
+    background-color: @PRIMARY@;
+    border: 1px solid @PRIMARY@;
+    color: @TEXT_ON_PRIMARY@;
+    font-weight: 600;
+}
+
 /* 账户侧栏头部（标�?+ 数量徽章�?*/
 QWidget#accountSidebarHeader {
     background-color: transparent;
     border: none;
+}
+
+/* ---------- 全局搜索页 · 搜索结果 AI 总结卡片 ---------- */
+QWidget#searchAiSummaryCard {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+    margin-top: 8px;
+}
+
+QLabel#searchAiSummaryTitle {
+    background: transparent;
+    border: none;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#searchAiSummaryBadge {
+    background-color: @PRIMARY_BG@;
+    color: @TEXT_ACCENT@;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 2px 10px;
+    font-size: 11px;
+}
+
+QLabel#searchAiSummaryBody {
+    background: transparent;
+    border: none;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    line-height: 160%;
+}
+
+QLabel#searchAiSummaryHint {
+    background: transparent;
+    border: none;
+    color: @TEXT_TERTIARY@;
+    font-size: 11px;
+}
+
+QPushButton#searchAiSummaryBtn {
+    background: transparent;
+    border: none;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+    padding: 2px 6px;
+}
+
+QPushButton#searchAiSummaryBtn:hover {
+    color: @PRIMARY@;
 }
 
 /* 账户侧栏区段标题 �?12px 大写 */
@@ -6677,7 +6816,7 @@ QLabel#accountActionTitle {
 }
 
 
-/* 模型动作按钮（图标 + 文字，可勾选）：账户页右侧面板动作网格 */
+/* 妯″瀷鍔ㄤ綔鎸夐挳锛堝浘鏍?+ 鏂囧瓧锛屽彲鍕鹃€夛級锛氳处鎴烽〉鍙充晶闈㈡澘鍔ㄤ綔缃戞牸 */
 QPushButton#skinPoseButton {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -6709,7 +6848,7 @@ QPushButton#skinPoseButton:checked:hover {
  * 对照 HTML 原型 .account-add / .account-add-tabs / .account-add-form
  * ============================================================ */
 
-/* 页面容器：透明，卡片由分段控件与表单面板绘制 */
+/* 椤甸潰瀹瑰櫒锛氶€忔槑锛屽崱鐗囩敱鍒嗘鎺т欢涓庤〃鍗曢潰鏉跨粯鍒?*/
 QWidget#accountLoginPage {
     background-color: transparent;
     border: none;
@@ -6722,7 +6861,7 @@ QWidget#loginColumn {
     border-radius: 20px;
 }
 
-/* 页面标题 / 副标题 */
+/* 椤甸潰鏍囬 / 鍓爣棰?*/
 QLabel#loginTitle {
     background-color: transparent;
     color: @TEXT_PRIMARY@;
@@ -6736,7 +6875,7 @@ QLabel#loginSubtitle {
     font-size: 13px;
 }
 
-/* 登录方式分段控件（segmented control：自绘按钮 + 隐藏 TabBar 的 QTabWidget） */
+/* 鐧诲綍鏂瑰紡鍒嗘鎺т欢锛坰egmented control锛氳嚜缁樻寜閽?+ 闅愯棌 TabBar 鐨?QTabWidget锛?*/
 QTabWidget#loginMethodTabs {
     background-color: transparent;
     border: none;
@@ -6788,7 +6927,7 @@ QLabel#loginFieldLabel {
     font-weight: 600;
 }
 
-/* 输入框 */
+/* 杈撳叆妗?*/
 QLineEdit#loginInput {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -6839,7 +6978,7 @@ QComboBox#loginCombo:disabled {
     color: @TEXT_DISABLED@;
 }
 
-/* 服务器连通状态徽标 */
+/* 鏈嶅姟鍣ㄨ繛閫氱姸鎬佸窘鏍?*/
 QLabel#loginStatusPill {
     background-color: @BG_HOVER@;
     border: 1px solid @BORDER@;
@@ -6856,7 +6995,7 @@ QLabel#loginStatusPill[pillState="ok"] {
     color: @SUCCESS@;
 }
 
-/* 连通状态：连不上 / 不是认证服务器 */
+/* 杩為€氱姸鎬侊細杩炰笉涓?/ 涓嶆槸璁よ瘉鏈嶅姟鍣?*/
 QLabel#loginStatusPill[pillState="error"] {
     background-color: @DANGER_BG@;
     border: 1px solid @DANGER@;
@@ -6870,7 +7009,7 @@ QLabel#loginStatusPill[pillState="busy"] {
     color: @WARNING_TEXT@;
 }
 
-/* 表单提示条（能力 / 限制说明） */
+/* 琛ㄥ崟鎻愮ず鏉★紙鑳藉姏 / 闄愬埗璇存槑锛?*/
 QLabel#loginHint {
     background-color: @WARNING_BG@;
     border-left: 3px solid @WARNING@;
@@ -6880,7 +7019,7 @@ QLabel#loginHint {
     font-size: 12px;
 }
 
-/* 微软登录 hero：品牌图标 */
+/* 寰蒋鐧诲綍 hero锛氬搧鐗屽浘鏍?*/
 QLabel#loginHeroTile {
     background-color: rgba(0, 164, 239, 0.12);
     border: 1px solid rgba(0, 164, 239, 0.28);
@@ -6910,7 +7049,7 @@ QLabel#loginChip {
     color: @TEXT_SECONDARY@;
 }
 
-/* 微软登录进度条 */
+/* 寰蒋鐧诲綍杩涘害鏉?*/
 QProgressBar#microsoftProgressBar {
     background-color: @BG_TRACK@;
     border: none;
@@ -6924,7 +7063,7 @@ QProgressBar#microsoftProgressBar::chunk {
     border-radius: 4px;
 }
 
-/* 微软登录状态 */
+/* 寰蒋鐧诲綍鐘舵€?*/
 QLabel#microsoftStatusLabel {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -6932,7 +7071,7 @@ QLabel#microsoftStatusLabel {
     border: none;
 }
 
-/* 主按钮（主色渐变） */
+/* 涓绘寜閽紙涓昏壊娓愬彉锛?*/
 QPushButton#loginPrimaryBtn {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
         stop:0 @PRIMARY@,
@@ -8339,11 +8478,11 @@ QPushButton#modpackRemoteInstallBtn:pressed {
 
 /* ============================================================
  * Section 32. InstanceJavaPage / SettingsJavaPage 样式
- * 视觉方向：工具栏分层（主操作实心 / 次操作描边 / 下载软色），
- * 列表项 = 版本头像 + 标题/版本芯片 + 等宽路径 + 横向操作按钮。
+ * 瑙嗚鏂瑰悜锛氬伐鍏锋爮鍒嗗眰锛堜富鎿嶄綔瀹炲績 / 娆℃搷浣滄弿杈?/ 涓嬭浇杞壊锛夛紝
+ * 鍒楄〃椤?= 鐗堟湰澶村儚 + 鏍囬/鐗堟湰鑺墖 + 绛夊璺緞 + 妯悜鎿嶄綔鎸夐挳銆?
  * ============================================================ */
 
-/* ── 工具栏：浅底玻璃条，内边距收紧 ── */
+/* 鈹€鈹€ 宸ュ叿鏍忥細娴呭簳鐜荤拑鏉★紝鍐呰竟璺濇敹绱?鈹€鈹€ */
 QWidget#javaToolbar {
     background-color: @BG_CONTENT@;
     border: 1px solid @BORDER@;
@@ -8375,7 +8514,7 @@ QPushButton#javaDetectBtn:disabled {
     color: @TEXT_DISABLED@;
 }
 
-/* ── 手动添加：次操作，描边按钮 ── */
+/* 鈹€鈹€ 鎵嬪姩娣诲姞锛氭鎿嶄綔锛屾弿杈规寜閽?鈹€鈹€ */
 QPushButton#javaAddBtn {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER_STRONG@;
@@ -8393,7 +8532,7 @@ QPushButton#javaAddBtn:pressed {
     background-color: @BG_PRESSED@;
 }
 
-/* ── 下载：软主色，弱化于检测 ── */
+/* 鈹€鈹€ 涓嬭浇锛氳蒋涓昏壊锛屽急鍖栦簬妫€娴?鈹€鈹€ */
 QPushButton#downloadJavaBtn {
     background-color: @PRIMARY_BG@;
     border: 1px solid @PRIMARY_RGBA_38@;
@@ -8447,7 +8586,7 @@ QListWidget#javaListWidget::item:selected {
     color: @TEXT_PRIMARY@;
 }
 
-/* ── 空状态 ── */
+/* 鈹€鈹€ 绌虹姸鎬?鈹€鈹€ */
 QLabel#javaEmptyLabel {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -8474,7 +8613,7 @@ QLabel#javaGlobalLabel {
 }
 
 
-/* ── 列表项卡片 ── */
+/* 鈹€鈹€ 鍒楄〃椤瑰崱鐗?鈹€鈹€ */
 QWidget#javaItemFrame {
     background-color: @BG_CONTENT@;
     border: 1px solid @BORDER@;
@@ -8486,7 +8625,7 @@ QWidget#javaItemFrame:hover {
     border-color: @PRIMARY@;
 }
 
-/* 版本头像：圆角方块 + 大号主版本 */
+/* 鐗堟湰澶村儚锛氬渾瑙掓柟鍧?+ 澶у彿涓荤増鏈?*/
 QLabel#javaItemAvatar {
     border-radius: 12px;
     color: #FFFFFF;
@@ -8513,7 +8652,7 @@ QLabel#javaItemTitle {
     border: none;
 }
 
-/* 路径：等宽、三级色、中间省略 */
+/* 璺緞锛氱瓑瀹姐€佷笁绾ц壊銆佷腑闂寸渷鐣?*/
 QLabel#javaItemPath {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -8542,7 +8681,7 @@ QLabel#javaItemMeta {
     padding: 0 0 0 6px;
 }
 
-/* ── 行内操作：横排、垂直居中 ── */
+/* 鈹€鈹€ 琛屽唴鎿嶄綔锛氭í鎺掋€佸瀭鐩村眳涓?鈹€鈹€ */
 QPushButton#javaOpenFolderBtn {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER_STRONG@;
@@ -8766,7 +8905,7 @@ QFrame#settingsCard {
     margin-bottom: 12px;
 }
 
-/* 设置页标题栏卡片 �?标题 + 恢复默认值按钮 */
+/* 璁剧疆椤垫爣棰樻爮鍗＄墖 锟?鏍囬 + 鎭㈠榛樿鍊兼寜閽?*/
 QFrame#settingsHeaderCard {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -8862,7 +9001,7 @@ QLabel#settingWarningLabel {
     font-size: 11px;
 }
 
-/* JVM参数编辑框（等宽字体，与全局输入框保持一致的圆角与内边距） */
+/* JVM鍙傛暟缂栬緫妗嗭紙绛夊瀛椾綋锛屼笌鍏ㄥ眬杈撳叆妗嗕繚鎸佷竴鑷寸殑鍦嗚涓庡唴杈硅窛锛?*/
 QTextEdit#jvmParamsEdit {
     background-color: @BG_CARD@;
     color: @TEXT_PRIMARY@;
@@ -9196,7 +9335,7 @@ QLabel#modelConfigName {
     border: none;
 }
 
-/* 列表项右侧悬浮信息（上下文/模态/推理）· 11px 弱化色 */
+/* 鍒楄〃椤瑰彸渚ф偓娴俊鎭紙涓婁笅鏂?妯℃€?鎺ㄧ悊锛壜?11px 寮卞寲鑹?*/
 QLabel#modelMetaInfo {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -10025,7 +10164,8 @@ QPushButton#injectBtn:hover {
 
 /* 历史/包装/预设按钮 �?玻璃�?*/
 QPushButton#packBtn,
-QPushButton#presetBtn {
+QPushButton#presetBtn,
+QPushButton#buildBtn {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
     border-radius: 8px;
@@ -10035,7 +10175,8 @@ QPushButton#presetBtn {
 }
 
 QPushButton#packBtn:hover,
-QPushButton#presetBtn:hover {
+QPushButton#presetBtn:hover,
+QPushButton#buildBtn:hover {
     background-color: @BG_HOVER@;
     border: 1px solid @BORDER_STRONG@;
     color: @TEXT_PRIMARY@;
@@ -10065,30 +10206,208 @@ QListWidget#historyDialogList::item:selected {
     color: @TEXT_ACCENT@;
 }
 
+/* ============================================================
+ * 快捷指令页：分类筛选条 + 可视化指令拼装器
+ * ============================================================ */
+QScrollArea#commandChipBar {
+    background-color: transparent;
+}
+
+QScrollArea#commandChipBar > QWidget > QWidget {
+    background-color: transparent;
+}
+
+/* 分类 chip：圆角胶囊，选中时主题色描边 */
+QPushButton#commandChip {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 13px;
+    padding: 4px 12px;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+}
+
+QPushButton#commandChip:hover {
+    background-color: @BG_HOVER@;
+    border: 1px solid @BORDER_STRONG@;
+    color: @TEXT_PRIMARY@;
+}
+
+QPushButton#commandChip:checked {
+    background-color: @PRIMARY_BG@;
+    border: 1px solid @PRIMARY@;
+    color: @TEXT_ACCENT@;
+    font-weight: 600;
+}
+
+/* ---- 拼装器对话框 ---- */
+QLineEdit#cbSearch {
+    background-color: @BG_MUTED@;
+    border: 1px solid @BORDER_STRONG@;
+    border-radius: 8px;
+    padding: 7px 12px;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+}
+
+QLineEdit#cbSearch:focus {
+    border: 1px solid @PRIMARY@;
+    background-color: @BG_CARD@;
+}
+
+QListWidget#cbCommandList {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 8px;
+    padding: 4px;
+    outline: none;
+}
+
+QListWidget#cbCommandList::item {
+    padding: 6px 10px;
+    border-radius: 4px;
+    color: @TEXT_PRIMARY@;
+}
+
+QListWidget#cbCommandList::item:hover {
+    background-color: @BG_MUTED@;
+}
+
+QListWidget#cbCommandList::item:selected {
+    background-color: @PRIMARY_BG@;
+    color: @TEXT_ACCENT@;
+}
+
+QPushButton#cbBackBtn {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 8px;
+    padding: 5px 12px;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+}
+
+QPushButton#cbBackBtn:hover {
+    background-color: @BG_HOVER@;
+    border: 1px solid @BORDER_STRONG@;
+    color: @TEXT_PRIMARY@;
+}
+
+QLabel#cbCommandTitle {
+    color: @TEXT_PRIMARY@;
+    font-size: 15px;
+}
+
+QLabel#cbCommandDesc {
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+}
+
+QScrollArea#cbFormScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QLabel#cbParamLabel {
+    color: @TEXT_PRIMARY@;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QComboBox#cbParamEditor,
+QLineEdit#cbParamEditor {
+    background-color: @BG_MUTED@;
+    border: 1px solid @BORDER_STRONG@;
+    border-radius: 8px;
+    padding: 7px 10px;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+}
+
+QComboBox#cbParamEditor:focus,
+QLineEdit#cbParamEditor:focus {
+    border: 1px solid @PRIMARY@;
+    background-color: @BG_CARD@;
+}
+
+QLabel#cbContextHint {
+    color: #d32f2f;
+    font-size: 12px;
+}
+
+/* 实时预览：与英文输出框同款代码风格 */
+QLabel#cbPreview {
+    background-color: @CODE_BG@;
+    border: 1px solid @CODE_BORDER@;
+    border-radius: 8px;
+    padding: 10px;
+    color: @CODE_TEXT@;
+    font-family: "Consolas", "Cascadia Code", monospace;
+    font-size: 13px;
+}
+
+QPushButton#cbCopyBtn {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 8px;
+    padding: 7px 16px;
+    color: @TEXT_SECONDARY@;
+    font-size: 13px;
+}
+
+QPushButton#cbCopyBtn:hover {
+    background-color: @BG_HOVER@;
+    border: 1px solid @BORDER_STRONG@;
+    color: @TEXT_PRIMARY@;
+}
+
+QPushButton#cbFillBtn {
+    background-color: @PRIMARY@;
+    border: none;
+    border-radius: 8px;
+    padding: 7px 16px;
+    color: @TEXT_ON_PRIMARY@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QPushButton#cbFillBtn:hover {
+    background-color: @PRIMARY_HOVER@;
+}
+
+QPushButton#cbFillBtn:disabled {
+    background-color: @BG_MUTED@;
+    color: @TEXT_DISABLED@;
+}
+
+QPushButton#cbCopyBtn:disabled {
+    color: @TEXT_DISABLED@;
+}
+
 /* ------------------------------------------------------------
  * Section 35.6. TaskBar / TopBar 补充 / NewsCard / PerformanceDetailDialog / PluginRunnerDialog 样式
  * ------------------------------------------------------------ */
 /* 任务�?�?玻璃�?*/
-/* 任务栏外层透明：真正的玻璃托盘是 #taskBarTray，四周留白透出窗口背景 */
+/* 浠诲姟鏍忓灞傞€忔槑锛氱湡姝ｇ殑鐜荤拑鎵樼洏鏄?#taskBarTray锛屽洓鍛ㄧ暀鐧介€忓嚭绐楀彛鑳屾櫙 */
 QWidget#taskBar {
     background-color: transparent;
     border: none;
     padding: 0;
 }
 
-/* 悬浮玻璃托盘：更通透底色 + 极淡描边，自然叠在内容上方 */
+/* 鎮诞鐜荤拑鎵樼洏锛氭洿閫氶€忓簳鑹?+ 鏋佹贰鎻忚竟锛岃嚜鐒跺彔鍦ㄥ唴瀹逛笂鏂?*/
 QWidget#taskBarTray {
     background-color: @BG_GLASS_TASKBAR@;
     border: 1px solid @BORDER_GLASS_TASKBAR@;
     border-radius: 18px;
 }
 
-/* 托盘上方的收起/展开按钮行：本身透明，只有按钮可见 */
+/* 鎵樼洏涓婃柟鐨勬敹璧?灞曞紑鎸夐挳琛岋細鏈韩閫忔槑锛屽彧鏈夋寜閽彲瑙?*/
 QWidget#taskBarToggleRow {
     background-color: transparent;
 }
 
-/* 收起/展开小胶囊：收起后它就贴在窗口下沿，是唯一露出的入口 */
+/* 鏀惰捣/灞曞紑灏忚兌鍥婏細鏀惰捣鍚庡畠灏辫创鍦ㄧ獥鍙ｄ笅娌匡紝鏄敮涓€闇插嚭鐨勫叆鍙?*/
 QPushButton#taskBarToggleBtn {
     background-color: @BG_GLASS_TASKBAR@;
     color: @TEXT_SECONDARY@;
@@ -10126,7 +10445,7 @@ QScrollArea#taskBarScrollArea {
     border: none;
 }
 
-/* 横向滚动条收窄：托盘内只留 6px，避免出现任务时卡片整体上跳 */
+/* 妯悜婊氬姩鏉℃敹绐勶細鎵樼洏鍐呭彧鐣?6px锛岄伩鍏嶅嚭鐜颁换鍔℃椂鍗＄墖鏁翠綋涓婅烦 */
 QScrollArea#taskBarScrollArea QScrollBar:horizontal {
     height: 6px;
     margin: 0 10px;
@@ -10239,7 +10558,7 @@ QLabel#newsCategoryText {
     border: none;
 }
 
-/* 官方新闻列表底部「加载更多」 */
+/* 瀹樻柟鏂伴椈鍒楄〃搴曢儴銆屽姞杞芥洿澶氥€?*/
 QWidget#newsLoadMoreBar {
     background-color: transparent;
     border: none;
@@ -10265,7 +10584,7 @@ QPushButton#newsLoadMoreBtn:pressed {
     border: 1px solid @PRIMARY@;
 }
 
-/* 官方新闻区标题旁的来源说明 */
+/* 瀹樻柟鏂伴椈鍖烘爣棰樻梺鐨勬潵婧愯鏄?*/
 QLabel#homeNewsSource {
     background-color: transparent;
     color: @TEXT_TERTIARY@;
@@ -10870,7 +11189,7 @@ QListWidget#versionListWidget {
     outline: none;
 }
 
-/* 安装新实例页：去掉大卡片容器，列表直接显示在背景上 */
+/* 瀹夎鏂板疄渚嬮〉锛氬幓鎺夊ぇ鍗＄墖瀹瑰櫒锛屽垪琛ㄧ洿鎺ユ樉绀哄湪鑳屾櫙涓?*/
 QListWidget#versionListWidget[flatContainer="true"] {
     background-color: transparent;
     border: none;
@@ -11117,7 +11436,7 @@ QLabel#forgeStatusLabel, QLabel#fabricStatusLabel, QLabel#neoForgeStatusLabel {
 }
 
 /* 版本列表 �?玻璃态卡�?*/
-/* 版本列表：容器透明化，行卡片（modCardListItem）独立悬浮，与「下载模组」等页一致 */
+/* 鐗堟湰鍒楄〃锛氬鍣ㄩ€忔槑鍖栵紝琛屽崱鐗囷紙modCardListItem锛夌嫭绔嬫偓娴紝涓庛€屼笅杞芥ā缁勩€嶇瓑椤典竴鑷?*/
 QListWidget#forgeVersionList, QListWidget#fabricVersionList, QListWidget#neoForgeVersionList {
     background-color: transparent;
     border: none;
@@ -11259,7 +11578,7 @@ QLabel#resourcesCardDesc {
     border: none;
 }
 
-/* 资源页横向卡片（玻璃�?+ 固定宽度 + 边框 + hover） */
+/* 璧勬簮椤垫í鍚戝崱鐗囷紙鐜荤拑锟?+ 鍥哄畾瀹藉害 + 杈规 + hover锛?*/
 QWidget#resourcesCard {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -11271,7 +11590,7 @@ QWidget#resourcesCard:hover {
     border-color: @PRIMARY_RGBA_38@;
 }
 
-/* 右侧箭头 hover 变主色 */
+/* 鍙充晶绠ご hover 鍙樹富鑹?*/
 QWidget#resourcesCard:hover QLabel#resourceArrow {
     color: @ACCENT_TEXT@;
 }
@@ -11391,7 +11710,7 @@ QWidget#bedrockResourcesCard:hover QLabel#bedrockResourceArrow {
     color: @ACCENT_TEXT@;
 }
 
-/* --- 39.3c 基岩版实例助手资源管理页（BedrockResourcesPage 资源管理模式）--- */
+/* --- 39.3c 鍩哄博鐗堝疄渚嬪姪鎵嬭祫婧愮鐞嗛〉锛圔edrockResourcesPage 璧勬簮绠＄悊妯″紡锛?-- */
 QWidget#bedrockResCard {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -11669,7 +11988,7 @@ QLabel#localModStatus[status="disabled"] {
     color: @TEXT_DISABLED@;
 }
 
-/* Task 9: 伪态与无障碍补�?（Qt QSS 不支持 outline，用文字与描边主色做键盘焦点提示） */
+/* Task 9: 浼€佷笌鏃犻殰纰嶈ˉ锟?锛圦t QSS 涓嶆敮鎸?outline锛岀敤鏂囧瓧涓庢弿杈逛富鑹插仛閿洏鐒︾偣鎻愮ず锛?*/
 QCheckBox:focus, QRadioButton:focus {
     color: @ACCENT_TEXT@;
 }
@@ -11748,7 +12067,7 @@ QLabel#agentToolStepName {
     background-color: transparent;
 }
 
-/* 过程行左侧状态图标：运行中为旋转点阵，结束定格 ✓ / ✗（观感参考 opencode） */
+/* 杩囩▼琛屽乏渚х姸鎬佸浘鏍囷細杩愯涓负鏃嬭浆鐐归樀锛岀粨鏉熷畾鏍?鉁?/ 鉁楋紙瑙傛劅鍙傝€?opencode锛?*/
 QLabel#agentStepGlyph {
     font-family: "Segoe UI Symbol", "Segoe UI", Consolas, sans-serif;
     font-size: 13px;
@@ -11780,7 +12099,7 @@ QLabel#agentToolStepSummary {
     background-color: transparent;
 }
 
-/* 文件编辑行：行级增删统计（+N 绿 / -M 红） */
+/* 鏂囦欢缂栬緫琛岋細琛岀骇澧炲垹缁熻锛?N 缁?/ -M 绾級 */
 QLabel#agentToolStepDiffAdd {
     font-family: Consolas, Monaco, "Courier New", monospace;
     font-size: 12px;
@@ -11992,14 +12311,14 @@ QPushButton#aiQuestionUseInputBtn:hover {
 /* ============================================================
  * Section 42. LoaderDetailPage 样式
  * ============================================================ */
-/* 顶部安装信息卡片：实例名称 / 安装位置 / 下载源 / 已选加载器收进一张卡片 */
+/* 椤堕儴瀹夎淇℃伅鍗＄墖锛氬疄渚嬪悕绉?/ 瀹夎浣嶇疆 / 涓嬭浇婧?/ 宸查€夊姞杞藉櫒鏀惰繘涓€寮犲崱鐗?*/
 QFrame#loaderTopCard {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
     border-radius: 16px;
 }
 
-/* 卡片内的输入控件换成浅一档的填充色，避免白底白框糊成一片 */
+/* 鍗＄墖鍐呯殑杈撳叆鎺т欢鎹㈡垚娴呬竴妗ｇ殑濉厖鑹诧紝閬垮厤鐧藉簳鐧芥绯婃垚涓€鐗?*/
 
 QFrame#loaderTopCard QLineEdit#loaderInstanceNameEdit,
 QFrame#loaderTopCard QPushButton#loaderAddFolderBtn {
@@ -12007,7 +12326,7 @@ QFrame#loaderTopCard QPushButton#loaderAddFolderBtn {
     background-color: @BG_CONTENT@;
 }
 
-/* 已选加载器的小卡片同样用浅底衬托主色边框 */
+/* 宸查€夊姞杞藉櫒鐨勫皬鍗＄墖鍚屾牱鐢ㄦ祬搴曡‖鎵樹富鑹茶竟妗?*/
 QFrame#loaderTopCard QWidget#selectedLoaderCard {
     background-color: @BG_CONTENT@;
 }
@@ -12048,7 +12367,7 @@ QPushButton#loaderAddFolderBtn:hover {
     color: @TEXT_PRIMARY@;
 }
 
-/* 加载器详情页：列表容器透明化，让 modCardListItem 卡片像「下载模组」等页一样独立悬浮 */
+/* 鍔犺浇鍣ㄨ鎯呴〉锛氬垪琛ㄥ鍣ㄩ€忔槑鍖栵紝璁?modCardListItem 鍗＄墖鍍忋€屼笅杞芥ā缁勩€嶇瓑椤典竴鏍风嫭绔嬫偓娴?*/
 QListWidget#loaderListWidget {
     background-color: transparent;
     border: none;
@@ -12620,7 +12939,7 @@ QProgressBar#startupProgressBar::chunk {
 
 /* ============================================================
  * Section 50. OnboardingWizard 新手引导向导
- * objectName 前缀 obw，全部控件跟随全局主题占位符
+ * objectName 鍓嶇紑 obw锛屽叏閮ㄦ帶浠惰窡闅忓叏灞€涓婚鍗犱綅绗?
  * ============================================================ */
 
 /* --- 50.1 向导卡片容器 --- */
@@ -12635,7 +12954,7 @@ QWidget#OnboardingWizard QFrame#OnboardingWizardCard {
     border: none;
     border-radius: 0;
 }
-/* 容器自身透明（让父级页面透出主对话框背景） */
+/* 瀹瑰櫒鑷韩閫忔槑锛堣鐖剁骇椤甸潰閫忓嚭涓诲璇濇鑳屾櫙锛?*/
 QWidget#obwStepper, QWidget#obwStepNode,
 QStackedWidget#obwStack, QWidget#obwPage0, QWidget#obwPageDlSource, QWidget#obwPage1,
 QWidget#obwPage2Import, QWidget#obwPage2Manual, QWidget#obwPage3, QWidget#obwPage4,
@@ -12643,14 +12962,14 @@ QWidget#obwPage5, QWidget#obwPageDone, QScrollArea#obwScroll,
 QFrame#obwFooter {
     background-color: transparent;
 }
-/* 列表容器：圆角浅灰面板，与白色卡片形成层次对比 */
+/* 鍒楄〃瀹瑰櫒锛氬渾瑙掓祬鐏伴潰鏉匡紝涓庣櫧鑹插崱鐗囧舰鎴愬眰娆″姣?*/
 QWidget#obwAccountList, QWidget#obwFolderList, QWidget#obwJavaList {
     background-color: @BG_BASE@;
     border: 1px solid @BORDER@;
     border-radius: 14px;
 }
 
-/* --- 50.2 跳过引导（底部「下一步」左侧的次要入口） --- */
+/* --- 50.2 璺宠繃寮曞锛堝簳閮ㄣ€屼笅涓€姝ャ€嶅乏渚х殑娆¤鍏ュ彛锛?--- */
 QPushButton#obwSkipBtn {
     background-color: transparent;
     border: 1px solid transparent;
@@ -12673,7 +12992,7 @@ QPushButton#obwSkipBtn:focus {
     border-color: @PRIMARY_MEDIUM@;
 }
 
-/* --- 50.3 步骤条（待办虚线圆点 → 进行中实色渐变 → 已完成淡色对勾） --- */
+/* --- 50.3 姝ラ鏉★紙寰呭姙铏氱嚎鍦嗙偣 鈫?杩涜涓疄鑹叉笎鍙?鈫?宸插畬鎴愭贰鑹插鍕撅級 --- */
 QWidget#obwStepper {
     background-color: transparent;
     border-bottom: 1px solid @BORDER@;
@@ -12689,7 +13008,7 @@ QLabel#obwStepDot {
     font-size: 13px;
     font-weight: 700;
 }
-/* 各态描边统一 1.5px，避免边框粗细变化导致圆点视觉尺寸跳动 */
+/* 鍚勬€佹弿杈圭粺涓€ 1.5px锛岄伩鍏嶈竟妗嗙矖缁嗗彉鍖栧鑷村渾鐐硅瑙夊昂瀵歌烦鍔?*/
 QLabel#obwStepDot[state="active"] {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @PRIMARY@, stop:1 @PRIMARY_DARK@);
     border: 1.5px solid @PRIMARY_MEDIUM@;
@@ -12843,7 +13162,7 @@ QPushButton#obwMethodCard:checked QLabel#obwMethodTag {
     color: @ACCENT_TEXT@;
 }
 
-/* --- 50.6 提示条 --- */
+/* --- 50.6 鎻愮ず鏉?--- */
 QLabel#obwTip {
     background-color: @PRIMARY_BG@;
     border: 1px solid @PRIMARY_MEDIUM@;
@@ -12920,7 +13239,7 @@ QFrame#obwLauncherCard QPushButton#obwBtnSecondary {
 }
 
 /* --- 50.8 通用按钮 --- */
-/* 高约 36–38px：圆角必须 ≤ h/2，否则 Qt 不画圆角 */
+/* 楂樼害 36鈥?8px锛氬渾瑙掑繀椤?鈮?h/2锛屽惁鍒?Qt 涓嶇敾鍦嗚 */
 QPushButton#obwBtnPrimary {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @PRIMARY@, stop:1 @PRIMARY_DARK@);
     border: 1px solid transparent;
@@ -12941,7 +13260,7 @@ QPushButton#obwBtnPrimary:disabled {
     background-color: @BG_DISABLED@;
     color: @TEXT_DISABLED@;
 }
-/* 覆盖全局 QPushButton:focus 的 1px 实线边框，避免主按钮焦点时描边跳动 */
+/* 瑕嗙洊鍏ㄥ眬 QPushButton:focus 鐨?1px 瀹炵嚎杈规锛岄伩鍏嶄富鎸夐挳鐒︾偣鏃舵弿杈硅烦鍔?*/
 QPushButton#obwBtnPrimary:focus {
     border-color: rgba(255, 255, 255, 0.45);
 }
@@ -13066,12 +13385,12 @@ QLineEdit#obwInput:focus {
     background-color: @BG_CARD@;
 }
 
-/* --- 50.10 Java 管理（Step3）--- */
+/* --- 50.10 Java 绠＄悊锛圫tep3锛?-- */
 QScrollArea#obwScroll {
     background-color: transparent;
     border: none;
 }
-/* 向导内列表滚动条：细轨 + 主色滑块，悬停略加粗 */
+/* 鍚戝鍐呭垪琛ㄦ粴鍔ㄦ潯锛氱粏杞?+ 涓昏壊婊戝潡锛屾偓鍋滅暐鍔犵矖 */
 QScrollArea#obwScroll > QWidget > QWidget {
     background-color: transparent;
 }
@@ -13143,19 +13462,19 @@ QLabel#obwDlSize {
     color: @TEXT_TERTIARY@;
     font-size: 11px;
 }
-/* Java 下载状态提示：在向导内比全局 hintLabel 略强调一档 */
+/* Java 涓嬭浇鐘舵€佹彁绀猴細鍦ㄥ悜瀵煎唴姣斿叏灞€ hintLabel 鐣ュ己璋冧竴妗?*/
 QFrame#OnboardingWizardCard QLabel#hintLabel {
     color: @TEXT_SECONDARY@;
     font-weight: 500;
     padding: 6px 0 2px 0;
 }
 
-/* Java 列表路径：中间省略 + 更舒适的行高 */
+/* Java 鍒楄〃璺緞锛氫腑闂寸渷鐣?+ 鏇磋垝閫傜殑琛岄珮 */
 QFrame#OnboardingWizardCard QLabel#obwJavaPath {
     padding-top: 1px;
 }
 
-/* Java 空状态：虚线框，与列表卡片层次分明 */
+/* Java 绌虹姸鎬侊細铏氱嚎妗嗭紝涓庡垪琛ㄥ崱鐗囧眰娆″垎鏄?*/
 QFrame#OnboardingWizardCard QLabel#obwEmptyText {
     background-color: transparent;
     border: 1px dashed @BORDER_DASHED@;
@@ -13166,7 +13485,7 @@ QFrame#OnboardingWizardCard QLabel#obwEmptyText {
     font-size: 13px;
 }
 
-/* 下载卡片：悬停时主色描边 + 按钮更醒目 */
+/* 涓嬭浇鍗＄墖锛氭偓鍋滄椂涓昏壊鎻忚竟 + 鎸夐挳鏇撮啋鐩?*/
 QFrame#obwDlCard:hover {
     border-color: @PRIMARY_RGBA_38@;
 }
@@ -13285,7 +13604,7 @@ QLabel#obwThemeCardLabel {
 QPushButton#obwThemeCard:checked QLabel#obwThemeCardLabel {
     color: @ACCENT_TEXT@;
 }
-/* 背景模式 tab：经典 / 纯色 / 图片 / 流光 / 旋转 */
+/* 鑳屾櫙妯″紡 tab锛氱粡鍏?/ 绾壊 / 鍥剧墖 / 娴佸厜 / 鏃嬭浆 */
 QPushButton#obwBgModeBtn {
     background-color: @BG_MUTED@;
     border: 1.5px solid @BORDER@;
@@ -13329,7 +13648,7 @@ QLabel#obwBgSubDesc {
     color: @TEXT_TERTIARY@;
     font-size: 12px;
 }
-/* 纯色 / 强调色色块：底色与选中描边由代码内联控制；悬停在此统一给 */
+/* 绾壊 / 寮鸿皟鑹茶壊鍧楋細搴曡壊涓庨€変腑鎻忚竟鐢变唬鐮佸唴鑱旀帶鍒讹紱鎮仠鍦ㄦ缁熶竴缁?*/
 QPushButton#obwColorSwatch {
     border-radius: 14px;
     border: 2px solid transparent;
@@ -13370,8 +13689,8 @@ QLabel#obwAccentName {
     font-size: 11.5px;
 }
 
-/* --- 50.13 完成页 --- */
-/* 外圈光环 104x104：圆角 = 边长一半 */
+/* --- 50.13 瀹屾垚椤?--- */
+/* 澶栧湀鍏夌幆 104x104锛氬渾瑙?= 杈归暱涓€鍗?*/
 QWidget#obwDoneHalo {
     background-color: @PRIMARY_BG@;
     border: 1px solid @PRIMARY_MEDIUM@;
@@ -13380,7 +13699,7 @@ QWidget#obwDoneHalo {
 QLabel#obwDoneIcon {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @PRIMARY@, stop:1 @PRIMARY_DARK@);
     border: 1px solid transparent;
-    /* 80x80：圆角 = 40 */
+    /* 80x80锛氬渾瑙?= 40 */
     border-radius: 40px;
     color: #FFFFFF;
     font-size: 32px;
@@ -13628,7 +13947,7 @@ QLabel#homeLegendText {
  * 翻译功能样式 (Translation Feature Styles)
  * ============================================================ */
 
-/* 在线资源详情页右下角悬浮翻译卡片（EN 原文 / 中 AI 翻译） */
+/* 鍦ㄧ嚎璧勬簮璇︽儏椤靛彸涓嬭鎮诞缈昏瘧鍗＄墖锛圗N 鍘熸枃 / 涓?AI 缈昏瘧锛?*/
 QWidget#contentTranslateCard {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -13672,7 +13991,7 @@ QPushButton#contentTranslateZhBtn:checked:disabled {
     color: @TEXT_ON_PRIMARY@;
 }
 
-/* 详情页翻译按钮 */
+/* 璇︽儏椤电炕璇戞寜閽?*/
 QPushButton#modDetailTranslateBtn {
     background-color: @PRIMARY_RGBA_12@;
     color: @ACCENT_TEXT@;
@@ -13695,7 +14014,7 @@ QPushButton#modDetailTranslateBtn:disabled {
     border-color: @BORDER_DEFAULT@;
 }
 
-/* 详情页翻译设置按钮 */
+/* 璇︽儏椤电炕璇戣缃寜閽?*/
 QPushButton#modDetailTranslateSettingsBtn {
     background-color: transparent;
     color: @TEXT_SECONDARY@;
@@ -13708,7 +14027,7 @@ QPushButton#modDetailTranslateSettingsBtn:hover {
     color: @TEXT_PRIMARY@;
 }
 
-/* 翻译设置对话框 */
+/* 缈昏瘧璁剧疆瀵硅瘽妗?*/
 QWidget#translationSettingsCard {
     background-color: @BG_CARD@;
     border-radius: 16px;
@@ -13735,7 +14054,7 @@ QPushButton#translationSettingsCloseBtn:hover {
     color: @TEXT_PRIMARY@;
 }
 
-/* 翻译源选择器 */
+/* 缈昏瘧婧愰€夋嫨鍣?*/
 QWidget#translationSourceSelector {
     background-color: @BG_SECONDARY@;
     border-radius: 12px;
@@ -13761,7 +14080,7 @@ QPushButton#translationSourceBtn:checked {
     font-weight: 600;
 }
 
-/* 翻译设置输入框 */
+/* 缈昏瘧璁剧疆杈撳叆妗?*/
 QLabel#translationDesc {
     color: @TEXT_SECONDARY@;
     font-size: 12px;
@@ -13793,7 +14112,7 @@ QLineEdit#translationInput::placeholder {
     color: @TEXT_TERTIARY@;
 }
 
-/* 翻译设置里的模型下拉（可编辑，与输入框同观感） */
+/* 缈昏瘧璁剧疆閲岀殑妯″瀷涓嬫媺锛堝彲缂栬緫锛屼笌杈撳叆妗嗗悓瑙傛劅锛?*/
 QComboBox#translationInput {
     background-color: @BG_SECONDARY@;
     color: @TEXT_PRIMARY@;
@@ -13969,16 +14288,16 @@ QListWidget#customModelsList::item:selected {
 }
 
 
-/* ===== Section 51: WorldMapPage 存档地表地图页 ===== */
+/* ===== Section 51: WorldMapPage 瀛樻。鍦拌〃鍦板浘椤?===== */
 
-/* 顶部地图操作区 —— 玻璃态卡片，内部按「标题块 │ 渲染 │ 视图 │ 定位」分组 */
+/* 椤堕儴鍦板浘鎿嶄綔鍖?鈥斺€?鐜荤拑鎬佸崱鐗囷紝鍐呴儴鎸夈€屾爣棰樺潡 鈹?娓叉煋 鈹?瑙嗗浘 鈹?瀹氫綅銆嶅垎缁?*/
 QWidget#worldMapToolbar {
     background-color: @BG_GLASS@;
     border: 1px solid @BORDER@;
     border-radius: 14px;
 }
 
-/* —— 标题块：图标 + 存档名 / 副标题 —— */
+/* 鈥斺€?鏍囬鍧楋細鍥炬爣 + 瀛樻。鍚?/ 鍓爣棰?鈥斺€?*/
 QLabel#worldMapTitleIcon {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER_LIGHT@;
@@ -13996,7 +14315,7 @@ QLabel#worldMapSubtitle {
     font-size: 11px;
 }
 
-/* —— 分组竖分隔线（C++ 侧是 1px 宽的 QFrame） —— */
+/* 鈥斺€?鍒嗙粍绔栧垎闅旂嚎锛圕++ 渚ф槸 1px 瀹界殑 QFrame锛?鈥斺€?*/
 QFrame#worldMapToolSep {
     background-color: @BLACK_RGBA_0.12@;
     max-width: 1px;
@@ -14004,14 +14323,14 @@ QFrame#worldMapToolSep {
     border: none;
 }
 
-/* —— 功能分组容器：淡底圆角，把同类控件收在一起 —— */
+/* 鈥斺€?鍔熻兘鍒嗙粍瀹瑰櫒锛氭贰搴曞渾瑙掞紝鎶婂悓绫绘帶浠舵敹鍦ㄤ竴璧?鈥斺€?*/
 QWidget#worldMapToolGroup {
     background-color: @BG_HOVER@;
     border: 1px solid @BORDER_LIGHT@;
     border-radius: 9px;
 }
 
-/* —— 组内扁平下拉（透明底，靠 hover / :on 反馈） —— */
+/* 鈥斺€?缁勫唴鎵佸钩涓嬫媺锛堥€忔槑搴曪紝闈?hover / :on 鍙嶉锛?鈥斺€?*/
 QComboBox#worldMapToolCombo {
     background-color: transparent;
     border: 1px solid transparent;
@@ -14057,7 +14376,7 @@ QComboBox#worldMapToolCombo QAbstractItemView {
     selection-color: @TEXT_PRIMARY@;
 }
 
-/* —— 高度选择框可编辑：框内输入框与下拉同风格（透明，随外框 hover/focus） —— */
+/* 鈥斺€?楂樺害閫夋嫨妗嗗彲缂栬緫锛氭鍐呰緭鍏ユ涓庝笅鎷夊悓椋庢牸锛堥€忔槑锛岄殢澶栨 hover/focus锛?鈥斺€?*/
 QComboBox#worldMapToolCombo QLineEdit {
     background: transparent;
     border: none;
@@ -14073,7 +14392,7 @@ QComboBox#worldMapToolCombo QLineEdit:focus {
     background: transparent;
     border: none;
 }
-/* —— 组内扁平按钮 —— */
+/* 鈥斺€?缁勫唴鎵佸钩鎸夐挳 鈥斺€?*/
 QPushButton#worldMapGroupBtn {
     background-color: transparent;
     border: none;
@@ -14097,7 +14416,7 @@ QPushButton#worldMapGroupBtn:checked {
     color: @TEXT_ON_PRIMARY@;
 }
 
-/* —— 右侧输出动作按钮（带框，与组内扁平控件区分） —— */
+/* 鈥斺€?鍙充晶杈撳嚭鍔ㄤ綔鎸夐挳锛堝甫妗嗭紝涓庣粍鍐呮墎骞虫帶浠跺尯鍒嗭級 鈥斺€?*/
 QPushButton#worldMapActionBtn {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -14122,7 +14441,7 @@ QPushButton#worldMapActionBtn:disabled {
     border: 1px solid @BORDER_DISABLED@;
     color: @TEXT_DISABLED@;
 }
-/* —— 组内缩放比例读数 —— */
+/* 鈥斺€?缁勫唴缂╂斁姣斾緥璇绘暟 鈥斺€?*/
 QLabel#worldMapToolLabel {
     color: @TEXT_SECONDARY@;
     font-size: 11px;
@@ -14131,7 +14450,7 @@ QLabel#worldMapToolLabel {
     border: none;
 }
 
-/* —— 第二行：结构开关（图标 + 可勾选，默认全选） — */
+/* 鈥斺€?绗簩琛岋細缁撴瀯寮€鍏筹紙鍥炬爣 + 鍙嬀閫夛紝榛樿鍏ㄩ€夛級 鈥?*/
 QPushButton#worldMapStructBtn {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -14162,7 +14481,7 @@ QPushButton#worldMapStructBtn:disabled {
     border: 1px solid @BORDER_DISABLED@;
 }
 
-/* —— 结构条檮动容器 — */
+/* 鈥斺€?缁撴瀯鏉℃鍔ㄥ鍣?鈥?*/
 QScrollArea#worldMapStructScroll {
     background: transparent;
     border: none;
@@ -14207,8 +14526,8 @@ QScrollArea#worldMapStructScroll QScrollBar::sub-page:horizontal {
 
 
 
-/* —— 结构信息弹窗 — */
-/* 外层是透明无边框窗口（只负责定位与点外部关闭），圆角卡片在 #worldMapStructCard 上 */
+/* 鈥斺€?缁撴瀯淇℃伅寮圭獥 鈥?*/
+/* 澶栧眰鏄€忔槑鏃犺竟妗嗙獥鍙ｏ紙鍙礋璐ｅ畾浣嶄笌鐐瑰閮ㄥ叧闂級锛屽渾瑙掑崱鐗囧湪 #worldMapStructCard 涓?*/
 QWidget#worldMapStructPopup {
     background: transparent;
     border: none;
@@ -14282,7 +14601,7 @@ QPushButton#worldMapStructDetail:pressed {
 }
 
 
-/* —— 结构详情弹窗（小窗「详情」） —— */
+/* 鈥斺€?缁撴瀯璇︽儏寮圭獥锛堝皬绐椼€岃鎯呫€嶏級 鈥斺€?*/
 QWidget#structDetailCard {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -14345,7 +14664,7 @@ QLabel#structPreviewHint {
     border: none;
 }
 
-/* —— 结构详情：预览页层数条 —— */
+/* 鈥斺€?缁撴瀯璇︽儏锛氶瑙堥〉灞傛暟鏉?鈥斺€?*/
 QWidget#structPreviewLayerBar {
     background: transparent;
     border: none;
@@ -14365,9 +14684,9 @@ QLabel#structPreviewLayerValue {
     border: none;
 }
 
-/* 层数步进的方形按钮：用 QToolButton，避免命中
-   「QDialog QPushButton { min-width: 80px }」被拉成长条；
-   min/max 也写死一层，防止别的规则再来改尺寸 */
+/* 灞傛暟姝ヨ繘鐨勬柟褰㈡寜閽細鐢?QToolButton锛岄伩鍏嶅懡涓?
+   銆孮Dialog QPushButton { min-width: 80px }銆嶈鎷夋垚闀挎潯锛?
+   min/max 涔熷啓姝讳竴灞傦紝闃叉鍒殑瑙勫垯鍐嶆潵鏀瑰昂瀵?*/
 QToolButton#structPreviewStepBtn {
     background-color: transparent;
     color: @TEXT_SECONDARY@;
@@ -14404,7 +14723,7 @@ QSlider#structPreviewLayerSlider::groove:horizontal {
     border-radius: 2px;
 }
 
-/* 聚焦时全局样式会给凹槽套一圈主题色边框，在这条细轨上显得像个框，改淡一点 */
+/* 鑱氱劍鏃跺叏灞€鏍峰紡浼氱粰鍑规Ы濂椾竴鍦堜富棰樿壊杈规锛屽湪杩欐潯缁嗚建涓婃樉寰楀儚涓锛屾敼娣′竴鐐?*/
 QSlider#structPreviewLayerSlider:focus::groove {
     border: 1px solid @BORDER_STRONG@;
     border-radius: 2px;
@@ -14497,7 +14816,7 @@ QWidget#structDetailTitleBar {
 }
 
 
-/* —— 结构详情：简介页信息 —— */
+/* 鈥斺€?缁撴瀯璇︽儏锛氱畝浠嬮〉淇℃伅 鈥斺€?*/
 QLabel#structDetailRareChip {
     background-color: @PRIMARY_BG@;
     color: @PRIMARY_TEXT@;
@@ -14621,7 +14940,7 @@ QLabel#structDetailLootMeta {
 
 
 
-/* 战利品预测页滚动区（条目多时滚动查看） */
+/* 鎴樺埄鍝侀娴嬮〉婊氬姩鍖猴紙鏉＄洰澶氭椂婊氬姩鏌ョ湅锛?*/
 QScrollArea#structDetailLootScroll {
     background-color: transparent;
     border: none;
@@ -14630,7 +14949,7 @@ QScrollArea#structDetailLootScroll {
 QScrollArea#structDetailLootScroll > QWidget > QWidget {
     background-color: transparent;
 }
-/* 战利品预测：口径说明 / 汇总 / 概率标签 / 必出高亮 */
+/* 鎴樺埄鍝侀娴嬶細鍙ｅ緞璇存槑 / 姹囨€?/ 姒傜巼鏍囩 / 蹇呭嚭楂樹寒 */
 QLabel#structDetailLootHint {
     color: @TEXT_SECONDARY@;
     font-size: 12px;
@@ -14705,7 +15024,7 @@ QPushButton#structDetailWikiBtn:hover {
 }
 
 
-/* —— 内容浏览弹窗（第二行「展开」） —— */
+/* 鈥斺€?鍐呭娴忚寮圭獥锛堢浜岃銆屽睍寮€銆嶏級 鈥斺€?*/
 QWidget#worldMapContentPopup {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER_STRONG@;
@@ -14812,14 +15131,14 @@ QPushButton#worldMapPopupOreClear:pressed {
 }
 
 
-/* —— 标记点编辑弹窗（右键「添加标记点」） —— */
+/* 鈥斺€?鏍囪鐐圭紪杈戝脊绐楋紙鍙抽敭銆屾坊鍔犳爣璁扮偣銆嶏級 鈥斺€?*/
 QWidget#worldMapMarkerEditPopup {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER_STRONG@;
     border-radius: 16px;
 }
 
-/* 关闭 ×：与内容弹窗的关闭按钮同款 */
+/* 鍏抽棴 脳锛氫笌鍐呭寮圭獥鐨勫叧闂寜閽悓娆?*/
 QPushButton#worldMapMarkerEditClose {
     background-color: transparent;
     border: none;
@@ -14881,7 +15200,7 @@ QLineEdit#worldMapMarkerEdit:focus {
     background-color: @BG_CARD@;
 }
 
-/* 图标预设按钮：选中态用主色描边圈出来 */
+/* 鍥炬爣棰勮鎸夐挳锛氶€変腑鎬佺敤涓昏壊鎻忚竟鍦堝嚭鏉?*/
 QPushButton#worldMapMarkerIconBtn {
     background-color: transparent;
     border: 1px solid @BORDER@;
@@ -14899,7 +15218,7 @@ QPushButton#worldMapMarkerIconBtn:checked {
     border: 2px solid @PRIMARY@;
 }
 
-/* 底部「取消」：普通描边按钮 */
+/* 搴曢儴銆屽彇娑堛€嶏細鏅€氭弿杈规寜閽?*/
 QPushButton#worldMapMarkerCancel {
     background-color: transparent;
     border: 1px solid @BORDER@;
@@ -14937,7 +15256,7 @@ QPushButton#worldMapMarkerSave:pressed {
     background-color: @PRIMARY_DARK@;
 }
 
-/* 底部「删除」（仅编辑已有标记时出现）：红色警示但不抢保存的戏 */
+/* 搴曢儴銆屽垹闄ゃ€嶏紙浠呯紪杈戝凡鏈夋爣璁版椂鍑虹幇锛夛細绾㈣壊璀︾ず浣嗕笉鎶繚瀛樼殑鎴?*/
 QPushButton#worldMapMarkerDelete {
     background-color: transparent;
     border: 1px solid @DANGER_BORDER@;
@@ -14973,14 +15292,14 @@ QListWidget#worldMapPopupList::item:selected {
     background-color: transparent;
 }
 
-/* —— 选项行：只画行间分隔线，底色交给行内胶囊 —— */
+/* 鈥斺€?閫夐」琛岋細鍙敾琛岄棿鍒嗛殧绾匡紝搴曡壊浜ょ粰琛屽唴鑳跺泭 鈥斺€?*/
 QWidget#worldMapPopupRow {
     background: transparent;
     border: none;
     border-bottom: 1px solid @BORDER_LIGHT@;
 }
 
-/* —— 行内胶囊：把图标、名称和右侧定位按钮一起包住；与行边界只留很小距离 —— */
+/* 鈥斺€?琛屽唴鑳跺泭锛氭妸鍥炬爣銆佸悕绉板拰鍙充晶瀹氫綅鎸夐挳涓€璧峰寘浣忥紱涓庤杈圭晫鍙暀寰堝皬璺濈 鈥斺€?*/
 QWidget#worldMapPopupRowBox {
     background-color: transparent;
     border: 1px solid transparent;
@@ -15002,13 +15321,13 @@ QWidget#worldMapPopupRowBox[checked="true"]:hover {
     border: 1px solid @PRIMARY@;
 }
 
-/* 暂不支持定位的结构条目：不显示勾选底色，保持通透 */
+/* 鏆備笉鏀寔瀹氫綅鐨勭粨鏋勬潯鐩細涓嶆樉绀哄嬀閫夊簳鑹诧紝淇濇寔閫氶€?*/
 QWidget#worldMapPopupRowBox[checked="true"][supported="false"] {
     background-color: transparent;
     border: 1px solid transparent;
 }
 
-/* —— 条目名称：只有文字随勾选变色加粗，底色由外层胶囊承担 —— */
+/* 鈥斺€?鏉＄洰鍚嶇О锛氬彧鏈夋枃瀛楅殢鍕鹃€夊彉鑹插姞绮楋紝搴曡壊鐢卞灞傝兌鍥婃壙鎷?鈥斺€?*/
 QPushButton#worldMapPopupToggle {
     background-color: transparent;
     border: none;
@@ -15079,7 +15398,7 @@ QPushButton#worldMapExpandBtn:checked {
 
 
 
-/* —— 组内坐标输入（focus 主色描边，边框盒不位移） —— */
+/* 鈥斺€?缁勫唴鍧愭爣杈撳叆锛坒ocus 涓昏壊鎻忚竟锛岃竟妗嗙洅涓嶄綅绉伙級 鈥斺€?*/
 QLineEdit#worldMapCoordEdit {
     background-color: transparent;
     border: 1px solid transparent;
@@ -15097,7 +15416,7 @@ QLineEdit#worldMapCoordEdit:focus {
     background-color: @BG_CARD@;
     border: 1px solid @PRIMARY@;
 }
-/* —— 中间地图空态：与地图视图同款圆角不透卡片 —— */
+/* 鈥斺€?涓棿鍦板浘绌烘€侊細涓庡湴鍥捐鍥惧悓娆惧渾瑙掍笉閫忓崱鐗?鈥斺€?*/
 QWidget#worldMapEmptyPage {
     background-color: @BG_BASE@;
     border: 1px solid @BORDER@;
@@ -15144,9 +15463,9 @@ QProgressBar#worldMapProgress::chunk {
 }
 
 /* ============================================================
- * Section 51. ModpackExportPage 样式（mpx* 系列，实例管理>导出整合包）
+ * Section 51. ModpackExportPage 鏍峰紡锛坢px* 绯诲垪锛屽疄渚嬬鐞?瀵煎嚭鏁村悎鍖咃級
  * ============================================================ */
-/* 步骤条容器 */
+/* 姝ラ鏉″鍣?*/
 QWidget#mpxStepper {
     background-color: transparent;
     border: none;
@@ -15199,7 +15518,7 @@ QFrame#mpxStepLine[stepState="done"] {
     background-color: @PRIMARY@;
 }
 
-/* 步骤内标题 / 说明 */
+/* 姝ラ鍐呮爣棰?/ 璇存槑 */
 QLabel#mpxSectionTitle {
     color: @TEXT_PRIMARY@;
     font-size: 18px;
@@ -15305,7 +15624,7 @@ QTextEdit#mpxFieldEdit:focus {
     border: 1.5px solid @PRIMARY@;
 }
 
-/* 额外选项分组（MCBBS / 服务器包） */
+/* 棰濆閫夐」鍒嗙粍锛圡CBBS / 鏈嶅姟鍣ㄥ寘锛?*/
 QWidget#mpxExtraGroup {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -15341,7 +15660,7 @@ QWidget#mpxModuleRow:hover {
     border: 1px solid @BORDER_STRONG@;
 }
 
-/* 文件树 */
+/* 鏂囦欢鏍?*/
 QTreeWidget#mpxFileTree {
     background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -15359,7 +15678,7 @@ QTreeWidget#mpxFileTree::item:selected {
     color: @TEXT_PRIMARY@;
 }
 
-/* 全选/取消全选等轻量按钮 */
+/* 鍏ㄩ€?鍙栨秷鍏ㄩ€夌瓑杞婚噺鎸夐挳 */
 QPushButton#mpxGhostBtn {
     background-color: transparent;
     color: @TEXT_SECONDARY@;
@@ -15467,7 +15786,7 @@ QLabel#modpackExportProgressLabel {
 
 
 /* ============================================================
- * HomePage 皮肤面板「默认/经典」模式切换 + 经典模式内容
+ * HomePage 鐨偆闈㈡澘銆岄粯璁?缁忓吀銆嶆ā寮忓垏鎹?+ 缁忓吀妯″紡鍐呭
  * ============================================================ */
 QWidget#homeSkinModeSwitch {
     background-color: @BG_PRESSED@;
@@ -15486,7 +15805,7 @@ QPushButton#homeSkinModeBtn:checked {
     background-color: @PRIMARY_RGBA_38@;
 }
 
-/* 经典模式：头像框芯片 / 账户名 / 实例图标芯片 / 当前实例名 */
+/* 缁忓吀妯″紡锛氬ご鍍忔鑺墖 / 璐︽埛鍚?/ 瀹炰緥鍥炬爣鑺墖 / 褰撳墠瀹炰緥鍚?*/
 QLabel#homeClassicAvatar {
     background-color: @BG_PRESSED@;
     border: 1px solid @BORDER@;
@@ -15525,7 +15844,7 @@ QDialog#localCategoryDialog {
     border-radius: 16px;
 }
 
-/* 列表容器：弱化边框，内容区留白 */
+/* 鍒楄〃瀹瑰櫒锛氬急鍖栬竟妗嗭紝鍐呭鍖虹暀鐧?*/
 QListWidget#localCatList {
     background-color: @BG_CONTENT@;
     border: 1px solid @BORDER@;
@@ -15568,8 +15887,8 @@ QLabel#localCatName {
     padding: 0;
 }
 
-/* 行内选中态：setItemWidget 下 ::item:selected 会误伤所有子控件，
-   改由代码给行控件打 selected 属性，再按属性上色 */
+/* 琛屽唴閫変腑鎬侊細setItemWidget 涓?::item:selected 浼氳浼ゆ墍鏈夊瓙鎺т欢锛?
+   鏀圭敱浠ｇ爜缁欒鎺т欢鎵?selected 灞炴€э紝鍐嶆寜灞炴€т笂鑹?*/
 QWidget#localCatRow[selected="true"] QLabel#localCatName {
     color: @ACCENT_TEXT@;
     font-weight: 600;
@@ -15593,14 +15912,14 @@ QWidget#localCatRow[selected="true"] QLabel#localCatCountBadge {
     color: @ACCENT_TEXT@;
 }
 
-/* 空态容器：与列表同一套边框/底色 */
+/* 绌烘€佸鍣細涓庡垪琛ㄥ悓涓€濂楄竟妗?搴曡壊 */
 QWidget#localCatEmptyBox {
     background-color: @BG_CONTENT@;
     border: 1px solid @BORDER@;
     border-radius: 12px;
 }
 
-/* 空态提示 */
+/* 绌烘€佹彁绀?*/
 QLabel#localCatEmpty {
     background: transparent;
     color: @TEXT_TERTIARY@;
@@ -15609,7 +15928,7 @@ QLabel#localCatEmpty {
     padding: 8px 16px;
 }
 
-/* 次级操作按钮（重命名）：与 primary/cancel 同高同角 */
+/* 娆＄骇鎿嶄綔鎸夐挳锛堥噸鍛藉悕锛夛細涓?primary/cancel 鍚岄珮鍚岃 */
 QPushButton#localCatSecondaryBtn {
     background-color: @BG_CARD@;
     color: @TEXT_PRIMARY@;
@@ -15666,7 +15985,7 @@ QPushButton#localCatDeleteBtn:disabled {
     border-color: @BORDER_DISABLED@;
 }
 
-/* 底部「关闭」与主按钮统一 8px 圆角（覆盖 QDialog 通用 12px） */
+/* 搴曢儴銆屽叧闂€嶄笌涓绘寜閽粺涓€ 8px 鍦嗚锛堣鐩?QDialog 閫氱敤 12px锛?*/
 QDialog#localCategoryDialog QPushButton#cancelButton {
     border-radius: 8px;
     min-width: 72px;
@@ -15690,7 +16009,7 @@ QDialog#localCategoryDialog QPushButton#primaryButton:pressed {
 }
 
 
-/* ─── 社区页（方块盒子论坛首页） ─── */
+/* 鈹€鈹€鈹€ 绀惧尯椤碉紙鏂瑰潡鐩掑瓙璁哄潧棣栭〉锛?鈹€鈹€鈹€ */
 QFrame#communityHero {
     border-radius: 18px;
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
@@ -15736,7 +16055,7 @@ QPushButton#communityHeroButton:disabled {
     border-color: rgba(255, 255, 255, 0.25);
 }
 
-/* 社区页顶部加载进度条：细条 + 主题色渐变 */
+/* 绀惧尯椤甸《閮ㄥ姞杞借繘搴︽潯锛氱粏鏉?+ 涓婚鑹叉笎鍙?*/
 QWidget#communityLoadingStrip {
     background: transparent;
     border: none;
@@ -15910,7 +16229,7 @@ QPushButton#communityLobbyLink:hover {
     text-decoration: underline;
 }
 
-/* ─── 论坛深度集成：帖子详情 / 主题列表 / 发帖 / 用户主页 ─── */
+/* 鈹€鈹€鈹€ 璁哄潧娣卞害闆嗘垚锛氬笘瀛愯鎯?/ 涓婚鍒楄〃 / 鍙戝笘 / 鐢ㄦ埛涓婚〉 鈹€鈹€鈹€ */
 QFrame#forumCard {
     background: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -15945,7 +16264,7 @@ QLabel#forumMuted {
     font-size: 12px;
 }
 
-/* 用户主页简介：按 Markdown 渲染，去掉文本浏览框自带的底色、边框和内边距 */
+/* 鐢ㄦ埛涓婚〉绠€浠嬶細鎸?Markdown 娓叉煋锛屽幓鎺夋枃鏈祻瑙堟鑷甫鐨勫簳鑹层€佽竟妗嗗拰鍐呰竟璺?*/
 QTextBrowser#forumProfileBio {
     background-color: transparent;
     border: none;
@@ -15961,7 +16280,7 @@ QTextBrowser#forumProfileBio:focus {
     padding: 0;
 }
 
-/* 帖子正文：同上，正文左边缘要和楼层头的文字对齐 */
+/* 甯栧瓙姝ｆ枃锛氬悓涓婏紝姝ｆ枃宸﹁竟缂樿鍜屾ゼ灞傚ご鐨勬枃瀛楀榻?*/
 QTextBrowser#forumPostBrowser,
 QTextBrowser#forumPostBrowser:hover,
 QTextBrowser#forumPostBrowser:focus {
@@ -16088,7 +16407,7 @@ QPushButton#forumFilterChip:checked {
     color: @ACCENT_TEXT@;
 }
 
-/* 发布页正文 Markdown 工具栏小按钮（B / I / S / H / 列表 / 链接 / 图片） */
+/* 鍙戝竷椤垫鏂?Markdown 宸ュ叿鏍忓皬鎸夐挳锛圔 / I / S / H / 鍒楄〃 / 閾炬帴 / 鍥剧墖锛?*/
 QPushButton#forumMdButton {
     background: transparent;
     border: none;
@@ -16107,8 +16426,8 @@ QPushButton#forumMdButton:pressed {
     color: @TEXT_PRIMARY@;
 }
 
-/* 可开关的格式按钮（翻译页的加粗 / 斜体 / 列表等）：按下去亮成主题色，
- * 光标移到已经加粗的文字上时也保持点亮，告诉用户当前是什么格式 */
+/* 鍙紑鍏崇殑鏍煎紡鎸夐挳锛堢炕璇戦〉鐨勫姞绮?/ 鏂滀綋 / 鍒楄〃绛夛級锛氭寜涓嬪幓浜垚涓婚鑹诧紝
+ * 鍏夋爣绉诲埌宸茬粡鍔犵矖鐨勬枃瀛椾笂鏃朵篃淇濇寔鐐逛寒锛屽憡璇夌敤鎴峰綋鍓嶆槸浠€涔堟牸寮?*/
 QPushButton#forumMdButton:checked {
     background: @PRIMARY_BG_SOFT@;
     color: @ACCENT_TEXT@;
@@ -16119,7 +16438,7 @@ QPushButton#forumMdButton:disabled {
     color: @TEXT_DISABLED@;
 }
 
-/* 翻译页格式栏里的「正文 / 小标题 / 标题」下拉：跟按钮一样高 */
+/* 缈昏瘧椤垫牸寮忔爮閲岀殑銆屾鏂?/ 灏忔爣棰?/ 鏍囬銆嶄笅鎷夛細璺熸寜閽竴鏍烽珮 */
 QComboBox#translationStyleCombo {
     padding: 2px 20px 2px 9px;
     font-size: 12px;
@@ -16194,7 +16513,7 @@ QPushButton#forumSortButton:checked {
     font-weight: 700;
 }
 
-/* 发布详情页顶部「帖子 / 资源」分段切换（与登录方式切换同款） */
+/* 鍙戝竷璇︽儏椤甸《閮ㄣ€屽笘瀛?/ 璧勬簮銆嶅垎娈靛垏鎹紙涓庣櫥褰曟柟寮忓垏鎹㈠悓娆撅級 */
 QWidget#composerSegBar {
     background-color: @BG_BASE@;
     border: 1px solid @BORDER@;
@@ -16261,7 +16580,7 @@ QPushButton#forumTagChip:hover {
     color: @ACCENT_TEXT@;
 }
 
-/* ── 发帖 / 发资源时的标签编辑器（胶囊标签 + 推荐标签） ── */
+/* 鈹€鈹€ 鍙戝笘 / 鍙戣祫婧愭椂鐨勬爣绛剧紪杈戝櫒锛堣兌鍥婃爣绛?+ 鎺ㄨ崘鏍囩锛?鈹€鈹€ */
 QFrame#forumTagField {
     background: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -16281,7 +16600,7 @@ QLineEdit#forumTagFieldInput {
     padding: 2px 2px;
 }
 
-/* 已添加的标签：主题色胶囊，鼠标移上去变成警示色提示「点了会移除」 */
+/* 宸叉坊鍔犵殑鏍囩锛氫富棰樿壊鑳跺泭锛岄紶鏍囩Щ涓婂幓鍙樻垚璀︾ず鑹叉彁绀恒€岀偣浜嗕細绉婚櫎銆?*/
 QPushButton#forumTagEditorChip {
     background: @PRIMARY_BG_SOFT@;
     border: 1px solid @PRIMARY@;
@@ -16502,14 +16821,14 @@ QFrame#forumPost[op="true"]:hover {
     border-color: @PRIMARY_MEDIUM@;
 }
 
-/* 作者头像外面的一圈柔光描边 */
+/* 浣滆€呭ご鍍忓闈㈢殑涓€鍦堟煍鍏夋弿杈?*/
 QFrame#forumAvatarRing {
     background: @PRIMARY_RGBA_26@;
     border: none;
     border-radius: 30px;
 }
 
-/* 已删除楼层：虚线框 + 灰字，和网页版一致 */
+/* 宸插垹闄ゆゼ灞傦細铏氱嚎妗?+ 鐏板瓧锛屽拰缃戦〉鐗堜竴鑷?*/
 QFrame#forumPost[deleted="true"] {
     border-style: dashed;
     border-color: @BORDER_DASHED@;
@@ -16554,14 +16873,14 @@ QLabel#forumEditMark {
     padding: 0 5px;
 }
 
-/* 操作行上方的虚线分隔（网页版 .post-actions 的 border-top） */
+/* 鎿嶄綔琛屼笂鏂圭殑铏氱嚎鍒嗛殧锛堢綉椤电増 .post-actions 鐨?border-top锛?*/
 QFrame#forumActDivider {
     background: transparent;
     border: none;
     border-top: 1px dashed @BORDER@;
 }
 
-/* 胶囊操作按钮：回复 / 引用 / 复制链接 / 编辑 / 举报… */
+/* 鑳跺泭鎿嶄綔鎸夐挳锛氬洖澶?/ 寮曠敤 / 澶嶅埗閾炬帴 / 缂栬緫 / 涓炬姤鈥?*/
 QPushButton#forumAct {
     background: @BLACK_RGBA_0.06@;
     border: 1px solid @BORDER_LIGHT@;
@@ -16622,7 +16941,7 @@ QWidget#forumChildrenMore {
     border-top: 1px dashed @BORDER_LIGHT@;
 }
 
-/* 楼中楼的作者名比主楼层小一档 */
+/* 妤间腑妤肩殑浣滆€呭悕姣斾富妤煎眰灏忎竴妗?*/
 QPushButton#forumChildName {
     background: transparent;
     border: none;
@@ -16659,7 +16978,7 @@ QPushButton#forumChildrenToggle:hover {
 
 /* ── 有奖问答：主题头的赏金卡 + 得奖楼层 + 采纳按钮 ── */
 
-/* 悬赏卡：暖金渐变 + 顶部一道加粗金边 + 圆角礼物徽章，像一张「悬赏令」 */
+/* 鎮祻鍗★細鏆栭噾娓愬彉 + 椤堕儴涓€閬撳姞绮楅噾杈?+ 鍦嗚绀肩墿寰界珷锛屽儚涓€寮犮€屾偓璧忎护銆?*/
 QFrame#forumQuestionCard {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                 stop:0 @WARNING_BG@, stop:0.62 @BG_CARD@, stop:1 @WARNING_BG@);
@@ -16698,7 +17017,7 @@ QFrame#forumQuestionCard[refunded="true"] QLabel#forumQuestionBounty {
     color: @TEXT_SECONDARY@;
 }
 
-/* 状态胶囊：待采纳（琥珀）/ 已发放（品牌绿）/ 已退回（灰） */
+/* 鐘舵€佽兌鍥婏細寰呴噰绾筹紙鐞ョ弨锛? 宸插彂鏀撅紙鍝佺墝缁匡級/ 宸查€€鍥烇紙鐏帮級 */
 QLabel#forumQuestionPill {
     background: @WARNING_BG@;
     border: 1px solid @WARNING_BORDER@;
@@ -16733,7 +17052,7 @@ QLabel#forumQuestionTip {
     font-size: 12px;
 }
 
-/* 得奖的楼层：左侧一道金色竖条 + 淡淡的暖色铺底，扫一眼就能找到 */
+/* 寰楀鐨勬ゼ灞傦細宸︿晶涓€閬撻噾鑹茬珫鏉?+ 娣℃贰鐨勬殩鑹查摵搴曪紝鎵竴鐪煎氨鑳芥壘鍒?*/
 QFrame#forumPost[winner="true"] {
     border-color: @WARNING_BORDER@;
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
@@ -16754,7 +17073,7 @@ QFrame#forumPost[answer="true"]:hover {
     border-color: @WARNING_BORDER@;
 }
 
-/* 「采纳，发放 N 方块」：整页最关键的点击，做成实心琥珀色 */
+/* 銆岄噰绾筹紝鍙戞斁 N 鏂瑰潡銆嶏細鏁撮〉鏈€鍏抽敭鐨勭偣鍑伙紝鍋氭垚瀹炲績鐞ョ弨鑹?*/
 QPushButton#forumAcceptButton {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                 stop:0 #F7B23B, stop:1 #E08E00);
@@ -16775,7 +17094,7 @@ QPushButton#forumAcceptButton:pressed {
     background: #C97900;
 }
 
-/* ── 发布页「问答」模式的悬赏输入卡 ── */
+/* 鈹€鈹€ 鍙戝竷椤点€岄棶绛斻€嶆ā寮忕殑鎮祻杈撳叆鍗?鈹€鈹€ */
 QFrame#forumBountyPanel {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                 stop:0 @WARNING_BG@, stop:1 @BG_CARD@);
@@ -16799,7 +17118,7 @@ QLabel#forumBountyBalance {
     font-weight: 800;
 }
 
-/* 悬赏输入：数字放大加粗，像网页版的「10 方块」 */
+/* 鎮祻杈撳叆锛氭暟瀛楁斁澶у姞绮楋紝鍍忕綉椤电増鐨勩€?0 鏂瑰潡銆?*/
 QSpinBox#forumBountySpin {
     background: @BG_CARD@;
     border: 1px solid @WARNING_BORDER@;
@@ -16819,7 +17138,7 @@ QSpinBox#forumBountySpin:focus {
     padding: 3px 13px;
 }
 
-/* 快捷金额胶囊：5 / 10 / 20 / 50 */
+/* 蹇嵎閲戦鑳跺泭锛? / 10 / 20 / 50 */
 QPushButton#forumBountyChip {
     background: @BG_CARD@;
     border: 1px solid @WARNING_BORDER@;
@@ -16841,7 +17160,7 @@ QPushButton#forumBountyChip:checked {
     color: @WARNING_TEXT@;
 }
 
-/* 资源帖评论：一条一条平铺的卡片（插件帖 / 投影帖没有楼层号与楼中楼） */QFrame#forumComment {
+/* 璧勬簮甯栬瘎璁猴細涓€鏉′竴鏉″钩閾虹殑鍗＄墖锛堟彃浠跺笘 / 鎶曞奖甯栨病鏈夋ゼ灞傚彿涓庢ゼ涓ゼ锛?*/QFrame#forumComment {
     background: @BG_CARD@;
     border: 1px solid @BORDER@;
     border-radius: 14px;
@@ -16851,7 +17170,7 @@ QFrame#forumComment:hover {
     border-color: @BORDER_HOVER@;
 }
 
-/* 资源帖的「详细信息」卡：静态展示作者写的介绍正文，不跟楼层那样带 hover 反馈 */
+/* 璧勬簮甯栫殑銆岃缁嗕俊鎭€嶅崱锛氶潤鎬佸睍绀轰綔鑰呭啓鐨勪粙缁嶆鏂囷紝涓嶈窡妤煎眰閭ｆ牱甯?hover 鍙嶉 */
 QFrame#forumBodyCard {
     background: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -16932,7 +17251,7 @@ QLabel#forumRailTitle {
     font-weight: 800;
 }
 
-/* 侧栏卡片标题前的主色小竖条 */
+/* 渚ф爮鍗＄墖鏍囬鍓嶇殑涓昏壊灏忕珫鏉?*/
 QFrame#forumRailBar {
     background: @PRIMARY@;
     border: none;
@@ -17046,14 +17365,14 @@ QLabel#forumRailTip {
     font-size: 11.5px;
 }
 
-/* ─── 插件帖详情：换成资源详情页的版面（通栏头部 + 左下载 / 右介绍讨论） ─── */
+/* 鈹€鈹€鈹€ 鎻掍欢甯栬鎯咃細鎹㈡垚璧勬簮璇︽儏椤电殑鐗堥潰锛堥€氭爮澶撮儴 + 宸︿笅杞?/ 鍙充粙缁嶈璁猴級 鈹€鈹€鈹€ */
 QFrame#forumPluginHero {
     background: @BG_CARD@;
     border: 1px solid @BORDER@;
     border-radius: 16px;
 }
 
-/* 插件大图标：与模组详情页的头部图标同款 */
+/* 鎻掍欢澶у浘鏍囷細涓庢ā缁勮鎯呴〉鐨勫ご閮ㄥ浘鏍囧悓娆?*/
 QLabel#forumPluginHeroIcon {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 @PRIMARY@,
@@ -17091,7 +17410,7 @@ QLabel#forumPluginHeroDesc {
     font-size: 13px;
 }
 
-/* 左栏的「下载」「插件信息」卡：与模组详情页的信息块同一套观感 */
+/* 宸︽爮鐨勩€屼笅杞姐€嶃€屾彃浠朵俊鎭€嶅崱锛氫笌妯＄粍璇︽儏椤电殑淇℃伅鍧楀悓涓€濂楄鎰?*/
 QFrame#forumPluginSection {
     background: @BG_CARD@;
     border: 1px solid @BORDER@;
@@ -17132,7 +17451,7 @@ QLabel#forumPluginStatus {
     font-weight: 600;
 }
 
-/* 下载主按钮：整块拉满，和「一键安装」一个分量 */
+/* 涓嬭浇涓绘寜閽細鏁村潡鎷夋弧锛屽拰銆屼竴閿畨瑁呫€嶄竴涓垎閲?*/
 QPushButton#forumPluginInstallBtn {
     background: @PRIMARY@;
     border: none;
@@ -17189,7 +17508,7 @@ QLabel#homeFriendOfficialBadge {
     padding: 1px 6px;
 }
 
-/* ── 左栏：与侧边栏子导航面板同款（玻璃底气泡 + 头部 + 分组标题 + 条目） ── */
+/* 鈹€鈹€ 宸︽爮锛氫笌渚ц竟鏍忓瓙瀵艰埅闈㈡澘鍚屾锛堢幓鐠冨簳姘旀场 + 澶撮儴 + 鍒嗙粍鏍囬 + 鏉＄洰锛?鈹€鈹€ */
 QFrame#forumSidePanel {
     background-color: rgba(255, 255, 255, 0.7);
     border: 1px solid @BORDER@;
@@ -17207,7 +17526,7 @@ QLabel#forumSideTitle {
     font-weight: 800;
 }
 
-/* 分组标题：与子导航面板的分组标题同款，左侧缩进对齐条目文字 */
+/* 鍒嗙粍鏍囬锛氫笌瀛愬鑸潰鏉跨殑鍒嗙粍鏍囬鍚屾锛屽乏渚х缉杩涘榻愭潯鐩枃瀛?*/
 QLabel#forumSideGroupTitle {
     background: transparent;
     color: @TEXT_TERTIARY@;
@@ -17217,7 +17536,7 @@ QLabel#forumSideGroupTitle {
     padding: 4px 14px 4px 20px;
 }
 
-/* 页签胶囊：好友 / 申请 / 添加好友 */
+/* 椤电鑳跺泭锛氬ソ鍙?/ 鐢宠 / 娣诲姞濂藉弸 */
 QWidget#forumSideTabs {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -17244,7 +17563,7 @@ QPushButton#forumSideTab:checked {
     font-weight: 700;
 }
 
-/* 列表条目：子导航条目观感（透明底 + 悬停淡底 + 选中主色渐变） */
+/* 鍒楄〃鏉＄洰锛氬瓙瀵艰埅鏉＄洰瑙傛劅锛堥€忔槑搴?+ 鎮仠娣″簳 + 閫変腑涓昏壊娓愬彉锛?*/
 QFrame#forumSideRow {
     background: transparent;
     border: none;
@@ -17286,7 +17605,7 @@ QLineEdit#forumConvSearch:focus {
     border-color: @PRIMARY@;
 }
 
-/* 会话行里的置顶 / 免打扰小图标：只当标记，不占点击 */
+/* 浼氳瘽琛岄噷鐨勭疆椤?/ 鍏嶆墦鎵板皬鍥炬爣锛氬彧褰撴爣璁帮紝涓嶅崰鐐瑰嚮 */
 QLabel#forumSideStateIcon {
     background: transparent;
     border: none;
@@ -17323,7 +17642,7 @@ QLabel#forumSideStatus {
     padding: 0 16px 6px 16px;
 }
 
-/* 列表滚动区跟随面板底色 */
+/* 鍒楄〃婊氬姩鍖鸿窡闅忛潰鏉垮簳鑹?*/
 QScrollArea#forumSideScroll {
     background: transparent;
     border: none;
@@ -17360,13 +17679,13 @@ QScrollArea#forumSideScroll QScrollBar::sub-page:vertical {
     background: transparent;
 }
 
-/* ── 右栏：聊天主栏（浮起的会话头 / 居中消息流 / 玻璃输入坞，与 AI 聊天页同一套语言） ── */
+/* 鈹€鈹€ 鍙虫爮锛氳亰澶╀富鏍忥紙娴捣鐨勪細璇濆ご / 灞呬腑娑堟伅娴?/ 鐜荤拑杈撳叆鍧烇紝涓?AI 鑱婂ぉ椤靛悓涓€濂楄瑷€锛?鈹€鈹€ */
 QWidget#forumChatStage {
     background: transparent;
     border: none;
 }
 
-/* 会话头：悬浮玻璃条，圆角与左栏面板呼应 */
+/* 浼氳瘽澶达細鎮诞鐜荤拑鏉★紝鍦嗚涓庡乏鏍忛潰鏉垮懠搴?*/
 QWidget#forumChatHead {
     background-color: @BG_GLASS@;
     border: 1px solid @BORDER@;
@@ -17379,7 +17698,7 @@ QWidget#forumChatHead QLabel#forumRowTitle {
     letter-spacing: 0.1px;
 }
 
-/* 会话头操作按钮：轻量胶囊，悬停才染主色 */
+/* 浼氳瘽澶存搷浣滄寜閽細杞婚噺鑳跺泭锛屾偓鍋滄墠鏌撲富鑹?*/
 QWidget#forumChatHead QPushButton#forumGhostButton {
     background-color: @BG_CARD_GLASS@;
     border: 1px solid @BORDER@;
@@ -17437,7 +17756,7 @@ QScrollArea#forumChatMsgs QScrollBar::sub-page:vertical {
     background: transparent;
 }
 
-/* 消息气泡：内边距交给气泡内布局，外层只负责底色和圆角 */
+/* 娑堟伅姘旀场锛氬唴杈硅窛浜ょ粰姘旀场鍐呭竷灞€锛屽灞傚彧璐熻矗搴曡壊鍜屽渾瑙?*/
 QFrame#forumChatBubbleMine {
     background-color: @PRIMARY_RGBA_38@;
     border: 1px solid @PRIMARY_RGBA_64@;
@@ -17494,7 +17813,7 @@ QFrame#forumChatImageFrameMine {
     border-bottom-right-radius: 5px;
 }
 
-/* 日期 / 撤回提示：居中的小胶囊，由布局对齐，不再拉满整行 */
+/* 鏃ユ湡 / 鎾ゅ洖鎻愮ず锛氬眳涓殑灏忚兌鍥婏紝鐢卞竷灞€瀵归綈锛屼笉鍐嶆媺婊℃暣琛?*/
 QLabel#forumChatDateChip,
 QLabel#forumChatWithdraw {
     background-color: @BG_CARD_GLASS@;
@@ -17535,7 +17854,7 @@ QTextEdit#forumChatInput:focus {
     border: none;
 }
 
-/* 工具栏按钮：与 AI 助手页的图标按钮同样的悬停底色 */
+/* 宸ュ叿鏍忔寜閽細涓?AI 鍔╂墜椤电殑鍥炬爣鎸夐挳鍚屾牱鐨勬偓鍋滃簳鑹?*/
 QPushButton#forumChatToolButton {
     background: transparent;
     border: none;
@@ -17558,7 +17877,7 @@ QPushButton#forumChatToolButton:disabled {
     color: @TEXT_DISABLED@;
 }
 
-/* 发送按钮：输入卡片右下角的主色图标按钮（同 AI 助手页的发送键） */
+/* 鍙戦€佹寜閽細杈撳叆鍗＄墖鍙充笅瑙掔殑涓昏壊鍥炬爣鎸夐挳锛堝悓 AI 鍔╂墜椤电殑鍙戦€侀敭锛?*/
 QPushButton#forumChatSendBtn {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 @PRIMARY@,
@@ -17630,8 +17949,8 @@ QLabel#forumOnlineDot {
 }
 
 /* ============================================================
- * Section 52. Java 下载页样式（主程序 JavaDownloadPage / 实例助手 InstanceJavaDownloadPage）
- * 视觉方向：步骤编号卡片 + 玻璃态表单，下拉/安装包列表/进度条统一
+ * Section 52. Java 涓嬭浇椤垫牱寮忥紙涓荤▼搴?JavaDownloadPage / 瀹炰緥鍔╂墜 InstanceJavaDownloadPage锛?
+ * 瑙嗚鏂瑰悜锛氭楠ょ紪鍙峰崱鐗?+ 鐜荤拑鎬佽〃鍗曪紝涓嬫媺/瀹夎鍖呭垪琛?杩涘害鏉＄粺涓€
  * ============================================================ */
 
 /* ── 主程序：滚动容器透明，内容铺在页面背景上 ── */
@@ -17651,7 +17970,7 @@ QFrame#javaDlCard {
     border-radius: 16px;
 }
 
-/* ── 步骤徽标：主色软底 + 主色数字 ── */
+/* 鈹€鈹€ 姝ラ寰芥爣锛氫富鑹茶蒋搴?+ 涓昏壊鏁板瓧 鈹€鈹€ */
 QLabel#javaDlStep {
     background-color: @PRIMARY_RGBA_18@;
     color: @TEXT_ACCENT@;
@@ -17661,7 +17980,7 @@ QLabel#javaDlStep {
     font-weight: 800;
 }
 
-/* ── 卡片标题 / 字段名 / 描述 ── */
+/* 鈹€鈹€ 鍗＄墖鏍囬 / 瀛楁鍚?/ 鎻忚堪 鈹€鈹€ */
 QLabel#javaDlCardTitle {
     background: transparent;
     color: @TEXT_PRIMARY@;
@@ -17692,7 +18011,7 @@ QFrame#javaDlDivider {
 }
 
 
-/* ── 安装包列表 ── */
+/* 鈹€鈹€ 瀹夎鍖呭垪琛?鈹€鈹€ */
 QListWidget#javaDlBinaryList {
     background-color: @BG_CONTENT@;
     border: 1px solid @BORDER@;
@@ -17719,7 +18038,7 @@ QListWidget#javaDlBinaryList::item:selected {
     font-weight: 600;
 }
 
-/* ── 安装包摘要 / 元信息 ── */
+/* 鈹€鈹€ 瀹夎鍖呮憳瑕?/ 鍏冧俊鎭?鈹€鈹€ */
 QLabel#javaDlSummary {
     background: transparent;
     color: @TEXT_SECONDARY@;
@@ -17731,7 +18050,7 @@ QLabel#javaDlSummary[state="error"] {
     color: @DANGER_TEXT@;
 }
 
-/* ── 安装路径：等宽只读框，选中可复制 ── */
+/* 鈹€鈹€ 瀹夎璺緞锛氱瓑瀹藉彧璇绘锛岄€変腑鍙鍒?鈹€鈹€ */
 QLabel#javaDlPath {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -17749,7 +18068,7 @@ QLabel#javaDlHint {
     border: none;
 }
 
-/* ── 进度条：细轨道 + 主色渐变 ── */
+/* 鈹€鈹€ 杩涘害鏉★細缁嗚建閬?+ 涓昏壊娓愬彉 鈹€鈹€ */
 QProgressBar#javaDlProgress {
     background-color: @BG_TRACK@;
     border: none;
@@ -17772,7 +18091,7 @@ QLabel#javaDlProgressText {
     border: none;
 }
 
-/* ── 顶部状态胶囊 ── */
+/* 鈹€鈹€ 椤堕儴鐘舵€佽兌鍥?鈹€鈹€ */
 QLabel#javaDlStatus {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -17880,7 +18199,7 @@ QPushButton#javaDlBrowseBtn:disabled {
     color: @TEXT_DISABLED@;
 }
 
-/* ── 实例助手（窄窗口）Java 下载页：区块也做成卡片 ── */
+/* 鈹€鈹€ 瀹炰緥鍔╂墜锛堢獎绐楀彛锛塉ava 涓嬭浇椤碉細鍖哄潡涔熷仛鎴愬崱鐗?鈹€鈹€ */
 QFrame#javaDownloadSection {
     background-color: @BG_CONTENT@;
     border: 1px solid @BORDER@;
@@ -17960,7 +18279,7 @@ InstanceJavaDownloadPage QPushButton#downloadJavaBtn:disabled {
 }
 
 /* ============================================================
- * 手机端 AI 助手：底部输入栏 + 居中输入弹窗
+ * 鎵嬫満绔?AI 鍔╂墜锛氬簳閮ㄨ緭鍏ユ爮 + 灞呬腑杈撳叆寮圭獥
  * ============================================================ */
 QWidget#aiChatMobileBar {
     background: transparent;
@@ -18064,7 +18383,7 @@ QWidget#projectionPreviewCard[fs="true"] {
     border-radius: 0;
 }
 
-/* 三维画面的取景框：一圈细边把「画面」和「操作区」分开，全屏时一起去掉 */
+/* 涓夌淮鐢婚潰鐨勫彇鏅锛氫竴鍦堢粏杈规妸銆岀敾闈€嶅拰銆屾搷浣滃尯銆嶅垎寮€锛屽叏灞忔椂涓€璧峰幓鎺?*/
 QWidget#projectionPreviewStage {
     background-color: transparent;
     border: 1px solid @BORDER@;
@@ -18075,7 +18394,7 @@ QWidget#projectionPreviewStage[fs="true"] {
     border: none;
 }
 
-/* 标题前的「3D」小徽标 */
+/* 鏍囬鍓嶇殑銆?D銆嶅皬寰芥爣 */
 QLabel#projectionPreviewBadge {
     background-color: @PRIMARY_RGBA_26@;
     color: @ACCENT_TEXT@;
@@ -18102,7 +18421,7 @@ QWidget#projectionPreviewGroup {
     border: none;
 }
 
-/* 组名（视角 / 材质 / 显示层）：小字次要色，只做分组提示，不抢画面 */
+/* 缁勫悕锛堣瑙?/ 鏉愯川 / 鏄剧ず灞傦級锛氬皬瀛楁瑕佽壊锛屽彧鍋氬垎缁勬彁绀猴紝涓嶆姠鐢婚潰 */
 QLabel#projectionPreviewFieldLabel,
 QLabel#projectionPreviewLayerLabel {
     color: @TEXT_TERTIARY@;
@@ -18112,7 +18431,7 @@ QLabel#projectionPreviewLayerLabel {
 }
 
 
-/* 一次性提示（截图已保存等）：主题色小字，几秒后自己消失 */
+/* 涓€娆℃€ф彁绀猴紙鎴浘宸蹭繚瀛樼瓑锛夛細涓婚鑹插皬瀛楋紝鍑犵鍚庤嚜宸辨秷澶?*/
 QLabel#projectionPreviewStatus {
     color: @ACCENT_TEXT@;
     font-size: 11px;
@@ -18121,7 +18440,7 @@ QLabel#projectionPreviewStatus {
     border: none;
 }
 
-/* 超大投影的「仍然加载」：实心主色小按钮 */
+/* 瓒呭ぇ鎶曞奖鐨勩€屼粛鐒跺姞杞姐€嶏細瀹炲績涓昏壊灏忔寜閽?*/
 QPushButton#projectionPreviewForceBtn {
     background-color: @PRIMARY@;
     color: @TEXT_ON_PRIMARY@;
@@ -18149,7 +18468,7 @@ QLabel#projectionPreviewTitle {
     border: none;
 }
 
-/* 尺寸 / 方块数 / 面数：浅底小药丸，和标题拉开层次，也不像正文一样抢眼 */
+/* 灏哄 / 鏂瑰潡鏁?/ 闈㈡暟锛氭祬搴曞皬鑽父锛屽拰鏍囬鎷夊紑灞傛锛屼篃涓嶅儚姝ｆ枃涓€鏍锋姠鐪?*/
 QLabel#projectionPreviewStats {
     color: @TEXT_SECONDARY@;
     font-size: 12px;
@@ -18159,7 +18478,7 @@ QLabel#projectionPreviewStats {
     padding: 2px 9px;
 }
 
-/* 关闭：小号描边按钮（写死 min-width，避开全局 QDialog QPushButton 的 80px） */
+/* 鍏抽棴锛氬皬鍙锋弿杈规寜閽紙鍐欐 min-width锛岄伩寮€鍏ㄥ眬 QDialog QPushButton 鐨?80px锛?*/
 QPushButton#projectionPreviewCloseBtn {
     background-color: transparent;
     color: @TEXT_SECONDARY@;
@@ -18222,7 +18541,7 @@ QToolButton#projectionPreviewStepBtn:disabled {
     background-color: transparent;
 }
 
-/* 工具栏 / 层数条里的小按钮（重置视角、自动旋转、全屏等） */
+/* 宸ュ叿鏍?/ 灞傛暟鏉￠噷鐨勫皬鎸夐挳锛堥噸缃瑙掋€佽嚜鍔ㄦ棆杞€佸叏灞忕瓑锛?*/
 QToolButton#projectionPreviewChipBtn {
     background-color: @BG_CARD@;
     color: @TEXT_SECONDARY@;
@@ -18242,7 +18561,7 @@ QToolButton#projectionPreviewChipBtn:pressed {
     background-color: @BG_PRESSED@;
 }
 
-/* 自动旋转 / 全屏这类开关：打开时用主题色描边 + 浅底 */
+/* 鑷姩鏃嬭浆 / 鍏ㄥ睆杩欑被寮€鍏筹細鎵撳紑鏃剁敤涓婚鑹叉弿杈?+ 娴呭簳 */
 QToolButton#projectionPreviewChipBtn:checked {
     background-color: @PRIMARY_RGBA_20@;
     border-color: @PRIMARY@;
@@ -18282,7 +18601,7 @@ QToolButton#projectionPreviewBelowToggle:disabled {
     background-color: transparent;
 }
 
-/* 层数滑块：轨道 + 已选段 + 圆形滑柄，拖起来能看到「掀到第几层」 */
+/* 灞傛暟婊戝潡锛氳建閬?+ 宸查€夋 + 鍦嗗舰婊戞焺锛屾嫋璧锋潵鑳界湅鍒般€屾巰鍒扮鍑犲眰銆?*/
 QSlider#projectionPreviewLayerSlider {
     background: transparent;
     min-height: 18px;
@@ -18324,7 +18643,7 @@ QSlider#projectionPreviewLayerSlider::handle:horizontal:pressed {
     background-color: @PRIMARY@;
 }
 
-/* 画面下方的操作说明：小一号的淡字，占位但不抢眼 */
+/* 鐢婚潰涓嬫柟鐨勬搷浣滆鏄庯細灏忎竴鍙风殑娣″瓧锛屽崰浣嶄絾涓嶆姠鐪?*/
 QLabel#projectionPreviewHint {
     color: @TEXT_TERTIARY@;
     font-size: 12px;
@@ -18332,7 +18651,7 @@ QLabel#projectionPreviewHint {
     border: none;
 }
 
-/* 悬停方块信息：比操作说明亮一点，扫一眼能看清是什么方块 */
+/* 鎮仠鏂瑰潡淇℃伅锛氭瘮鎿嶄綔璇存槑浜竴鐐癸紝鎵竴鐪艰兘鐪嬫竻鏄粈涔堟柟鍧?*/
 QLabel#projectionPreviewHover {
     color: @TEXT_SECONDARY@;
     font-size: 12px;
@@ -18340,7 +18659,7 @@ QLabel#projectionPreviewHover {
     border: none;
 }
 
-/* 投影帖左栏的「投影预览」「材料列表」：描边按钮，排在实心「下载投影」下面 */
+/* 鎶曞奖甯栧乏鏍忕殑銆屾姇褰遍瑙堛€嶃€屾潗鏂欏垪琛ㄣ€嶏細鎻忚竟鎸夐挳锛屾帓鍦ㄥ疄蹇冦€屼笅杞芥姇褰便€嶄笅闈?*/
 QPushButton#forumSchematicPreviewBtn,
 QPushButton#forumSchematicMaterialBtn {
     background: transparent;
@@ -18394,7 +18713,7 @@ QLabel#projectionMaterialSummary {
     border: none;
 }
 
-/* 关闭：小号描边按钮（写死 min-width，避开全局 QDialog QPushButton 的 80px） */
+/* 鍏抽棴锛氬皬鍙锋弿杈规寜閽紙鍐欐 min-width锛岄伩寮€鍏ㄥ眬 QDialog QPushButton 鐨?80px锛?*/
 QPushButton#projectionMaterialCloseBtn {
     background-color: transparent;
     color: @TEXT_SECONDARY@;
@@ -18467,7 +18786,7 @@ QLabel#projectionMaterialHint {
 
 /* ============================================================
  * Section 53. 实例助手「本地开服」页
- * 视觉方向：单列卡片 + 主色开服按钮 + 等宽控制台
+ * 瑙嗚鏂瑰悜锛氬崟鍒楀崱鐗?+ 涓昏壊寮€鏈嶆寜閽?+ 绛夊鎺у埗鍙?
  * ============================================================ */
 
 QScrollArea#serverScroll {
@@ -18598,7 +18917,7 @@ QPushButton#serverGhostBtn:disabled {
     border-color: @BORDER_DISABLED@;
 }
 
-/* ── 数字框：与窄窗口其它页保持一致（下拉框走全应用统一外观） ── */
+/* 鈹€鈹€ 鏁板瓧妗嗭細涓庣獎绐楀彛鍏跺畠椤典繚鎸佷竴鑷达紙涓嬫媺妗嗚蛋鍏ㄥ簲鐢ㄧ粺涓€澶栬锛?鈹€鈹€ */
 QSpinBox#serverSpin {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER_STRONG@;
@@ -18620,7 +18939,7 @@ QSpinBox#serverSpin:disabled {
     color: @TEXT_DISABLED@;
 }
 
-/* ── 进度条 ── */
+/* 鈹€鈹€ 杩涘害鏉?鈹€鈹€ */
 QProgressBar#serverProgress {
     background-color: @BG_MUTED@;
     border: none;
@@ -18633,7 +18952,7 @@ QProgressBar#serverProgress::chunk {
     border-radius: 3px;
 }
 
-/* ── 管理卡：三个页签的分段按钮 ── */
+/* 鈹€鈹€ 绠＄悊鍗★細涓変釜椤电鐨勫垎娈垫寜閽?鈹€鈹€ */
 QWidget#serverSegBar {
     background-color: @BG_MUTED@;
     border: 1px solid @BORDER@;
@@ -18735,7 +19054,7 @@ QPlainTextEdit#serverConsole {
 }
 
 
-/* ── 本地开服页的输入框：服务器名称 / 服务端指令 ── */
+/* 鈹€鈹€ 鏈湴寮€鏈嶉〉鐨勮緭鍏ユ锛氭湇鍔″櫒鍚嶇О / 鏈嶅姟绔寚浠?鈹€鈹€ */
 QLineEdit#serverMotdEdit,
 QLineEdit#serverCommandEdit {
     background-color: @BG_MUTED@;
@@ -18769,7 +19088,7 @@ QLineEdit#serverCommandEdit:disabled {
 }
 
 /* ============================================================
- * Section 50. 模型服务商设置面板 + 模型选择窗口（先选服务商）
+ * Section 50. 妯″瀷鏈嶅姟鍟嗚缃潰鏉?+ 妯″瀷閫夋嫨绐楀彛锛堝厛閫夋湇鍔″晢锛?
  * ============================================================ */
 QWidget#mpsSideBody,
 QWidget#mpsSideList,
@@ -18908,7 +19227,7 @@ QScrollArea#msdProviderScroll QScrollBar::sub-page:vertical {
 }
 
 /* ===== 种子地图页（更多 > 种子地图）：沿用存档地图的工具栏 / 画布 / 状态条 ===== */
-/* 种子输入框：与存档地图的坐标输入框同一套扁平风格 */
+/* 绉嶅瓙杈撳叆妗嗭細涓庡瓨妗ｅ湴鍥剧殑鍧愭爣杈撳叆妗嗗悓涓€濂楁墎骞抽鏍?*/
 QLineEdit#worldMapSeedEdit {
     background-color: transparent;
     border: 1px solid transparent;
@@ -18928,7 +19247,7 @@ QLineEdit#worldMapSeedEdit:focus {
 }
 
 /* ============================================================
- * 内存优化页（更多 > 内存优化）：主操作按钮
+ * 鍐呭瓨浼樺寲椤碉紙鏇村 > 鍐呭瓨浼樺寲锛夛細涓绘搷浣滄寜閽?
  * ============================================================ */
 QPushButton#memoryOptimizeBtn {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,

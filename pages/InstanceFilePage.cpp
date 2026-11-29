@@ -7,6 +7,7 @@
 #include "InstanceFilePage.h"
 #include "ResourcesPage.h"
 #include "components/BlurLoadingOverlay.h"
+#include "components/CardActionBar.h"
 #include "components/FavoriteFolderDialog.h"
 #include "components/LocalCategoryDialog.h"
 #include "components/MasonryContentCard.h"
@@ -821,11 +822,7 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
     infoLayout->addWidget(chipsWidget);
     mainLayout->addLayout(infoLayout, 1);
 
-    // 操作按钮
-    QHBoxLayout *btnLayout = new QHBoxLayout();
-    btnLayout->setSpacing(4);
-    btnLayout->setContentsMargins(0, 0, 0, 0);
-
+    // 操作按钮：最常用的 4 个直接露出，其余收进「更多」浮层（CardActionBar）
     QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
     auto createBtn = [&](const QString &iconPath, const QString &tip) -> QPushButton* {
@@ -840,6 +837,10 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
         return btn;
     };
 
+    auto *actionBar = new CardActionBar(card);
+    actionBar->setActionButtonStyle(QStringLiteral("modCardActionBtn"),
+                                    QStringLiteral("cardRole"), QStringLiteral("actionBtn"));
+
     QString capturedPath = filePath;
     QString capturedName = fileName;
 
@@ -853,7 +854,7 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
         connect(favBtn, &QPushButton::clicked, this, [this, capturedPath, capturedName, fileSize]() {
             toggleFileFavorite(capturedPath, capturedName, fileSize);
         });
-        btnLayout->addWidget(favBtn);
+        actionBar->addAction(favBtn);
     }
 
     // 快捷启动按钮（仅存档类型显示）：启动游戏并直接进入该存档
@@ -863,42 +864,42 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
         connect(quickLaunchBtn, &QPushButton::clicked, this, [this, capturedName]() {
             emit quickLaunchSaveRequested(capturedName);
         });
-        btnLayout->addWidget(quickLaunchBtn);
+        actionBar->addAction(quickLaunchBtn);
 
         // 存档设置按钮：请求打开存档设置页
         QPushButton *settingsBtn = createBtn(":/Images/Icons/instance_settings.svg", tr("存档设置"));
         connect(settingsBtn, &QPushButton::clicked, this, [this, capturedName]() {
             emit saveSettingsRequested(capturedName);
         });
-        btnLayout->addWidget(settingsBtn);
+        actionBar->addAction(settingsBtn);
+
+        // 备份按钮：打开该存档的备份与恢复弹窗（误删也能找回来，常用动作位）
+        QPushButton *backupBtn = createBtn(":/Images/Icons/restore_prev.svg", tr("备份与恢复"));
+        connect(backupBtn, &QPushButton::clicked, this, [this, capturedName]() {
+            emit saveBackupRequested(capturedName);
+        });
+        actionBar->addAction(backupBtn);
 
         // 地图按钮：请求打开该存档的地表地图页
         QPushButton *mapBtn = createBtn(":/Images/Icons/map.svg", tr("地图"));
         connect(mapBtn, &QPushButton::clicked, this, [this, capturedName]() {
             emit saveMapRequested(capturedName);
         });
-        btnLayout->addWidget(mapBtn);
+        actionBar->addAction(mapBtn);
 
         // 版本转化按钮：Java 版 ⇄ 基岩版存档互转（内置引擎，无需插件）
         QPushButton *convertBtn = createBtn(":/Images/Icons/convert.svg", tr("版本转化"));
         connect(convertBtn, &QPushButton::clicked, this, [this, capturedName]() {
             emit saveConvertRequested(capturedName);
         });
-        btnLayout->addWidget(convertBtn);
-
-        // 备份按钮：打开该存档的备份与恢复弹窗
-        QPushButton *backupBtn = createBtn(":/Images/Icons/restore_prev.svg", tr("备份与恢复"));
-        connect(backupBtn, &QPushButton::clicked, this, [this, capturedName]() {
-            emit saveBackupRequested(capturedName);
-        });
-        btnLayout->addWidget(backupBtn);
+        actionBar->addAction(convertBtn);
 
         // 数据包按钮：打开该存档的本地数据包管理弹窗
         QPushButton *datapackBtn = createBtn(":/Images/Icons/nav_datapacks.svg", tr("数据包"));
         connect(datapackBtn, &QPushButton::clicked, this, [this, capturedName]() {
             emit saveDatapacksRequested(capturedName);
         });
-        btnLayout->addWidget(datapackBtn);
+        actionBar->addAction(datapackBtn);
     }
 
     // 光影设置按钮（仅光影包类型显示）：可视化编辑光影包选项
@@ -911,7 +912,17 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
                 return;
             emit shaderSettingsRequested(capturedPath);
         });
-        btnLayout->addWidget(shaderSettingsBtn);
+        actionBar->addAction(shaderSettingsBtn);
+    }
+
+    // 截图查看按钮（仅截图类型显示）：截图最常用的动作，排在常用位
+    if (m_fileType == Screenshot)
+    {
+        QPushButton *viewBtn = createBtn(":/Images/Icons/screenshot.svg", tr("查看截图"));
+        connect(viewBtn, &QPushButton::clicked, this, [capturedPath]() {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(capturedPath));
+        });
+        actionBar->addAction(viewBtn);
     }
 
     // 详情按钮
@@ -924,7 +935,7 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
             .arg(lastModified.toString("yyyy-MM-dd hh:mm:ss"));
         AppMessageBox::information(this, tr("文件详情"), info);
     });
-    btnLayout->addWidget(detailBtn);
+    actionBar->addAction(detailBtn);
 
     // 问问AI 按钮：跳转 AI 助手并引用该本地资源
     {
@@ -947,17 +958,7 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
             ref.size = fileSize;
             emit askAiRequested(ref);
         });
-        btnLayout->addWidget(askAiBtn);
-    }
-
-    // 截图查看按钮（仅截图类型显示）
-    if (m_fileType == Screenshot)
-    {
-        QPushButton *viewBtn = createBtn(":/Images/Icons/screenshot.svg", tr("查看截图"));
-        connect(viewBtn, &QPushButton::clicked, this, [capturedPath]() {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(capturedPath));
-        });
-        btnLayout->addWidget(viewBtn);
+        actionBar->addAction(askAiBtn);
     }
 
     // 打开文件夹按钮
@@ -970,7 +971,7 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
             QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
         }
     });
-    btnLayout->addWidget(folderBtn);
+    actionBar->addAction(folderBtn);
 
     // 删除按钮
     QPushButton *deleteBtn = createBtn(":/Images/Icons/delete.svg", tr("删除"));
@@ -998,9 +999,10 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
             refreshFileList();
         }
     });
-    btnLayout->addWidget(deleteBtn);
+    actionBar->addAction(deleteBtn);
 
-    mainLayout->addLayout(btnLayout);
+    actionBar->finish();
+    mainLayout->addWidget(actionBar);
 
     createSelectionOverlay(card);
 
@@ -1225,7 +1227,7 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
     bv->addWidget(chipsWidget);
     bv->addStretch();
 
-    // 操作按钮（与列表卡同套动作）
+    // 操作按钮（与列表卡同套动作）：常用 4 个直出，其余收进「更多」
     QHBoxLayout *btnLayout = new QHBoxLayout();
     btnLayout->setSpacing(4);
     btnLayout->setContentsMargins(0, 4, 0, 0);
@@ -1238,9 +1240,11 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
         btn->setCursor(Qt::PointingHandCursor);
         btn->setIcon(IconHelper::loadColoredIcon(iconPath, themeColor, 18));
         btn->setIconSize(QSize(18, 18));
-        btnLayout->addWidget(btn);
         return btn;
     };
+
+    auto *actionBar = new CardActionBar(body);
+    actionBar->setActionButtonStyle(QStringLiteral("contentCardActionBtn"));
 
     const QString capturedPath = entry.filePath;
     const QString capturedName = entry.fileName;
@@ -1255,51 +1259,87 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
         connect(favBtn, &QPushButton::clicked, this, [this, capturedPath, capturedName, entry]() {
             toggleFileFavorite(capturedPath, capturedName, entry.fileSize);
         });
+        actionBar->addAction(favBtn);
     }
 
-    // 快捷启动 + 存档设置（仅存档类型显示）
+    // 快捷启动 + 存档设置 + 备份恢复 + 地图（仅存档类型显示，按使用频率排）
     if (m_fileType == Save)
     {
-        connect(createBtn(":/Images/Icons/quick_launch.svg", tr("快捷启动")), &QPushButton::clicked,
+        QPushButton *quickLaunchBtn = createBtn(":/Images/Icons/quick_launch.svg", tr("快捷启动"));
+        connect(quickLaunchBtn, &QPushButton::clicked,
                 this, [this, capturedName]() { emit quickLaunchSaveRequested(capturedName); });
-        connect(createBtn(":/Images/Icons/instance_settings.svg", tr("存档设置")), &QPushButton::clicked,
+        actionBar->addAction(quickLaunchBtn);
+
+        QPushButton *settingsBtn = createBtn(":/Images/Icons/instance_settings.svg", tr("存档设置"));
+        connect(settingsBtn, &QPushButton::clicked,
                 this, [this, capturedName]() { emit saveSettingsRequested(capturedName); });
-        connect(createBtn(":/Images/Icons/map.svg", tr("地图")), &QPushButton::clicked,
-                this, [this, capturedName]() { emit saveMapRequested(capturedName); });
-        connect(createBtn(":/Images/Icons/convert.svg", tr("版本转化")), &QPushButton::clicked,
-                this, [this, capturedName]() { emit saveConvertRequested(capturedName); });
-        connect(createBtn(":/Images/Icons/restore_prev.svg", tr("备份与恢复")), &QPushButton::clicked,
+        actionBar->addAction(settingsBtn);
+
+        QPushButton *backupBtn = createBtn(":/Images/Icons/restore_prev.svg", tr("备份与恢复"));
+        connect(backupBtn, &QPushButton::clicked,
                 this, [this, capturedName]() { emit saveBackupRequested(capturedName); });
-        connect(createBtn(":/Images/Icons/nav_datapacks.svg", tr("数据包")), &QPushButton::clicked,
+        actionBar->addAction(backupBtn);
+
+        QPushButton *mapBtn = createBtn(":/Images/Icons/map.svg", tr("地图"));
+        connect(mapBtn, &QPushButton::clicked,
+                this, [this, capturedName]() { emit saveMapRequested(capturedName); });
+        actionBar->addAction(mapBtn);
+
+        QPushButton *convertBtn = createBtn(":/Images/Icons/convert.svg", tr("版本转化"));
+        connect(convertBtn, &QPushButton::clicked,
+                this, [this, capturedName]() { emit saveConvertRequested(capturedName); });
+        actionBar->addAction(convertBtn);
+
+        QPushButton *datapackBtn = createBtn(":/Images/Icons/nav_datapacks.svg", tr("数据包"));
+        connect(datapackBtn, &QPushButton::clicked,
                 this, [this, capturedName]() { emit saveDatapacksRequested(capturedName); });
+        actionBar->addAction(datapackBtn);
     }
 
     // 光影设置（仅光影包类型显示）
     if (m_fileType == ShaderPack)
     {
-        connect(createBtn(":/Images/Icons/instance_settings.svg", tr("光影设置")), &QPushButton::clicked,
+        QPushButton *shaderSettingsBtn = createBtn(":/Images/Icons/instance_settings.svg", tr("光影设置"));
+        connect(shaderSettingsBtn, &QPushButton::clicked,
                 this, [this, capturedPath]() {
                     if (!m_instancePath.isEmpty())
                         emit shaderSettingsRequested(capturedPath);
                 });
+        actionBar->addAction(shaderSettingsBtn);
+    }
+
+    // 截图查看（仅截图类型显示）：截图最常用动作，排在常用位
+    if (m_fileType == Screenshot)
+    {
+        QPushButton *viewBtn = createBtn(":/Images/Icons/screenshot.svg", tr("查看截图"));
+        connect(viewBtn, &QPushButton::clicked,
+                this, [capturedPath]() {
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(capturedPath));
+                });
+        actionBar->addAction(viewBtn);
     }
 
     // 详情按钮
-    connect(createBtn(":/Images/Icons/list.svg", tr("查看详情")), &QPushButton::clicked, this,
-            [this, capturedPath, capturedName, entry]() {
-                QString info = tr("名称: %1\n路径: %2\n大小: %3\n修改时间: %4")
-                    .arg(capturedName)
-                    .arg(capturedPath)
-                    .arg(formatFileSize(entry.fileSize))
-                    .arg(entry.lastModified.toString("yyyy-MM-dd hh:mm:ss"));
-                AppMessageBox::information(this, tr("文件详情"), info);
-            });
+    {
+        QPushButton *detailBtn = createBtn(":/Images/Icons/list.svg", tr("查看详情"));
+        connect(detailBtn, &QPushButton::clicked, this,
+                [this, capturedPath, capturedName, entry]() {
+                    QString info = tr("名称: %1\n路径: %2\n大小: %3\n修改时间: %4")
+                        .arg(capturedName)
+                        .arg(capturedPath)
+                        .arg(formatFileSize(entry.fileSize))
+                        .arg(entry.lastModified.toString("yyyy-MM-dd hh:mm:ss"));
+                    AppMessageBox::information(this, tr("文件详情"), info);
+                });
+        actionBar->addAction(detailBtn);
+    }
 
     // 问问AI 按钮：跳转 AI 助手并引用该本地资源
     {
         FileType fileType = m_fileType;
         const qint64 entrySize = entry.fileSize;
-        connect(createBtn(":/Images/Icons/nav_ai.svg", tr("问问AI")), &QPushButton::clicked, this,
+        QPushButton *askAiBtn = createBtn(":/Images/Icons/nav_ai.svg", tr("问问AI"));
+        connect(askAiBtn, &QPushButton::clicked, this,
                 [this, capturedPath, capturedName, entrySize, fileType]() {
                     QString category;
                     switch (fileType) {
@@ -1317,49 +1357,51 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
                     ref.size = entrySize;
                     emit askAiRequested(ref);
                 });
-    }
-
-    // 截图查看按钮（仅截图类型显示）
-    if (m_fileType == Screenshot)
-    {
-        connect(createBtn(":/Images/Icons/screenshot.svg", tr("查看截图")), &QPushButton::clicked,
-                this, [capturedPath]() {
-                    QDesktopServices::openUrl(QUrl::fromLocalFile(capturedPath));
-                });
+        actionBar->addAction(askAiBtn);
     }
 
     // 打开文件夹按钮
-    connect(createBtn(":/Images/Icons/folder.svg", tr("打开文件位置")), &QPushButton::clicked,
-            this, [capturedPath]() {
-                QFileInfo fi(capturedPath);
-                QString dirPath = fi.isDir() ? capturedPath : fi.absolutePath();
-                if (!dirPath.isEmpty())
-                    QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
-            });
+    {
+        QPushButton *folderBtn = createBtn(":/Images/Icons/folder.svg", tr("打开文件位置"));
+        connect(folderBtn, &QPushButton::clicked,
+                this, [capturedPath]() {
+                    QFileInfo fi(capturedPath);
+                    QString dirPath = fi.isDir() ? capturedPath : fi.absolutePath();
+                    if (!dirPath.isEmpty())
+                        QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+                });
+        actionBar->addAction(folderBtn);
+    }
 
     // 删除按钮
-    QPushButton *deleteBtn = createBtn(":/Images/Icons/delete.svg", tr("删除"));
-    deleteBtn->setIcon(IconHelper::loadColoredIcon(
-        ":/Images/Icons/delete.svg", QColor("#F44336"), 18));
-    connect(deleteBtn, &QPushButton::clicked, this, [this, capturedPath, capturedName]() {
-        AppMessageBox::StandardButton reply = AppMessageBox::question(
-            this,
-            tr("删除%1").arg(typeDisplayName()),
-            tr("确定要删除 \"%1\" 吗？此操作不可撤销。").arg(capturedName),
-            AppMessageBox::Yes | AppMessageBox::No,
-            AppMessageBox::No);
+    {
+        QPushButton *deleteBtn = createBtn(":/Images/Icons/delete.svg", tr("删除"));
+        deleteBtn->setIcon(IconHelper::loadColoredIcon(
+            ":/Images/Icons/delete.svg", QColor("#F44336"), 18));
+        connect(deleteBtn, &QPushButton::clicked, this, [this, capturedPath, capturedName]() {
+            AppMessageBox::StandardButton reply = AppMessageBox::question(
+                this,
+                tr("删除%1").arg(typeDisplayName()),
+                tr("确定要删除 \"%1\" 吗？此操作不可撤销。").arg(capturedName),
+                AppMessageBox::Yes | AppMessageBox::No,
+                AppMessageBox::No);
 
-        if (reply == AppMessageBox::Yes)
-        {
-            QFileInfo fi(capturedPath);
-            if (fi.isDir())
-                QDir(capturedPath).removeRecursively();
-            else
-                QFile::remove(capturedPath);
-            refreshFileList();
-        }
-    });
+            if (reply == AppMessageBox::Yes)
+            {
+                QFileInfo fi(capturedPath);
+                if (fi.isDir())
+                    QDir(capturedPath).removeRecursively();
+                else
+                    QFile::remove(capturedPath);
+                refreshFileList();
+            }
+        });
+        actionBar->addAction(deleteBtn);
+    }
+
+    actionBar->finish();
     btnLayout->addStretch();
+    btnLayout->addWidget(actionBar);
     bv->addLayout(btnLayout);
 
     cardLayout->addWidget(body);
@@ -1825,7 +1867,7 @@ bool InstanceFilePage::eventFilter(QObject *watched, QEvent *event)
         QAction *openFolderAction = menu.addAction(tr("打开文件位置"));
         QAction *copyPathAction = menu.addAction(tr("复制文件路径"));
 
-        // 存档：在桌面生成 .blockbox 快捷启动文件，双击直接启动并进这张存档
+        // 存档：发到桌面（Windows 生成 .blockbox 文件、安卓固定快捷方式），点一下直接启动并进这张存档
         QAction *desktopShortcutAction = nullptr;
         if (m_fileType == Save)
             desktopShortcutAction = menu.addAction(tr("发送快捷启动到桌面"));
@@ -1863,10 +1905,21 @@ bool InstanceFilePage::eventFilter(QObject *watched, QEvent *event)
             QString message;
             if (QuickLaunchManager::createSaveShortcut(m_instancePath, menuFileName, &message))
             {
-                AppMessageBox::information(
-                    this, tr("已发送到桌面"),
-                    tr("桌面已生成「%1」快捷启动文件，双击它就会启动游戏并直接进入这个存档。")
-                        .arg(menuFileName));
+                // 安卓走系统快捷方式（还要过一次系统确认框），Windows 才是 .blockbox 文件，文案分开
+                if (QuickLaunchManager::usesHomeScreenShortcuts())
+                {
+                    AppMessageBox::information(
+                        this, tr("已发送到桌面"),
+                        tr("请在系统弹窗中点「添加」，手机桌面就会出现「%1」，点它直接启动游戏并进入这个存档。")
+                            .arg(menuFileName));
+                }
+                else
+                {
+                    AppMessageBox::information(
+                        this, tr("已发送到桌面"),
+                        tr("桌面已生成「%1」快捷启动文件，双击它就会启动游戏并直接进入这个存档。")
+                            .arg(menuFileName));
+                }
             }
             else
             {

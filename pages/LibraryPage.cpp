@@ -133,7 +133,14 @@ QString libraryCachePath()
 {
     const QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     return base + QStringLiteral("/library/library-content.json");
-}void LibraryPage::buildUi()
+}
+
+QString LibraryPage::cachePath()
+{
+    return libraryCachePath();
+}
+
+void LibraryPage::buildUi()
 {
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(18, 14, 18, 16);

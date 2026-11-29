@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "BlockBox HarmonyOS runtime probe"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "probe"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "运行时探针"
+    }
+  ]
+}

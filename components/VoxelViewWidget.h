@@ -43,6 +43,7 @@
 #include <climits>
 
 #include "utils/Schematic/BlockShapeLoader.h"
+#include "utils/Schematic/ChestModel.h"
 #include "utils/Schematic/InstanceEntityTextures.h"
 #include "utils/Schematic/InstanceTextureLoader.h"
 #include "utils/Schematic/SchematicDocument.h"
@@ -113,6 +114,9 @@ public:
 
     /** 当前实际画出来的实体数量（统计用） */
     int drawnEntityCount() const { return m_drawnEntities; }
+
+    /** 当前实际画出来的箱子数量（统计用） */
+    int drawnChestCount() const { return m_drawnChests; }
 
     void setShowAir(bool show);
     bool showAir() const { return m_showAir; }
@@ -305,12 +309,23 @@ private:
         bool redstoneWire = false;
         int redstonePower = 0;        // 0..15
         bool redstoneProcedural = false;   // 没有方块模型（纯色模式/缺材质）时自己画粉尘
+        // 箱子 / 陷阱箱 / 末影箱：和生物一样是「方块实体渲染器画出来的方块」，
+        // jar 里没有几何数据，这里标记出来交给独立的箱子通道（贴图在箱子图集里）
+        int chestKind = -1;           // ChestKind；-1 表示不是箱子
         QVector<RenderBox> boxes;
     };
 
     void buildGeometry();
     /** 生成投影里生物 / 实体的三角面（独立顶点缓冲，随方块一起重建） */
     void buildEntityGeometry();
+    /**
+     * @brief 生成投影里箱子类方块的三角面（独立顶点缓冲 + 独立贴图集）
+     *
+     * 原版箱子 / 陷阱箱 / 末影箱没有方块模型（由方块实体渲染器画），
+     * 只靠方块几何只能退回整格立方体。这里按原版 ChestModel 复刻箱体外观，
+     * 贴图取实例 jar 里展开好的箱子贴图，比整格立方体更像游戏里的箱子。
+     */
+    void buildChestGeometry();
     void destroyGL();
     void lookBy(float dYaw, float dPitch);
     void applyFlyKeys(float dt);
@@ -340,6 +355,7 @@ private:
     /** 上传顶点数据到 VBO（须在 GL 上下文有效时调用） */
     void uploadGeometry();
     void uploadEntityGeometry();
+    void uploadChestGeometry();
     void uploadSelectionGeometry();
     void uploadHoverGeometry();
     void uploadHighlightGeometry();
@@ -347,6 +363,8 @@ private:
     void uploadAtlasTexture();
     /** 绑定/更新实体贴图图集（须在 GL 上下文有效时调用） */
     void uploadEntityAtlasTexture();
+    /** 绑定/更新箱子贴图图集（须在 GL 上下文有效时调用） */
+    void uploadChestAtlasTexture();
     void ensureBackgroundResources();
 
     static QColor colorForName(const QString &blockName);
@@ -396,6 +414,18 @@ private:
     bool m_entAtlasDirty = true;
     bool m_showEntities = true;
     int m_drawnEntities = 0;           // 本轮几何里真正画出来的实体数
+
+    // ---- 箱子通道（投影里的箱子 / 陷阱箱 / 末影箱，贴图来自 textures/entity/chest）----
+    QOpenGLBuffer m_chestVbo{QOpenGLBuffer::VertexBuffer};
+    QOpenGLVertexArrayObject m_chestVao;
+    QOpenGLTexture *m_chestAtlasTex = nullptr;
+    const ChestTextures *m_chestTextures = nullptr;   // 进程内共享，不转移所有权
+    QByteArray m_chestData;            // 与方块同格式的顶点（复用同一套着色器）
+    int m_chestVertexCount = 0;
+    bool m_chestUploadDirty = true;
+    bool m_chestAtlasDirty = true;
+    bool m_chestRenderable = false;    // 本轮真能给箱子画出模型（缺贴图时为 false，退回整格）
+    int m_drawnChests = 0;
 
     // ---- 叠加通道（选中线框 / 悬停高亮）----
     QOpenGLShaderProgram m_ovProgram;

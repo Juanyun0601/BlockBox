@@ -1,0 +1,31 @@
+鸿蒙图形运行库包（arm64-v8a）
+=============================
+
+这个包给方块盒子鸿蒙端「进程内 JVM」提供窗口层与 OpenGL 翻译层，装到
+<应用数据>/BlockBox/runtime/<id>/lib/ 下即可被启动器找到。
+
+内容与来源
+----------
+
+libgl4es.so
+    gl4es（MIT），OpenGL 2.1 → OpenGL ES 翻译层。
+    由 harmony/graphics/build-gl4es-ohos.ps1 用 OHOS clang 交叉编译产出，
+    构建选项 -DNOX11 -DNOEGL -DNO_GBM -DNO_INIT_CONSTRUCTOR，目标 GL。
+    工程：https://github.com/ptitSeb/gl4es
+
+libglfw.so
+    方块盒子自研的 GLFW 兼容层（GPL-3.0，与本项目一致），
+    源码在 harmony/glfw/，提供窗口/输入/上下文接口给 LWJGL。
+
+liblwjgl.so / liblwjgl_opengl.so
+    LWJGL 3 官方原生库（BSD-3-Clause）在 aarch64-linux-ohos 上的构建，
+    取自 AMCL 项目发布的二进制：
+    https://github.com/LZZLHY/amcl （MyApplication/entry/libs/arm64-v8a/）
+    上游：https://github.com/LWJGL/lwjgl3
+
+已知限制
+----------
+- 只有 arm64-v8a；x86_64 模拟器需要另行构建（gl4es 与 libglfw 已支持 x86_64 目标，
+  LWJGL 原生库暂无 x86_64-ohos 版本）。
+- gl4es 只到 OpenGL 2.1，覆盖 Minecraft 1.12.2 及更早；1.13+ 需要 MobileGlues。
+- 本包不含 Minecraft、JDK 与游戏资源，只含运行时原生库。

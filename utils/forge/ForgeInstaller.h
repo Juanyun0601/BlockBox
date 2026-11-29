@@ -63,6 +63,8 @@ public:
     void startLegacyInstallTask();
     void finishLegacyInstall(const QString &error = QString());
     void runInstallerDirectly();
+    /// 鸿蒙：不能 exec，改成进程内 JVM 跑安装器（复用 JarRunner），输出走日志 tail
+    void runInstallerOnHarmony(const QString &javaPath, const QString &minecraftDir);
     QString getJavaPath();
     QString getJarToolPath();
 

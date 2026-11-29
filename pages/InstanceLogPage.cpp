@@ -11,6 +11,8 @@
 #include <QMessageBox>
 #include <QDateTime>
 #include <QTextOption>
+#include <QTextBlock>
+#include <QTextCursor>
 
 InstanceLogPage::InstanceLogPage(QWidget *parent)
     : QWidget(parent)
@@ -159,20 +161,44 @@ void InstanceLogPage::loadGameLog()
 
     QTextStream stream(&file);
     stream.setEncoding(QStringConverter::Utf8);
-    QString content = stream.readAll();
+
+    // 日志被模组刷到几百 MB 时，整份 readAll + 逐行 append 会把内存和界面一起拖死：
+    // 只读文件末尾一段，并把所有行拼成一段 HTML 一次性灌进去（避免逐行触发布局）。
+    constexpr qint64 kMaxTailBytes = 4LL * 1024 * 1024;
+    const qint64 fileSize = file.size();
+    const bool truncated = fileSize > kMaxTailBytes;
+    if (truncated)
+    {
+        file.seek(fileSize - kMaxTailBytes);
+        stream.readLine(); // 丢掉被截断的半行
+    }
+
+    QString html;
+    html.reserve(256 * 1024);
+    if (truncated)
+    {
+        html += QStringLiteral("<span class='warn'>%1</span><br/>")
+                    .arg(tr("日志文件较大，这里只显示最后 4 MB，完整内容可用「导出」查看"));
+    }
+    int lineCount = 0;
+    while (!stream.atEnd())
+    {
+        const QString line = stream.readLine();
+        if (line.isEmpty())
+            continue;
+        html += formatLogLine(line);
+        html += QStringLiteral("<br/>");
+        ++lineCount;
+    }
     file.close();
 
-    QStringList lines = content.split('\n', Qt::SkipEmptyParts);
-    for (const QString &line : lines)
-    {
-        m_gameLogView->append(formatLogLine(line));
-    }
+    m_gameLogView->setHtml(html);
 
     // 自动滚动到底部
     QScrollBar *scrollBar = m_gameLogView->verticalScrollBar();
     scrollBar->setValue(scrollBar->maximum());
 
-    m_lineCountLabel->setText(tr("%1 行").arg(lines.size()));
+    m_lineCountLabel->setText(tr("%1 行").arg(lineCount));
 }
 
 void InstanceLogPage::loadLauncherLogHistory()
@@ -212,6 +238,16 @@ void InstanceLogPage::addLauncherLog(const QString &detail)
     ).arg(timestamp, cssClass, escapedMsg);
 
     m_launcherLogView->append(formatted);
+
+    // 启动日志只增不减，长时间挂着会越来越吃内存：超过上限就丢掉最旧的一批
+    constexpr int kMaxLauncherLogLines = 5000;
+    if (m_launcherLogView->document()->blockCount() > kMaxLauncherLogLines * 2)
+    {
+        QTextCursor cursor(m_launcherLogView->document()->firstBlock());
+        cursor.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor,
+                            m_launcherLogView->document()->blockCount() - kMaxLauncherLogLines);
+        cursor.removeSelectedText();
+    }
 
     QScrollBar *scrollBar = m_launcherLogView->verticalScrollBar();
     scrollBar->setValue(scrollBar->maximum());

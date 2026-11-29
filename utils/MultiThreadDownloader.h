@@ -7,6 +7,11 @@
 #include <QString>
 #include <QVector>
 
+class QFile;
+
+// 多线程分段下载器：
+// - 分段数据随下载流式落盘（不整段缓存于内存）
+// - 单个分段失败（超时/断连等）自动从断点续传重试，不再拖垮整个下载
 class MultiThreadDownloader : public QObject
 {
     Q_OBJECT
@@ -25,22 +30,31 @@ signals:
     void downloadFailed(const QString &taskId, const QString &error);
 
 private:
-    void fetchFileSize();
+    void fetchFileSize(int attempt = 0);
     void startSegmentDownloads();
-    QNetworkReply* downloadSegment(int index, qint64 start, qint64 end);
+    void requestSegment(int index);
+    bool consumeReplyData(int index, QNetworkReply *reply, int status);
     void onSegmentFinished();
+    void finalizeSegment(int index);
+    void retrySegment(int index, const QString &reason);
     void mergeSegments();
     void cleanup();
     void failDownload(const QString &error);
     void updateProgress();
+    qint64 segmentLength(int index) const;
 
     struct Segment {
-        int index;
-        qint64 start;
-        qint64 end;
+        int index = 0;
+        qint64 start = 0;
+        qint64 end = 0;
         QString tempPath;
-        QNetworkReply *reply;
-        bool completed;
+        QNetworkReply *reply = nullptr;
+        QFile *file = nullptr;
+        qint64 received = 0;    // 本分段已落盘字节数（续传点）
+        qint64 pendingSkip = 0; // 当前请求需丢弃的前导字节（服务器忽略 Range 时）
+        QString lastError;
+        int retries = 0;
+        bool completed = false;
     };
 
     QNetworkAccessManager *m_networkManager;
@@ -51,10 +65,12 @@ private:
     qint64 m_fileSize;
     int m_threadCount;
     bool m_cancelled;
-    bool m_fetchingSize;
+    bool m_finished;
 
     QVector<Segment> m_segments;
     int m_completedSegments;
     QSet<QNetworkReply*> m_activeReplies;
     QString m_tempDir;
+
+    static const int kMaxSegmentRetries = 5;
 };

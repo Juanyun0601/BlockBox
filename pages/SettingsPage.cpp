@@ -8,9 +8,12 @@
 
 #include <QDebug>
 #include <QPainter>
+#include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStyleOption>
+#include <QTextDocumentFragment>
+#include <QTimer>
 #include <QToolTip>
 
 #include "utils/BackgroundManager.h"
@@ -294,6 +297,204 @@ void SettingsPage::applyPageFilter(const QString &query)
         m_panelFilter.clear();
     else
         m_panelFilter.apply(panel, query);
+}
+
+// ── 顶栏全局搜索：设置项索引与定位 ────────────────────────────────────────
+
+namespace {
+
+/** 设置行/卡片标题里可能带 HTML（加粗、高亮），取出纯文字用于匹配 */
+QString plainTextOf(const QString &text)
+{
+    if (!Qt::mightBeRichText(text))
+        return text.trimmed();
+    return QTextDocumentFragment::fromHtml(text).toPlainText().trimmed();
+}
+
+/** 设置行的第一行文字就是设置项名 */
+QString rowTitleOf(const QWidget *row)
+{
+    if (!row)
+        return QString();
+    // 有的设置行开头是一整段说明文字，取「第一个不太长的标签」当标题更接近设置项名
+    QString fallback;
+    for (const QLabel *label : row->findChildren<QLabel *>()) {
+        const QString text = plainTextOf(label->text());
+        if (text.isEmpty())
+            continue;
+        if (fallback.isEmpty())
+            fallback = text;
+        if (text.length() <= 40)
+            return text;
+    }
+    return fallback.left(60);
+}
+
+} // namespace
+
+QVector<SettingsPage::SearchableRow> SettingsPage::searchableRows() const
+{
+    QVector<SearchableRow> rows;
+    if (!m_contentStack)
+        return rows;
+
+    for (int i = 0; i < m_contentStack->count(); ++i) {
+        QWidget *page = m_contentStack->widget(i);
+        if (!page)
+            continue;
+        const QString pageTitle = tabTitle(i);
+
+        // 卡片标题本身也是可搜的（搜「壁纸」能直接到那张卡）
+        const auto cards = page->findChildren<CollapsibleSectionCard *>();
+        for (CollapsibleSectionCard *card : cards) {
+            const QString cardTitle = plainTextOf(card->title());
+
+            QVector<SearchableRow> cardRows;
+            QVBoxLayout *content = card->contentLayout();
+            if (content) {
+                for (int r = 0; r < content->count(); ++r) {
+                    QLayoutItem *item = content->itemAt(r);
+                    QWidget *row = item ? item->widget() : nullptr;
+                    if (!row)
+                        continue;
+                    const QString title = rowTitleOf(row);
+                    if (title.isEmpty())
+                        continue;
+                    SearchableRow info;
+                    info.title = title;
+                    info.cardTitle = cardTitle;
+                    info.pageTitle = pageTitle;
+                    info.stackIndex = i;
+                    cardRows.append(info);
+                }
+            }
+
+            // 卡片标题若不是某一行自己的名字，就单独占一条（同一张卡只有一个设置项时别重复）
+            bool titleCovered = false;
+            for (const SearchableRow &info : cardRows) {
+                if (info.title.compare(cardTitle, Qt::CaseInsensitive) == 0) {
+                    titleCovered = true;
+                    break;
+                }
+            }
+            if (!cardTitle.isEmpty() && !titleCovered) {
+                SearchableRow info;
+                info.title = cardTitle;
+                info.pageTitle = pageTitle;
+                info.stackIndex = i;
+                rows.append(info);
+            }
+            rows += cardRows;
+        }
+    }
+    return rows;
+}
+
+int SettingsPage::openSettingRow(int stackIndex, const QString &rowText)
+{
+    if (!m_contentStack)
+        return -1;
+    const QString needle = rowText.trimmed();
+    if (needle.isEmpty())
+        return -1;
+
+    int foundPage = -1;
+    QWidget *target = nullptr;
+    CollapsibleSectionCard *targetCard = nullptr;
+
+    // 只给一页就在这一页里找；否则从当前页开始、再全量扫一遍
+    QVector<int> order;
+    if (stackIndex >= 0 && stackIndex < m_contentStack->count())
+        order.append(stackIndex);
+    for (int i = 0; i < m_contentStack->count(); ++i) {
+        if (!order.contains(i))
+            order.append(i);
+    }
+
+    const auto scan = [&](bool exact) {
+        for (const int index : order) {
+            QWidget *page = m_contentStack->widget(index);
+            if (!page)
+                continue;
+            const auto cards = page->findChildren<CollapsibleSectionCard *>();
+            for (CollapsibleSectionCard *card : cards) {
+                const QString cardTitle = plainTextOf(card->title());
+                const bool cardHit = exact ? cardTitle.compare(needle, Qt::CaseInsensitive) == 0
+                                           : cardTitle.contains(needle, Qt::CaseInsensitive);
+                if (cardHit) {
+                    foundPage = index;
+                    target = card;
+                    targetCard = card;
+                    return;
+                }
+                QVBoxLayout *content = card->contentLayout();
+                if (!content)
+                    continue;
+                for (int r = 0; r < content->count(); ++r) {
+                    QLayoutItem *item = content->itemAt(r);
+                    QWidget *row = item ? item->widget() : nullptr;
+                    if (!row)
+                        continue;
+                    const QString title = rowTitleOf(row);
+                    const bool rowHit = exact ? title.compare(needle, Qt::CaseInsensitive) == 0
+                                              : PageFilter::collectText(row).contains(
+                                                    needle, Qt::CaseInsensitive);
+                    if (!rowHit)
+                        continue;
+                    foundPage = index;
+                    target = row;
+                    targetCard = card;
+                    return;
+                }
+            }
+        }
+    };
+
+    scan(true);   // 先精确匹配设置项名，避免「启用」这种词落到别的行
+    if (!target)
+        scan(false);
+    if (!target || foundPage < 0)
+        return -1;
+
+    // 折叠的卡片先展开，否则滚过去也是空的
+    if (targetCard && targetCard->isCollapsed())
+        targetCard->setCollapsed(false);
+
+    // 切到该项所在的设置子页（与点子导航同一条路径）
+    onNavItemClicked(foundPage);
+
+    // 过滤到这一项：子导航搜索框里会显示关键词，用户清空即恢复全部设置
+    applyPageFilter(needle);
+
+    // 等布局稳定后再滚：过滤会重排卡片高度
+    QPointer<QWidget> guard(target);
+    QTimer::singleShot(80, this, [this, guard]() {
+        if (!guard)
+            return;
+        QWidget *w = guard->parentWidget();
+        while (w && w != this) {
+            if (auto *area = qobject_cast<QScrollArea *>(w)) {
+                area->ensureWidgetVisible(guard, 0, 120);
+                return;
+            }
+            w = w->parentWidget();
+        }
+    });
+    return foundPage;
+}
+
+SettingsPage::SettingsTabId SettingsPage::tabIdForIndex(int index) const
+{
+    // 枚举顺序与内容堆栈无固定关系（Java / 基岩版模式不同），反查最稳
+    static const SettingsTabId kIds[] = {
+        GeneralTab, InterfaceTab, GameTab, InstanceTab, JavaTab, AdvancedTab,
+        KeyBindTab, SystemInfoTab, AiAssistantTab, AboutTab, ProjectionEditorTab, ControlTab
+    };
+    for (const SettingsTabId id : kIds) {
+        if (tabIndex(id) == index)
+            return id;
+    }
+    return GeneralTab;
 }
 
 void SettingsPage::setBedrockMode(bool bedrock)

@@ -95,7 +95,7 @@ void PublishPage::buildUi()
     layout->addStretch(1);
 
     auto *hint = new QLabel(
-        tr("模组、资源包等会跳转到 CurseForge / Modrinth 发布；插件（方块盒子插件）、帖子、教程、有奖问答和导航可以直接在方块盒子社区发布——插件发到「插件分享」板块，帖子只做交流讨论，教程发到「教程分享」板块，有奖问答发到「有奖问答」板块，导航按类型发到「网站导航」或「服务器导航」板块。"),
+        tr("模组、资源包等会跳转到 CurseForge / Modrinth 发布；投影可以选发到方块盒子社区或拾木空间；插件（方块盒子插件）、帖子、教程、有奖问答和导航可以直接在方块盒子社区发布——插件发到「插件分享」板块，帖子只做交流讨论，教程发到「教程分享」板块，有奖问答发到「有奖问答」板块，导航按类型发到「网站导航」或「服务器导航」板块。"),
         content);
     hint->setObjectName(QStringLiteral("forumMuted"));
     hint->setWordWrap(true);

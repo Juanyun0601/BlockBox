@@ -539,7 +539,7 @@ void ServerManagePage::placeCards()
                         }
                         pingOne(serverKey, entry.address, entry.port);
                     });
-                // 桌面 .blockbox 快捷启动：双击直接启动游戏并连这台服
+                // 桌面快捷启动（Windows 生成 .blockbox 文件、安卓固定快捷方式）：点一下直接启动游戏并连这台服
                 QAction *desktopAction = menu.addAction(tr("发送快捷启动到桌面"));
                 connect(desktopAction, &QAction::triggered, this, [this, entry]() {
                     // 卡片上探测到的服务器图标一起带过去；服务器离线时为空，
@@ -550,10 +550,21 @@ void ServerManagePage::placeCards()
                     if (QuickLaunchManager::createServerShortcut(
                             m_instancePath, entry.name, entry.address, entry.port, favicon, &message))
                     {
-                        AppMessageBox::information(
-                            this, tr("已发送到桌面"),
-                            tr("桌面已生成「%1」快捷启动文件，双击它就会启动游戏并自动连接这台服务器。")
-                                .arg(entry.name));
+                        // 安卓走系统快捷方式（还要过一次系统确认框），Windows 才是 .blockbox 文件，文案分开
+                        if (QuickLaunchManager::usesHomeScreenShortcuts())
+                        {
+                            AppMessageBox::information(
+                                this, tr("已发送到桌面"),
+                                tr("请在系统弹窗中点「添加」，手机桌面就会出现「%1」，点它直接启动游戏并自动连接这台服务器。")
+                                    .arg(entry.name));
+                        }
+                        else
+                        {
+                            AppMessageBox::information(
+                                this, tr("已发送到桌面"),
+                                tr("桌面已生成「%1」快捷启动文件，双击它就会启动游戏并自动连接这台服务器。")
+                                    .arg(entry.name));
+                        }
                     }
                     else
                     {

@@ -59,6 +59,14 @@ public:
     static QMap<ImportFileType, QStringList> classifyFiles(const QStringList &filePaths);
 
     /**
+     * @brief 读取 ZIP 包内的文件名列表（只解析中央目录，不解压）
+     *
+     * 供拖放识别判断包里有没有 plugin.json / manifest.json / 版本文件等特征。
+     * 不是合法 ZIP 或读取失败时返回空列表。
+     */
+    static QStringList listZipEntries(const QString &zipFilePath);
+
+    /**
      * @brief 获取类型的中文显示名
      */
     static QString fileTypeName(ImportFileType type);

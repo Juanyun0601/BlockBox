@@ -263,6 +263,8 @@ void CoverBanner::setCover(const QString &coverPath)
 
     m_path = path;
     m_image = QImage();
+    m_scaledCover = QImage();
+    m_scaledCoverForSize = QSize();
     update();
     if (path.isEmpty())
         return;
@@ -274,6 +276,8 @@ void CoverBanner::setCover(const QString &coverPath)
     m_image = CoverImageCache::load(absolute);
     if (!m_image.isNull())
     {
+        m_scaledCover = QImage();
+        m_scaledCoverForSize = QSize();
         update();
         return;
     }
@@ -284,6 +288,8 @@ void CoverBanner::setCover(const QString &coverPath)
             return;
         CoverImageCache::save(absolute, image);
         guard->m_image = image;
+        guard->m_scaledCover = QImage();
+        guard->m_scaledCoverForSize = QSize();
         guard->update();
     });
 }
@@ -338,12 +344,20 @@ void CoverBanner::paintEvent(QPaintEvent *)
     }
     else
     {
-        // 按比例铺满，再居中裁掉多出来的部分
-        const QImage scaled = m_image.scaled(area.size(), Qt::KeepAspectRatioByExpanding,
-                                             Qt::SmoothTransformation);
-        const int offsetX = qMax(0, (scaled.width() - area.width()) / 2);
-        const int offsetY = qMax(0, (scaled.height() - area.height()) / 2);
-        painter.drawImage(area, scaled, QRect(offsetX, offsetY, area.width(), area.height()));
+        // 按比例铺满，再居中裁掉多出来的部分（缩放结果按横幅尺寸缓存，尺寸不变就直接复用）
+        if (m_scaledCover.isNull() || m_scaledCoverForSize != area.size())
+        {
+            m_scaledCover = m_image.scaled(area.size(), Qt::KeepAspectRatioByExpanding,
+                                           Qt::SmoothTransformation);
+            m_scaledCoverForSize = area.size();
+        }
+        if (!m_scaledCover.isNull())
+        {
+            const int offsetX = qMax(0, (m_scaledCover.width() - area.width()) / 2);
+            const int offsetY = qMax(0, (m_scaledCover.height() - area.height()) / 2);
+            painter.drawImage(area, m_scaledCover,
+                              QRect(offsetX, offsetY, area.width(), area.height()));
+        }
     }
 
     // 底部一条极淡的分隔线，图片和资料区分得开

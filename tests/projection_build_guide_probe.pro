@@ -34,6 +34,7 @@ SOURCES += projection_build_guide_probe.cpp \
     $$ROOT/utils/Schematic/InstanceBlockNames.cpp \
     $$ROOT/utils/Schematic/EntityModelLoader.cpp \
     $$ROOT/utils/Schematic/InstanceEntityTextures.cpp \
+    $$ROOT/utils/Schematic/ChestModel.cpp \
     $$ROOT/utils/JarUtils.cpp
 
 HEADERS += \

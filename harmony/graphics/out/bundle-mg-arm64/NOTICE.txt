@@ -1,0 +1,32 @@
+鸿蒙图形运行库包（MobileGlues 版，arm64-v8a）
+==============================================
+
+与 gl4es 版二选一：本包面向 Minecraft 1.13 及更高版本，以及需要光影的场景
+（MobileGlues 提供 OpenGL 3.2 语义，gl4es 只到 2.1）。
+
+内容与来源
+----------
+
+libmobileglues.so
+    MobileGlues（LGPL-3.0），OpenGL 3.2 → GLES 翻译层。
+    由 harmony/graphics/build-mobileglues-ohos.ps1 用 OHOS clang 交叉编译，
+    依赖 glslang / SPIRV-Cross / xxhash / flat_hash_map 四个子模块（已随源码内置）。
+    工程：https://github.com/Swung0x48/MobileGlues
+
+libglfw.so
+    方块盒子自研 GLFW 兼容层（GPL-3.0），提供窗口/输入/上下文接口给 LWJGL。
+
+liblwjgl.so / liblwjgl_opengl.so
+    LWJGL 3 官方原生库（BSD-3-Clause）的 aarch64-linux-ohos 构建，
+    取自 AMCL 发布：https://github.com/LZZLHY/amcl
+
+安装位置
+----------
+解压到 <应用数据>/BlockBox/runtime/<任意目录>/lib/ 下；启动器会扫描该目录并
+自动设置 -Dorg.lwjgl.opengl.libname 与 java.library.path。
+
+注意
+----------
+- 只有 arm64-v8a。
+- 与 graphics-gl4es 互斥使用：两个都装时启动器优先取 libgl4es.so（老版本更稳）。
+- 不含 Minecraft、JDK 与游戏资源。

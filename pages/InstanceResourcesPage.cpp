@@ -8,6 +8,7 @@
 #include "ResourcesPage.h"
 #include "components/AppInputDialog.h"
 #include "components/BlurLoadingOverlay.h"
+#include "components/CardActionBar.h"
 #include "components/LocalCategoryDialog.h"
 #include "components/FavoriteFolderDialog.h"
 #include "components/ProjectionBuildGuideDialog.h"
@@ -878,7 +879,7 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
 
     cardLayout->addLayout(infoLayout, 1);
 
-    // 操作按钮
+    // 操作按钮：最常用的 4 个直出，其余收进「更多」浮层
     QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
     auto createBtn = [&](const QString &iconPath, const QString &tip, const QColor &color) -> QPushButton * {
@@ -892,6 +893,9 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
         return btn;
     };
 
+    auto *actionBar = new CardActionBar(card);
+    actionBar->setActionButtonStyle(QStringLiteral("modCardActionBtn"));
+
     // 收藏星标按钮：金色 = 已收藏（状态由 localFavTag 属性标记，增删后统一刷新）
     {
         QPushButton *favBtn = createBtn(":/Images/Icons/star.svg", tr("收藏"), themeColor);
@@ -904,7 +908,7 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
                 : info.chineseName;
             toggleFileFavorite(info.filePath, info.fileName, info.fileSize, displayName);
         });
-        cardLayout->addWidget(favBtn);
+        actionBar->addAction(favBtn);
     }
 
     // 问问AI 按钮：跳转 AI 助手并引用该本地资源
@@ -939,7 +943,7 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
             ref.size = info.fileSize;
             emit askAiRequested(ref);
         });
-        cardLayout->addWidget(askAiBtn);
+        actionBar->addAction(askAiBtn);
     }
 
     // 启用/禁用切换按钮
@@ -976,7 +980,7 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
             refreshList();
         }
     });
-    cardLayout->addWidget(toggleBtn);
+    actionBar->addAction(toggleBtn);
 
     // 删除按钮
     QPushButton *deleteBtn = createBtn(":/Images/Icons/delete.svg", tr("删除"), QColor("#F44336"));
@@ -1005,7 +1009,10 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
             refreshList();
         }
     });
-    cardLayout->addWidget(deleteBtn);
+    actionBar->addAction(deleteBtn);
+
+    actionBar->finish();
+    cardLayout->addWidget(actionBar);
 
     return card;
 }
@@ -1173,7 +1180,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
         showFileContextMenu(pos, m_cardWidgets.indexOf(card));
     });
 
-    // 操作按钮
+    // 操作按钮：最常用的 4 个直出，其余收进「更多」浮层
     QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
     auto createBtn = [&](const QString &iconPath, const QString &tip, const QColor &color) -> QPushButton * {
@@ -1187,6 +1194,9 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
         return btn;
     };
 
+    auto *actionBar = new CardActionBar(card);
+    actionBar->setActionButtonStyle(QStringLiteral("modCardActionBtn"));
+
     // 收藏星标按钮：金色 = 已收藏（状态由 localFavTag 属性标记，增删后统一刷新）
     {
         QPushButton *favBtn = createBtn(":/Images/Icons/star.svg", tr("收藏"), themeColor);
@@ -1196,7 +1206,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
         connect(favBtn, &QPushButton::clicked, this, [this, entry]() {
             toggleFileFavorite(entry.filePath, entry.fileName, entry.fileSize);
         });
-        cardLayout->addWidget(favBtn);
+        actionBar->addAction(favBtn);
     }
 
     // 快捷启动按钮（仅存档）：启动游戏并直接进入该存档
@@ -1206,7 +1216,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
         connect(quickLaunchBtn, &QPushButton::clicked, this, [this, entry]() {
             emit quickLaunchSaveRequested(entry.fileName);
         });
-        cardLayout->addWidget(quickLaunchBtn);
+        actionBar->addAction(quickLaunchBtn);
     }
 
     // 学习搭建按钮（仅投影）：按层、按材料一步步教怎么搭
@@ -1217,7 +1227,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
         connect(buildBtn, &QPushButton::clicked, this, [this, entry]() {
             ProjectionBuildGuideDialog::open(this, entry.filePath, m_instancePath);
         });
-        cardLayout->addWidget(buildBtn);
+        actionBar->addAction(buildBtn);
     }
 
     // 问问AI 按钮：跳转 AI 助手并引用该本地资源
@@ -1242,7 +1252,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
             ref.size = entry.fileSize;
             emit askAiRequested(ref);
         });
-        cardLayout->addWidget(askAiBtn);
+        actionBar->addAction(askAiBtn);
     }
 
     // 截图查看按钮（仅截图）：用系统默认程序打开图片
@@ -1252,7 +1262,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
         connect(viewBtn, &QPushButton::clicked, this, [entry]() {
             QDesktopServices::openUrl(QUrl::fromLocalFile(entry.filePath));
         });
-        cardLayout->addWidget(viewBtn);
+        actionBar->addAction(viewBtn);
     }
 
     // 打开文件位置
@@ -1266,7 +1276,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
             QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
         }
     });
-    cardLayout->addWidget(folderBtn);
+    actionBar->addAction(folderBtn);
 
     // 删除按钮：存档递归删除目录，其他删除文件
     QPushButton *deleteBtn = createBtn(":/Images/Icons/delete.svg", tr("删除"), QColor("#F44336"));
@@ -1290,7 +1300,10 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
             refreshList();
         }
     });
-    cardLayout->addWidget(deleteBtn);
+    actionBar->addAction(deleteBtn);
+
+    actionBar->finish();
+    cardLayout->addWidget(actionBar);
 
     return card;
 }
@@ -2327,10 +2340,21 @@ void InstanceResourcesPage::showFileContextMenu(const QPoint &pos, int idx)
         QString message;
         if (QuickLaunchManager::createSaveShortcut(m_instancePath, entry.fileName, &message))
         {
-            AppMessageBox::information(
-                this, tr("已发送到桌面"),
-                tr("桌面已生成「%1」快捷启动文件，双击它就会启动游戏并直接进入这个存档。")
-                    .arg(entry.fileName));
+            // 安卓走系统快捷方式（还要过一次系统确认框），Windows 才是 .blockbox 文件，文案分开
+            if (QuickLaunchManager::usesHomeScreenShortcuts())
+            {
+                AppMessageBox::information(
+                    this, tr("已发送到桌面"),
+                    tr("请在系统弹窗中点「添加」，手机桌面就会出现「%1」，点它直接启动游戏并进入这个存档。")
+                        .arg(entry.fileName));
+            }
+            else
+            {
+                AppMessageBox::information(
+                    this, tr("已发送到桌面"),
+                    tr("桌面已生成「%1」快捷启动文件，双击它就会启动游戏并直接进入这个存档。")
+                        .arg(entry.fileName));
+            }
         }
         else
         {
@@ -2840,3 +2864,5 @@ void InstanceResourcesPage::showEvent(QShowEvent *event)
     // 首次显示时按钮几何已确定，初始化指示条位置
     updateHighlightGeometry();
 }
+
+

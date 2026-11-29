@@ -376,6 +376,8 @@ void VoxelViewWidget::rebuild()
 {
     // 纯 CPU：重建方块几何 + 顶点数据，随后随 update() 在 paintGL 上传。
     // 绝不在控件显示前调用 GL（可安全于 loadProjection 阶段调用，避免闪退）。
+    // 箱子要先算：方块几何要知道这一轮到底能不能把箱子画成真箱体（否则整格回退）
+    buildChestGeometry();
     buildGeometry();
     buildEntityGeometry();
     rebuildSelectionGeometry();
@@ -962,6 +964,11 @@ void VoxelViewWidget::ensurePaletteCache()
         return;
 
     const bool texAvail = m_loader && m_loader->isValid();
+    // 箱子（箱子 / 陷阱箱 / 末影箱）用独立的展开贴图：实例 jar 里有就能画出真箱体，
+    // 没有（纯色块模式、老版本实例）就照旧退回整格立方体，不能让箱子凭空消失
+    const ChestTextures *chestTextures = texAvail
+        ? ChestTextures::sharedForJar(m_loader->jarPath()) : nullptr;
+    const bool chestTexAvail = chestTextures && chestTextures->isValid();
     const int from = m_paletteCacheValid ? qMin(m_paletteCache.size(), ps) : 0;
     m_paletteCache.resize(ps);
 
@@ -994,6 +1001,32 @@ void VoxelViewWidget::ensurePaletteCache()
             pr.opaque = false;
             m_paletteCache[p] = pr;
             continue;
+        }
+
+        // 箱子 / 陷阱箱 / 末影箱：原版这几个方块没有方块模型（由方块实体渲染器画），
+        // 只走方块形状只能退回一整块棕色立方体。这里交给独立的箱子通道按真实箱体渲染，
+        // 方块几何只留一个占位盒给拾取 / 悬停描边用。
+        if (chestTexAvail)
+        {
+            const ChestKind chestKind = chestKindForBlock(st.name);
+            if (chestKind != ChestKind::None)
+            {
+                pr.chestKind = int(chestKind);
+                RenderBox ph;
+                ph.from[0] = 1.0f / 16.0f;
+                ph.from[1] = 0.0f;
+                ph.from[2] = 1.0f / 16.0f;
+                ph.to[0] = 15.0f / 16.0f;
+                ph.to[1] = 15.0f / 16.0f;
+                ph.to[2] = 15.0f / 16.0f;
+                ph.fullCube = false;
+                pr.boxes.append(ph);
+                pr.fullCube = false;
+                pr.opaque = true;
+                pr.solidity = 0.7f;
+                m_paletteCache[p] = pr;
+                continue;
+            }
         }
 
         // 真实形状盒（含属性状态字符串）；无形状时回退为整格立方体。
@@ -1650,6 +1683,10 @@ void VoxelViewWidget::buildGeometry()
                 const PaletteRender &pr = m_paletteCache.at(p);
                 if (pr.isAir && !showAir)
                     continue;
+                // 箱子由独立的箱子通道画（贴图在箱子展开图图集里）；这里跳过占位盒，
+                // 否则整格立方体会把真箱体盖住
+                if (pr.chestKind >= 0 && m_chestRenderable)
+                    continue;
                 // 半透明方块放到第二遍：否则它先画出来会挡住后面才画的实心方块
                 if ((!pr.opaque) != wantTranslucent)
                     continue;
@@ -1910,6 +1947,9 @@ void VoxelViewWidget::buildGeometry()
 
     m_vertexCount = int(usedVerts);
     m_quadCount = int(usedVerts / 6);
+    // 箱子走独立顶点缓冲（贴图不在方块图集里），但界面上的「N 面」统计的是整份投影，
+    // 这里把箱子面数一并算进去，否则有箱子的投影面数会凭空少一截
+    m_quadCount += m_chestVertexCount / 6;
     try
     {
         m_vertexData.resize(static_cast<int>(usedVerts * qint64(sizeof(Vtx))));
@@ -1922,6 +1962,200 @@ void VoxelViewWidget::buildGeometry()
 
     update();
     emit geometryRebuilt(m_quadCount, int(timer.elapsed()));
+}
+
+// ----------------------------------------------------------------- 箱子（方块实体）
+
+void VoxelViewWidget::buildChestGeometry()
+{
+    m_chestData.clear();
+    m_chestVertexCount = 0;
+    m_chestUploadDirty = true;
+    m_chestRenderable = false;
+    m_drawnChests = 0;
+
+    if (!m_doc || !m_doc->isLoaded() || m_loader == nullptr || !m_loader->isValid())
+    {
+        if (m_chestTextures != nullptr)
+        {
+            m_chestTextures = nullptr;
+            m_chestAtlasDirty = true;
+        }
+        return;
+    }
+
+    const int ps = m_doc->paletteSize();
+    if (ps <= 0)
+        return;
+
+    // 每个调色板条目先认一次：是不是箱子 / 单箱还是哪一半 / 朝哪边
+    struct ChestSlot
+    {
+        int kind = -1;
+        ChestType type = ChestType::Single;
+        int yaw = 0;
+    };
+    QVector<ChestSlot> paletteChest(ps);
+    bool anyChest = false;
+    for (int p = 0; p < ps; ++p)
+    {
+        const SchematicBlockState &st = m_doc->paletteEntry(p);
+        const ChestKind kind = chestKindForBlock(st.name);
+        if (kind == ChestKind::None)
+            continue;
+        paletteChest[p].kind = int(kind);
+        paletteChest[p].type = chestTypeFromValue(st.properties.value(QStringLiteral("type")));
+        paletteChest[p].yaw = chestYawForFacing(st.properties.value(QStringLiteral("facing")));
+        anyChest = true;
+    }
+
+    const ChestTextures *textures = anyChest
+        ? ChestTextures::sharedForJar(m_loader->jarPath()) : nullptr;
+    if (textures != m_chestTextures)
+    {
+        m_chestTextures = textures;
+        m_chestAtlasDirty = true;
+    }
+    if (textures == nullptr || !textures->isValid())
+        return;
+
+    const float atlasSide = float(textures->atlasSize());
+    if (atlasSide <= 0.0f)
+        return;
+
+    const int sx = m_doc->sizeX();
+    const int sy = m_doc->sizeY();
+    const int sz = m_doc->sizeZ();
+    const int layer = m_doc->layerSize();
+    if (sx <= 0 || sy <= 0 || sz <= 0 || layer <= 0)
+        return;
+
+    // 能画真箱体了：方块几何那边就不用再画箱子的整格回退
+    m_chestRenderable = true;
+
+    const LayerMode mode = m_layerMode;
+    const int filter = m_layerFilter;
+    const LayerAxis axis = m_layerAxis;
+    const bool allowAll = (mode == LayerMode::All) || (filter < 0);
+
+    // 同一种箱子（种类 + 左右半）只搭一次三角面 / 查一次贴图
+    struct ChestMesh
+    {
+        QVector<ChestTriangle> tris;
+        QRect rect;
+    };
+    QHash<int, ChestMesh> meshCache;
+
+    for (int y = 0; y < sy; ++y)
+    {
+        for (int z = 0; z < sz; ++z)
+        {
+            for (int x = 0; x < sx; ++x)
+            {
+                const int i = y * layer + z * sx + x;
+                const int p = m_doc->paletteIndexAt(i);
+                if (p < 0 || p >= paletteChest.size())
+                    continue;
+                const ChestSlot &slot = paletteChest.at(p);
+                if (slot.kind < 0)
+                    continue;
+
+                // 剖切轴与方块几何同一套：箱子跟着方块一起被掀掉 / 变暗
+                const int axisCoord = (axis == LayerAxis::Y) ? y
+                                     : (axis == LayerAxis::X) ? x
+                                                              : z;
+                if (!allowAll)
+                {
+                    if (mode == LayerMode::Single && axisCoord != filter)
+                        continue;
+                    if (mode == LayerMode::Below && axisCoord > filter)
+                        continue;
+                }
+                const uchar dim =
+                    (mode == LayerMode::Below && axisCoord < filter) ? 255 : 0;
+
+                const int key = slot.kind * 4 + int(slot.type);
+                auto meshIt = meshCache.constFind(key);
+                if (meshIt == meshCache.constEnd())
+                {
+                    ChestMesh cm;
+                    ChestType usedType = slot.type;
+                    if (textures->rectForChest(ChestKind(slot.kind), slot.type,
+                                               cm.rect, &usedType))
+                    {
+                        cm.tris = buildChestMesh(usedType);
+                    }
+                    meshIt = meshCache.insert(key, cm);
+                }
+                const ChestMesh &mesh = meshIt.value();
+                if (mesh.tris.isEmpty() || mesh.rect.isEmpty())
+                    continue;
+
+                const float yawRad = qDegreesToRadians(float(slot.yaw));
+                const float cosYaw = qCos(yawRad);
+                const float sinYaw = qSin(yawRad);
+                const float rectU = float(mesh.rect.x()) / atlasSide;
+                const float rectV = float(mesh.rect.y()) / atlasSide;
+                const float rectW = float(mesh.rect.width()) / atlasSide;
+                const float rectH = float(mesh.rect.height()) / atlasSide;
+
+                for (const ChestTriangle &tri : mesh.tris)
+                {
+                    // 法线跟着绕 Y 转，再按世界朝向取方向光（同一格箱子不管朝哪边，
+                    // 正面亮度都一致，不会出现"朝南的箱子比朝北的亮一截"）
+                    const float nx = tri.normal.x() * cosYaw - tri.normal.z() * sinYaw;
+                    const float ny = tri.normal.y();
+                    const float nz = tri.normal.x() * sinYaw + tri.normal.z() * cosYaw;
+                    const float ax = qAbs(nx);
+                    const float ay = qAbs(ny);
+                    const float az = qAbs(nz);
+                    int faceIdx;
+                    if (ay >= ax && ay >= az)
+                        faceIdx = (ny > 0.0f) ? 2 : 3;
+                    else if (ax >= az)
+                        faceIdx = (nx > 0.0f) ? 0 : 1;
+                    else
+                        faceIdx = (nz > 0.0f) ? 4 : 5;
+                    const uchar light = toByte(kFaceLight[faceIdx]);
+
+                    auto pushVertex = [&](float lx, float ly, float lz, float u, float v) {
+                        Vtx vtx;
+                        vtx.x = float(x) + lx;
+                        vtx.y = float(y) + ly;
+                        vtx.z = float(z) + lz;
+                        vtx.r = 255; vtx.g = 255; vtx.b = 255; vtx.a = 255;
+                        vtx.u = static_cast<ushort>(qBound(0.0f, u, 1.0f) * 65535.0f);
+                        vtx.v = static_cast<ushort>(qBound(0.0f, v, 1.0f) * 65535.0f);
+                        vtx.light = light;
+                        vtx.tex = 255;
+                        vtx.dim = dim;
+                        vtx.pad = 0;
+                        vtx.tr = 255;
+                        vtx.tg = 255;
+                        vtx.tb = 255;
+                        vtx.tinted = 1;
+                        m_chestData.append(reinterpret_cast<const char *>(&vtx),
+                                           int(sizeof(Vtx)));
+                        ++m_chestVertexCount;
+                    };
+
+                    for (int v = 0; v < 3; ++v)
+                    {
+                        float lx = tri.pos[v].x();
+                        float ly = tri.pos[v].y();
+                        float lz = tri.pos[v].z();
+                        if (slot.yaw != 0)
+                            rotatePoint3(lx, ly, lz, 0.5f, 0.5f, 0.5f,
+                                         float(slot.yaw), 1);
+                        pushVertex(lx, ly, lz,
+                                   rectU + tri.uv[v].x() * rectW,
+                                   rectV + tri.uv[v].y() * rectH);
+                    }
+                }
+                ++m_drawnChests;
+            }
+        }
+    }
 }
 
 // ----------------------------------------------------------------- 生物 / 实体
@@ -2242,6 +2476,10 @@ void main() {
     m_entVbo.create();
     m_entVbo.setUsagePattern(QOpenGLBuffer::DynamicDraw);
 
+    m_chestVao.create();
+    m_chestVbo.create();
+    m_chestVbo.setUsagePattern(QOpenGLBuffer::DynamicDraw);
+
     m_glReady = true;
     m_uploadDirty = true;
     m_selUploadDirty = true;
@@ -2249,6 +2487,8 @@ void main() {
     m_hiUploadDirty = true;
     m_entityUploadDirty = true;
     m_entAtlasDirty = true;
+    m_chestUploadDirty = true;
+    m_chestAtlasDirty = true;
     m_atlasDirty = true;
 }
 
@@ -2409,6 +2649,74 @@ void VoxelViewWidget::uploadEntityAtlasTexture()
     m_entAtlasTex->setMinificationFilter(QOpenGLTexture::Nearest);
     m_entAtlasTex->setMagnificationFilter(QOpenGLTexture::Nearest);
     m_entAtlasTex->setWrapMode(QOpenGLTexture::ClampToEdge);
+}
+
+void VoxelViewWidget::uploadChestGeometry()
+{
+    m_chestUploadDirty = false;
+    if (!m_glReady)
+        return;
+    if (m_chestData.isEmpty() || m_chestVertexCount <= 0 || !m_chestVao.isCreated()
+        || !m_chestVbo.isCreated())
+    {
+        m_chestVertexCount = 0;
+        return;
+    }
+
+    const int stride = int(sizeof(Vtx));
+    m_chestVbo.bind();
+    m_chestVbo.allocate(m_chestData.constData(), int(m_chestData.size()));
+    if (m_chestVbo.size() < m_chestData.size())
+    {
+        m_chestVertexCount = 0;   // 显存不足：宁可不画
+        return;
+    }
+
+    m_chestVao.bind();
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<void *>(12));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_UNSIGNED_SHORT, GL_TRUE, stride, reinterpret_cast<void *>(16));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 1, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<void *>(20));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 1, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<void *>(21));
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 1, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<void *>(22));
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<void *>(24));
+    m_chestVao.release();
+}
+
+void VoxelViewWidget::uploadChestAtlasTexture()
+{
+    m_chestAtlasDirty = false;
+    if (!m_glReady)
+        return;
+
+    if (m_chestTextures == nullptr || !m_chestTextures->isValid())
+    {
+        if (m_chestAtlasTex)
+        {
+            delete m_chestAtlasTex;
+            m_chestAtlasTex = nullptr;
+        }
+        return;
+    }
+
+    const QImage atlas = m_chestTextures->atlasImage();
+    if (atlas.isNull())
+        return;
+
+    if (!m_chestAtlasTex)
+        m_chestAtlasTex = new QOpenGLTexture(atlas, QOpenGLTexture::DontGenerateMipMaps);
+    else
+        m_chestAtlasTex->setData(atlas, QOpenGLTexture::DontGenerateMipMaps);
+    m_chestAtlasTex->setMinificationFilter(QOpenGLTexture::Nearest);
+    m_chestAtlasTex->setMagnificationFilter(QOpenGLTexture::Nearest);
+    m_chestAtlasTex->setWrapMode(QOpenGLTexture::ClampToEdge);
 }
 
 // ----------------------------------------------------------------- 叠加通道
@@ -2886,6 +3194,37 @@ void VoxelViewWidget::paintGL()
         uploadGeometry();
     if (m_atlasDirty || !m_atlasTex)
         uploadAtlasTexture();
+
+    // ---- 箱子：先画（不透明、写深度）----
+    // 放在方块前面：箱子写下的深度会让后面的方块/水正确遮挡它，水在箱子前面时
+    // 也还能正常混在箱子上；箱子自身量少，先画不会成为瓶颈
+    if (m_chestAtlasDirty)
+        uploadChestAtlasTexture();
+    if (m_chestUploadDirty)
+        uploadChestGeometry();
+    if (m_chestVertexCount > 0 && m_chestAtlasTex && m_program.isLinked())
+    {
+        m_program.bind();
+        m_chestAtlasTex->bind(0);
+        m_program.setUniformValue("uAtlas", 0);
+        m_program.setUniformValue("uProj", proj);
+        m_program.setUniformValue("uView", view);
+        const float chestFogEnd = qMax(64.0f, m_viewDist * 2.2f);
+        m_program.setUniformValue("uFogColor", QVector3D(0.06f, 0.07f, 0.10f));
+        m_program.setUniformValue("uFogStart", chestFogEnd * 0.35f);
+        m_program.setUniformValue("uFogEnd", chestFogEnd);
+
+        m_chestVao.bind();
+        glDepthFunc(GL_LEQUAL);
+        // 箱子是闭合盒体，正反面都画更稳妥（避免个别面绕序写反后整个箱子缺面）
+        glDisable(GL_CULL_FACE);
+        glDrawArrays(GL_TRIANGLES, 0, m_chestVertexCount);
+        glEnable(GL_CULL_FACE);
+        glDepthFunc(GL_LESS);
+        m_chestVao.release();
+        m_chestAtlasTex->release(0);
+        m_program.release();
+    }
 
     if (m_vertexCount > 0 && m_atlasTex)
     {
@@ -3563,6 +3902,17 @@ void VoxelViewWidget::destroyGL()
         delete m_entAtlasTex;
         m_entAtlasTex = nullptr;
     }
+    if (m_chestVbo.isCreated())
+        m_chestVbo.destroy();
+    if (m_chestVao.isCreated())
+        m_chestVao.destroy();
+    if (m_chestAtlasTex)
+    {
+        delete m_chestAtlasTex;
+        m_chestAtlasTex = nullptr;
+    }
+    m_chestVertexCount = 0;
+    m_drawnChests = 0;
     m_entityVertexCount = 0;
     m_drawnEntities = 0;
     m_selVertexCount = 0;

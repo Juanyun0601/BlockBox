@@ -8,6 +8,7 @@
 #include "ResourcesPage.h"
 #include "components/AppInputDialog.h"
 #include "components/BlurLoadingOverlay.h"
+#include "components/CardActionBar.h"
 #include "components/MasonryContentCard.h"
 #include "components/CardSelectionOverlay.h"
 #include "components/ContentViewSwitch.h"
@@ -825,11 +826,7 @@ void InstanceModsPage::addListCard(const ModInfo &info)
     chipsLayout->addWidget(updateChip);
     mainLayout->addLayout(infoLayout, 1);
 
-    // 操作按钮
-    QHBoxLayout *btnLayout = new QHBoxLayout();
-    btnLayout->setSpacing(4);
-    btnLayout->setContentsMargins(0, 0, 0, 0);
-
+    // 操作按钮：最常用的 4 个直出，其余收进「更多」浮层
     QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
     auto createBtn = [&](const QString &iconPath, const QString &tip) -> QPushButton* {
@@ -844,7 +841,26 @@ void InstanceModsPage::addListCard(const ModInfo &info)
         return btn;
     };
 
+    auto *actionBar = new CardActionBar(card);
+    actionBar->setActionButtonStyle(QStringLiteral("modCardActionBtn"),
+                                    QStringLiteral("cardRole"), QStringLiteral("actionBtn"));
+
     ModInfo capturedInfo = info;
+
+    // 开关按钮 — 以不同图标和颜色区分启用/禁用状态（模组最常用动作，排第一）
+    QPushButton *toggleBtn = createBtn(
+        info.enabled ? ":/Images/Icons/toggle_on.svg" : ":/Images/Icons/toggle_off.svg",
+        info.enabled ? tr("禁用") : tr("启用"));
+    {
+        QColor toggleColor = info.enabled ? QColor("#4CAF50") : QColor("#9E9E9E");
+        toggleBtn->setIcon(IconHelper::loadColoredIcon(
+            info.enabled ? ":/Images/Icons/toggle_on.svg" : ":/Images/Icons/toggle_off.svg",
+            toggleColor, 18));
+    }
+    connect(toggleBtn, &QPushButton::clicked, this, [this, capturedInfo]() {
+        onToggleMod(capturedInfo);
+    });
+    actionBar->addAction(toggleBtn);
 
     // 收藏星标按钮：金色 = 已收藏（状态由 localFavTag 属性标记，增删后统一刷新）
     QPushButton *favBtn = createBtn(":/Images/Icons/star.svg", tr("收藏"));
@@ -855,14 +871,26 @@ void InstanceModsPage::addListCard(const ModInfo &info)
     connect(favBtn, &QPushButton::clicked, this, [this, capturedInfo]() {
         toggleLocalFavorite(capturedInfo);
     });
-    btnLayout->addWidget(favBtn);
+    actionBar->addAction(favBtn);
 
     // 详情按钮
     QPushButton *detailBtn = createBtn(":/Images/Icons/list.svg", tr("查看详情"));
     connect(detailBtn, &QPushButton::clicked, this, [this, capturedInfo]() {
         emit modDetailRequested(capturedInfo);
     });
-    btnLayout->addWidget(detailBtn);
+    actionBar->addAction(detailBtn);
+
+    // 打开文件位置按钮
+    QPushButton *folderBtn = createBtn(":/Images/Icons/folder.svg", tr("打开文件位置"));
+    connect(folderBtn, &QPushButton::clicked, this, [capturedInfo]() {
+        QFileInfo fileInfo(capturedInfo.filePath);
+        QString dirPath = fileInfo.absolutePath();
+        if (!dirPath.isEmpty())
+        {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+        }
+    });
+    actionBar->addAction(folderBtn);
 
     // 问问AI 按钮：跳转 AI 助手并引用该本地模组
     QPushButton *askAiBtn = createBtn(":/Images/Icons/nav_ai.svg", tr("问问AI"));
@@ -879,43 +907,17 @@ void InstanceModsPage::addListCard(const ModInfo &info)
         ref.size = capturedInfo.fileSize;
         emit askAiRequested(ref);
     });
-    btnLayout->addWidget(askAiBtn);
-
-    // 开关按钮 — 以不同图标和颜色区分启用/禁用状态
-    QPushButton *toggleBtn = createBtn(
-        info.enabled ? ":/Images/Icons/toggle_on.svg" : ":/Images/Icons/toggle_off.svg",
-        info.enabled ? tr("禁用") : tr("启用"));
-    {
-        QColor toggleColor = info.enabled ? QColor("#4CAF50") : QColor("#9E9E9E");
-        toggleBtn->setIcon(IconHelper::loadColoredIcon(
-            info.enabled ? ":/Images/Icons/toggle_on.svg" : ":/Images/Icons/toggle_off.svg",
-            toggleColor, 18));
-    }
-    connect(toggleBtn, &QPushButton::clicked, this, [this, capturedInfo]() {
-        onToggleMod(capturedInfo);
-    });
-    btnLayout->addWidget(toggleBtn);
-
-    // 打开文件位置按钮
-    QPushButton *folderBtn = createBtn(":/Images/Icons/folder.svg", tr("打开文件位置"));
-    connect(folderBtn, &QPushButton::clicked, this, [capturedInfo]() {
-        QFileInfo fileInfo(capturedInfo.filePath);
-        QString dirPath = fileInfo.absolutePath();
-        if (!dirPath.isEmpty())
-        {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
-        }
-    });
-    btnLayout->addWidget(folderBtn);
+    actionBar->addAction(askAiBtn);
 
     QPushButton *deleteBtn = createBtn(":/Images/Icons/delete.svg", tr("删除"));
     deleteBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/delete.svg", QColor("#F44336"), 18));
     connect(deleteBtn, &QPushButton::clicked, this, [this, capturedInfo]() {
         onDeleteMod(capturedInfo);
     });
-    btnLayout->addWidget(deleteBtn);
+    actionBar->addAction(deleteBtn);
 
-    mainLayout->addLayout(btnLayout);
+    actionBar->finish();
+    mainLayout->addWidget(actionBar);
 
     createSelectionOverlay(card);
 
@@ -937,6 +939,13 @@ QWidget *InstanceModsPage::createMasonryCardWidget(const ModInfo &info, QWidget 
     QList<MasonryContentCard::ActionSpec> actions;
     ModInfo capturedInfo = info;
 
+    // 启用/禁用是模组卡最常用的动作，排第一
+    actions.append({ info.enabled ? QStringLiteral(":/Images/Icons/toggle_on.svg")
+                                  : QStringLiteral(":/Images/Icons/toggle_off.svg"),
+                     info.enabled ? tr("禁用") : tr("启用"),
+                     info.enabled ? QColor("#4CAF50") : QColor("#9E9E9E"),
+                     [this, capturedInfo]() { onToggleMod(capturedInfo); } });
+
     // 收藏星标（tag 供 favoritesChanged 后按属性刷新按钮状态）
     const bool fav = LocalFavoritesManager::instance()->isFavorite(
         m_instancePath, QStringLiteral("mods"), capturedInfo.fileName);
@@ -948,6 +957,14 @@ QWidget *InstanceModsPage::createMasonryCardWidget(const ModInfo &info, QWidget 
 
     actions.append({ QStringLiteral(":/Images/Icons/list.svg"), tr("查看详情"), QColor(),
                      [this, capturedInfo]() { emit modDetailRequested(capturedInfo); } });
+
+    actions.append({ QStringLiteral(":/Images/Icons/folder.svg"), tr("打开文件位置"), QColor(),
+                     [capturedInfo]() {
+                         QFileInfo fileInfo(capturedInfo.filePath);
+                         QString dirPath = fileInfo.absolutePath();
+                         if (!dirPath.isEmpty())
+                             QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+                     } });
 
     actions.append({ QStringLiteral(":/Images/Icons/nav_ai.svg"), tr("问问AI"), QColor(),
                      [this, capturedInfo]() {
@@ -962,20 +979,6 @@ QWidget *InstanceModsPage::createMasonryCardWidget(const ModInfo &info, QWidget 
                          ref.path = capturedInfo.filePath;
                          ref.size = capturedInfo.fileSize;
                          emit askAiRequested(ref);
-                     } });
-
-    actions.append({ info.enabled ? QStringLiteral(":/Images/Icons/toggle_on.svg")
-                                  : QStringLiteral(":/Images/Icons/toggle_off.svg"),
-                     info.enabled ? tr("禁用") : tr("启用"),
-                     info.enabled ? QColor("#4CAF50") : QColor("#9E9E9E"),
-                     [this, capturedInfo]() { onToggleMod(capturedInfo); } });
-
-    actions.append({ QStringLiteral(":/Images/Icons/folder.svg"), tr("打开文件位置"), QColor(),
-                     [capturedInfo]() {
-                         QFileInfo fileInfo(capturedInfo.filePath);
-                         QString dirPath = fileInfo.absolutePath();
-                         if (!dirPath.isEmpty())
-                             QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
                      } });
 
     actions.append({ QStringLiteral(":/Images/Icons/delete.svg"), tr("删除"), QColor("#F44336"),
@@ -2462,6 +2465,14 @@ void InstanceModsPage::applyFilterAndSearch()
     const qint64 k10MB = 10LL * 1024 * 1024;
     const qint64 k100MB = 100LL * 1024 * 1024;
 
+    // 搜索词的小写形式只需算一次：以前放在循环里，每张卡片都重新 toLower 一遍
+    const QString searchLower = m_currentSearch.isEmpty() ? QString()
+                                                         : m_currentSearch.toLower();
+
+    // 几百张卡片逐个 setVisible 会连锁触发布局与重绘，先关刷新、循环结束后统一更新
+    if (m_scrollArea)
+        m_scrollArea->setUpdatesEnabled(false);
+
     for (int i = 0; i < m_cardWidgets.size() && i < m_modList.mods.size(); ++i)
     {
         const ModInfo &info = m_modList.mods.at(i);
@@ -2481,9 +2492,8 @@ void InstanceModsPage::applyFilterAndSearch()
         }
 
         // 搜索：模糊匹配名称（中文名、英文名、文件名）
-        if (visible && !m_currentSearch.isEmpty())
+        if (visible && !searchLower.isEmpty())
         {
-            QString searchLower = m_currentSearch.toLower();
             QString nameLower = info.name.toLower();
             QString fileNameLower = info.fileName.toLower();
             QString chineseLower = info.chineseName.toLower();
@@ -2556,6 +2566,10 @@ void InstanceModsPage::applyFilterAndSearch()
             disabledCount++;
         }
     }
+
+    // 循环结束再统一打开刷新并重排一次，避免逐张卡片触发重绘
+    if (m_scrollArea)
+        m_scrollArea->setUpdatesEnabled(true);
 
     // 更新统计标签（时间/大小筛选激活时同样显示可见数）
     if (m_currentSearch.isEmpty() && m_currentFilter == FilterAll

@@ -2077,7 +2077,8 @@ void ContentDetailPage::showScreenshot(int index)
             m_screenshotOverlay->setGeometry(base);
         }
         if (m_screenshotLabel) {
-            m_screenshotLabel->setPixmap(px);
+            // 动画结束后把播放层换成"显示尺寸"的图：直接塞原图会让 QLabel 每次重绘都自己缩放一遍
+            m_screenshotLabel->setPixmap(scaledForDisplay(px));
             m_screenshotLabel->setGeometry(base);
         }
         m_screenshotAnimating = false;
@@ -2100,7 +2101,22 @@ QPixmap ContentDetailPage::scaledForDisplay(const QPixmap &px)
     int stackH = m_screenshotStack ? m_screenshotStack->height() : 338;
     if (px.isNull() || stackW <= 0 || stackH <= 0)
         return px;
-    return px.scaled(stackW, stackH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+    const QSize target(stackW, stackH);
+    if (m_scaledScreenshotCacheSize != target) {
+        // 显示区域变了（窗口缩放 / 切到别的卡片），旧尺寸的缓存全部作废
+        m_scaledScreenshotCache.clear();
+        m_scaledScreenshotCacheSize = target;
+    }
+    const auto cached = m_scaledScreenshotCache.constFind(px.cacheKey());
+    if (cached != m_scaledScreenshotCache.constEnd())
+        return cached.value();
+
+    const QPixmap scaled = px.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    if (m_scaledScreenshotCache.size() >= 8)
+        m_scaledScreenshotCache.clear();
+    m_scaledScreenshotCache.insert(px.cacheKey(), scaled);
+    return scaled;
 }
 
 void ContentDetailPage::updateThumbnailHighlight()

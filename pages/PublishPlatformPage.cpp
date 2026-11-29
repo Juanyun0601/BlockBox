@@ -1,6 +1,6 @@
 /**
  * @file   PublishPlatformPage.cpp
- * @brief  平台跳转页实现
+ * @brief  发布平台页实现
  * @author BlockBox Team
  * @date   2026-11-07
  */
@@ -15,6 +15,13 @@
 #include "components/ForumKit.h"
 #include "components/OutlinedLabel.h"
 #include "layouts/FlowLayout.h"
+
+namespace {
+
+/** 拾木空间网页端的发帖入口（投影帖走同一个发布页，分类在页面里选） */
+const QString kShimuPublishUrl = QStringLiteral("https://www.mcimg.com/publish");
+
+} // namespace
 
 PublishPlatformPage::PublishPlatformPage(QWidget *parent)
     : QWidget(parent)
@@ -51,7 +58,11 @@ void PublishPlatformPage::buildUi()
     layout->addWidget(m_subtitle);
 
     layout->addSpacing(10);
-    layout->addWidget(PublishKit::makeSectionTitle(content, tr("跳转平台")));
+
+    // 投影是「选个平台发」，其余资源是「跳到别处发」，区段标题跟着变
+    m_sectionTitle = new OutlinedLabel(QString(), content);
+    m_sectionTitle->setObjectName(QStringLiteral("resourcesSectionTitle"));
+    layout->addWidget(m_sectionTitle);
 
     m_cardsHost = new QWidget(content);
     m_cardsHost->setAttribute(Qt::WA_StyledBackground, false);
@@ -62,12 +73,10 @@ void PublishPlatformPage::buildUi()
     layout->addWidget(buildTipsCard(content));
     layout->addStretch(1);
 
-    auto *hint = new QLabel(
-        tr("平台页面会在浏览器里打开；发布成功后回到方块盒子，资源页就能搜到你的作品。"),
-        content);
-    hint->setObjectName(QStringLiteral("forumMuted"));
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
+    m_hint = new QLabel(content);
+    m_hint->setObjectName(QStringLiteral("forumMuted"));
+    m_hint->setWordWrap(true);
+    layout->addWidget(m_hint);
 
     scroll->setWidget(content);
     outer->addWidget(scroll);
@@ -78,9 +87,33 @@ void PublishPlatformPage::setKind(PublishKit::ResourceKind kind)
     m_kind = kind;
     const QString name = PublishKit::kindName(kind);
     m_pageTitle->setText(tr("发布%1").arg(name));
-    m_subtitle->setText(
-        tr("方块盒子不托管%1文件，请选择下面的平台，在网页端完成发布").arg(name));
+
+    // 投影两边都能发：方块盒子里直接发帖上传，拾木空间在浏览器里发
+    const bool bothSides = (kind == PublishKit::ResourceKind::Schematic);
+    if (bothSides)
+    {
+        m_subtitle->setText(
+            tr("投影可以发到方块盒子社区，也可以发到拾木空间，选一个平台继续"));
+    }
+    else
+    {
+        m_subtitle->setText(
+            tr("方块盒子不托管%1文件，请选择下面的平台，在网页端完成发布").arg(name));
+    }
+
+    if (m_sectionTitle)
+        m_sectionTitle->setText(bothSides ? tr("发布到哪个平台") : tr("跳转平台"));
+
+    if (m_hint)
+    {
+        m_hint->setText(bothSides
+                            ? tr("发到方块盒子会在启动器里直接进「投影分享」板块上传；发到拾木空间会在浏览器里打开发布页，"
+                                 "发完把「资源 > 投影」的来源切到拾木空间就能看到。")
+                            : tr("平台页面会在浏览器里打开；发布成功后回到方块盒子，资源页就能搜到你的作品。"));
+    }
+
     rebuildPlatformCards();
+    rebuildTips();
 }
 
 void PublishPlatformPage::rebuildPlatformCards()
@@ -89,6 +122,30 @@ void PublishPlatformPage::rebuildPlatformCards()
         return;
 
     ForumKit::clearLayout(m_cardsLayout);
+
+    // ── 投影：方块盒子 / 拾木空间二选一 ──
+    if (m_kind == PublishKit::ResourceKind::Schematic)
+    {
+        auto *localCard = PublishKit::makeChoiceCard(
+            m_cardsHost, tr("发布到方块盒子"),
+            tr("进社区「投影分享」板块，填标题、简介后直接上传 .litematic / .schem"),
+            QColor(QStringLiteral("#3B82F6")), QColor(QStringLiteral("#1D4ED8")),
+            QStringLiteral(":/Images/Icons/list.svg"), 400, 108);
+        localCard->setToolTip(tr("在方块盒子社区的「投影分享」板块发布"));
+        localCard->onClick = [this]() { emit composeRequested(); };
+        m_cardsLayout->addWidget(localCard);
+
+        auto *shimuCard = PublishKit::makeChoiceCard(
+            m_cardsHost, tr("发布到拾木空间"),
+            tr("在拾木空间（mcimg.com）发投影帖 · 浏览器里上传文件"),
+            QColor(QStringLiteral("#14B8A6")), QColor(QStringLiteral("#0F766E")),
+            QStringLiteral(":/Images/Icons/external_link.svg"), 400, 108);
+        shimuCard->setToolTip(kShimuPublishUrl);
+        const QString shimuUrl = kShimuPublishUrl;
+        shimuCard->onClick = [this, shimuUrl]() { emit jumpRequested(shimuUrl); };
+        m_cardsLayout->addWidget(shimuCard);
+        return;
+    }
 
     // ── CurseForge ──
     const QString cfUrl = PublishKit::curseForgeUrl(m_kind);
@@ -131,7 +188,7 @@ void PublishPlatformPage::rebuildPlatformCards()
     }
 }
 
-QWidget *PublishPlatformPage::buildTipsCard(QWidget *parent) const
+QWidget *PublishPlatformPage::buildTipsCard(QWidget *parent)
 {
     auto *card = ForumKit::makeCard(parent);
     auto *layout = new QVBoxLayout(card);
@@ -142,18 +199,45 @@ QWidget *PublishPlatformPage::buildTipsCard(QWidget *parent) const
     title->setObjectName(QStringLiteral("forumSectionTitle"));
     layout->addWidget(title);
 
-    const QStringList tips = {
-        tr("1. 在平台登录创作者账号，填写资源信息并上传文件"),
-        tr("2. 等待平台审核通过（通常几小时到几天）"),
-        tr("3. 发布完成后回到方块盒子，在「资源」页就能搜到并下载"),
-    };
-    for (const QString &tip : tips)
-    {
-        auto *label = new QLabel(tip, card);
-        label->setObjectName(QStringLiteral("forumMuted"));
-        label->setWordWrap(true);
-        layout->addWidget(label);
-    }
+    // 条目每次 setKind 重来，标题留在外层不动
+    m_tipsLayout = new QVBoxLayout();
+    m_tipsLayout->setContentsMargins(0, 0, 0, 0);
+    m_tipsLayout->setSpacing(6);
+    layout->addLayout(m_tipsLayout);
 
     return card;
+}
+
+void PublishPlatformPage::rebuildTips()
+{
+    if (!m_tipsLayout)
+        return;
+
+    ForumKit::clearLayout(m_tipsLayout);
+
+    QStringList tips;
+    if (m_kind == PublishKit::ResourceKind::Schematic)
+    {
+        tips = {
+            tr("1. 方块盒子：在发布详情页选「投影分享」板块，写简介并上传投影文件，发完立刻在社区可见"),
+            tr("2. 拾木空间：浏览器登录后新建帖子，填标题、选分类并上传 .litematic / .schem"),
+            tr("3. 两边的投影都能在「资源 > 投影」里搜索，一键下载进实例"),
+        };
+    }
+    else
+    {
+        tips = {
+            tr("1. 在平台登录创作者账号，填写资源信息并上传文件"),
+            tr("2. 等待平台审核通过（通常几小时到几天）"),
+            tr("3. 发布完成后回到方块盒子，在「资源」页就能搜到并下载"),
+        };
+    }
+
+    for (const QString &tip : tips)
+    {
+        auto *label = new QLabel(tip);
+        label->setObjectName(QStringLiteral("forumMuted"));
+        label->setWordWrap(true);
+        m_tipsLayout->addWidget(label);
+    }
 }

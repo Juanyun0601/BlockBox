@@ -1,7 +1,6 @@
 #include "MultiThreadDownloader.h"
 #include "GithubAccelerator.h"
 
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
@@ -12,13 +11,22 @@
 #include <QTimer>
 #include <QUrl>
 
+namespace {
+// 分段读写块大小：流式落盘/合并时按块处理，避免大文件一次性占用过多内存
+constexpr qint64 kIoChunkSize = 1024 * 1024;
+// 分段传输无数据流动的超时时间（触发后走断点续传重试）
+constexpr int kSegmentTransferTimeoutMs = 120000;
+// 大小探测（HEAD）重试上限
+constexpr int kMaxHeadRetries = 2;
+}
+
 MultiThreadDownloader::MultiThreadDownloader(QObject *parent)
     : QObject(parent)
     , m_networkManager(new QNetworkAccessManager(this))
     , m_fileSize(0)
     , m_threadCount(4)
     , m_cancelled(false)
-    , m_fetchingSize(false)
+    , m_finished(false)
     , m_completedSegments(0)
 {
 }
@@ -41,6 +49,7 @@ void MultiThreadDownloader::startDownload(const QString &url, const QString &sav
         m_userAgent = QStringLiteral("BlockBox/1.0");
     }
     m_cancelled = false;
+    m_finished = false;
     m_completedSegments = 0;
     m_segments.clear();
     m_activeReplies.clear();
@@ -49,12 +58,8 @@ void MultiThreadDownloader::startDownload(const QString &url, const QString &sav
     fetchFileSize();
 }
 
-void MultiThreadDownloader::fetchFileSize()
+void MultiThreadDownloader::fetchFileSize(int attempt)
 {
-    m_fetchingSize = true;
-
-    QPointer<MultiThreadDownloader> self(this);
-
     QNetworkRequest request(m_url);
     request.setHeader(QNetworkRequest::UserAgentHeader, m_userAgent);
     request.setRawHeader("Accept", "*/*");
@@ -63,20 +68,24 @@ void MultiThreadDownloader::fetchFileSize()
     QNetworkReply *reply = m_networkManager->head(request);
     m_activeReplies.insert(reply);
 
-    connect(reply, &QNetworkReply::finished, this, [self, reply]() {
-        if (!self) return;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, attempt]() {
+        m_activeReplies.remove(reply);
+        reply->deleteLater();
 
-        self->m_activeReplies.remove(reply);
-
-        if (self->m_cancelled) {
-            reply->deleteLater();
-            self->failDownload(QStringLiteral("已取消"));
+        if (m_cancelled) {
+            failDownload(QStringLiteral("已取消"));
             return;
         }
 
         if (reply->error() != QNetworkReply::NoError) {
-            reply->deleteLater();
-            self->failDownload(QStringLiteral("无法获取文件信息: %1").arg(reply->errorString()));
+            if (attempt < kMaxHeadRetries) {
+                QTimer::singleShot(1000, this, [this, attempt]() {
+                    if (!m_cancelled && !m_finished)
+                        fetchFileSize(attempt + 1);
+                });
+                return;
+            }
+            failDownload(QStringLiteral("无法获取文件信息: %1").arg(reply->errorString()));
             return;
         }
 
@@ -88,20 +97,17 @@ void MultiThreadDownloader::fetchFileSize()
             acceptRanges = true;
         }
 
-        reply->deleteLater();
-
         if (!acceptRanges || fileSize <= 0) {
-            self->failDownload(QStringLiteral("服务器不支持多线程分段下载（缺少 Accept-Ranges: bytes），请使用单线程下载"));
+            failDownload(QStringLiteral("服务器不支持多线程分段下载（缺少 Accept-Ranges: bytes），请使用单线程下载"));
             return;
         }
 
         if (fileSize < 1024 * 1024) {
-            self->m_threadCount = 1;
+            m_threadCount = 1;
         }
 
-        self->m_fileSize = fileSize;
-        self->m_fetchingSize = false;
-        self->startSegmentDownloads();
+        m_fileSize = fileSize;
+        startSegmentDownloads();
     });
 }
 
@@ -128,29 +134,83 @@ void MultiThreadDownloader::startSegmentDownloads()
         seg.tempPath = m_tempDir + QString("/seg_%1.tmp").arg(i);
         seg.completed = false;
         seg.reply = nullptr;
+        seg.file = nullptr;
+        seg.received = 0;
+        seg.pendingSkip = 0;
+        seg.retries = 0;
     }
 
     for (int i = 0; i < actualThreads; ++i) {
-        downloadSegment(i, m_segments[i].start, m_segments[i].end);
+        requestSegment(i);
     }
 }
 
-QNetworkReply* MultiThreadDownloader::downloadSegment(int index, qint64 start, qint64 end)
+qint64 MultiThreadDownloader::segmentLength(int index) const
 {
+    if (index < 0 || index >= m_segments.size())
+        return 0;
+    const Segment &seg = m_segments.at(index);
+    return seg.end - seg.start + 1;
+}
+
+void MultiThreadDownloader::requestSegment(int index)
+{
+    if (m_cancelled || m_finished)
+        return;
+    if (index < 0 || index >= m_segments.size())
+        return;
+
+    Segment &seg = m_segments[index];
+    if (seg.completed)
+        return;
+
+    // 打开/续写分段临时文件
+    if (!seg.file) {
+        seg.file = new QFile(seg.tempPath, this);
+        QIODevice::OpenMode mode = QIODevice::WriteOnly;
+        if (seg.received > 0)
+            mode |= QIODevice::Append;
+        if (!seg.file->open(mode)) {
+            const QString err = seg.file->errorString();
+            delete seg.file;
+            seg.file = nullptr;
+            failDownload(QStringLiteral("无法写入分段 %1 文件: %2").arg(index).arg(err));
+            return;
+        }
+    }
+
+    const qint64 from = seg.start + seg.received;
+    if (from > seg.end) {
+        // 分段已收满（例如服务器曾发送超额数据），直接收尾
+        finalizeSegment(index);
+        return;
+    }
+
     QNetworkRequest request(m_url);
     request.setHeader(QNetworkRequest::UserAgentHeader, m_userAgent);
     request.setRawHeader("Accept", "*/*");
-    request.setRawHeader("Range", QString("bytes=%1-%2").arg(start).arg(end).toUtf8());
-    request.setTransferTimeout(300000);
+    request.setRawHeader("Range", QString("bytes=%1-%2").arg(from).arg(seg.end).toUtf8());
+    request.setTransferTimeout(kSegmentTransferTimeoutMs);
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 
     QNetworkReply *reply = m_networkManager->get(request);
     m_activeReplies.insert(reply);
-    m_segments[index].reply = reply;
+    seg.reply = reply;
+    seg.pendingSkip = -1; // 由首个数据块按响应状态决定是否丢弃前导字节
 
     reply->setProperty("segIndex", index);
 
     connect(reply, &QNetworkReply::finished, this, &MultiThreadDownloader::onSegmentFinished);
+
+    connect(reply, &QNetworkReply::readyRead, this, [this, index, reply]() {
+        if (index < 0 || index >= m_segments.size())
+            return;
+        Segment &seg = m_segments[index];
+        if (seg.reply != reply || m_cancelled)
+            return;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        consumeReplyData(index, reply, status);
+    });
 
     connect(reply, &QNetworkReply::downloadProgress, this,
         [this](qint64 bytesReceived, qint64 bytesTotal) {
@@ -158,8 +218,65 @@ QNetworkReply* MultiThreadDownloader::downloadSegment(int index, qint64 start, q
             Q_UNUSED(bytesTotal);
             updateProgress();
         });
+}
 
-    return reply;
+// 将响应数据流式写入分段文件；返回 false 表示发生致命写入错误（已安排失败流程）
+bool MultiThreadDownloader::consumeReplyData(int index, QNetworkReply *reply, int status)
+{
+    if (m_cancelled || m_finished)
+        return false;
+    if (index < 0 || index >= m_segments.size())
+        return false;
+
+    Segment &seg = m_segments[index];
+    const qint64 segLen = segmentLength(index);
+
+    // 服务器忽略 Range 返回全量内容（非 206）时，丢弃响应中位于本分段之前的字节
+    if (seg.pendingSkip < 0)
+        seg.pendingSkip = (status == 206) ? 0 : (seg.start + seg.received);
+
+    while (reply->bytesAvailable() > 0) {
+        if (seg.received >= segLen) {
+            // 已收满本分段，丢弃服务器多发的数据
+            if (reply->read(kIoChunkSize).isEmpty())
+                return true;
+            continue;
+        }
+
+        QByteArray data;
+        if (seg.pendingSkip > 0) {
+            data = reply->read(qMin<qint64>(seg.pendingSkip, kIoChunkSize));
+            if (data.isEmpty())
+                return true;
+            seg.pendingSkip -= data.size();
+            continue;
+        }
+
+        data = reply->read(qMin<qint64>(kIoChunkSize, segLen - seg.received));
+        if (data.isEmpty())
+            return true;
+
+        qint64 off = 0;
+        while (off < data.size()) {
+            const qint64 n = seg.file->write(data.constData() + off, data.size() - off);
+            if (n <= 0) {
+                // 写盘失败（磁盘满等）：终止该请求并直接失败，重试也无法恢复
+                seg.reply = nullptr;
+                seg.file->close();
+                reply->abort();
+                const QString msg = QStringLiteral("无法写入分段 %1 文件: %2")
+                                        .arg(index).arg(seg.file->errorString());
+                delete seg.file;
+                seg.file = nullptr;
+                QTimer::singleShot(0, this, [this, msg]() { failDownload(msg); });
+                return false;
+            }
+            off += n;
+            seg.received += n;
+        }
+        updateProgress();
+    }
+    return true;
 }
 
 void MultiThreadDownloader::onSegmentFinished()
@@ -170,39 +287,62 @@ void MultiThreadDownloader::onSegmentFinished()
     m_activeReplies.remove(reply);
 
     int segIndex = reply->property("segIndex").toInt();
+    if (segIndex < 0 || segIndex >= m_segments.size()) {
+        reply->deleteLater();
+        return;
+    }
+
+    Segment &seg = m_segments[segIndex];
+    if (seg.reply != reply) {
+        reply->deleteLater();
+        return;
+    }
+    seg.reply = nullptr;
 
     if (m_cancelled) {
         reply->deleteLater();
         return;
     }
 
-    if (reply->error() != QNetworkReply::NoError) {
-        QString errorStr = reply->errorString();
-        reply->deleteLater();
-        failDownload(QStringLiteral("分段 %1 下载失败: %2").arg(segIndex).arg(errorStr));
-        return;
-    }
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QNetworkReply::NetworkError err = reply->error();
+    QString errorStr = reply->errorString();
 
-    QByteArray data = reply->readAll();
+    // 把尚在缓冲的数据落盘
+    if (err == QNetworkReply::NoError) {
+        if (!consumeReplyData(segIndex, reply, status))
+            return;
+    }
     reply->deleteLater();
 
-    if (segIndex < 0 || segIndex >= m_segments.size()) return;
+    const qint64 segLen = segmentLength(segIndex);
+    seg.lastError = (err == QNetworkReply::NoError) ? QStringLiteral("传输不完整") : errorStr;
 
-Segment &seg = m_segments[segIndex];
-    QDir().mkpath(QFileInfo(seg.tempPath).absolutePath());
-    QFile segFile(seg.tempPath);
-    if (!segFile.open(QIODevice::WriteOnly)) {
-        failDownload(QStringLiteral("无法写入分段 %1 文件: %2").arg(segIndex).arg(seg.tempPath));
+    if (err == QNetworkReply::NoError && seg.received >= segLen) {
+        finalizeSegment(segIndex);
         return;
     }
-    qint64 written = segFile.write(data);
-    segFile.close();
-    if (written != data.size()) {
-        failDownload(QStringLiteral("分段 %1 写入不完整（%2/%3 字节）").arg(segIndex).arg(written).arg(data.size()));
+
+    // 分段失败：从断点续传重试，而不是拖垮整个下载
+    retrySegment(segIndex, seg.lastError);
+}
+
+void MultiThreadDownloader::finalizeSegment(int index)
+{
+    if (index < 0 || index >= m_segments.size())
         return;
+
+    Segment &seg = m_segments[index];
+    if (seg.file) {
+        seg.file->close();
+        delete seg.file;
+        seg.file = nullptr;
     }
-    seg.completed = true;
-    m_completedSegments++;
+    if (!seg.completed) {
+        seg.completed = true;
+        seg.received = segmentLength(index);
+        ++m_completedSegments;
+    }
 
     updateProgress();
 
@@ -211,29 +351,69 @@ Segment &seg = m_segments[segIndex];
     }
 }
 
+void MultiThreadDownloader::retrySegment(int index, const QString &reason)
+{
+    Segment &seg = m_segments[index];
+    seg.retries++;
+
+    qWarning() << "[MultiThreadDownloader] 分段" << index << "失败（" << reason
+               << "），第" << seg.retries << "/" << kMaxSegmentRetries << "次断点续传重试";
+
+    // 关闭句柄落盘，续传点以磁盘上实际字节数为准
+    if (seg.file) {
+        seg.file->close();
+        delete seg.file;
+        seg.file = nullptr;
+    }
+    QFile diskFile(seg.tempPath);
+    if (diskFile.size() >= 0)
+        seg.received = qMin(seg.received, diskFile.size());
+
+    if (seg.retries > kMaxSegmentRetries) {
+        failDownload(QStringLiteral("分段 %1 下载失败（已断点续传重试 %2 次）: %3")
+                         .arg(index).arg(kMaxSegmentRetries).arg(reason));
+        return;
+    }
+
+    // 递增退避后重试
+    const int delay = qMin(1000 * seg.retries, 5000);
+    QTimer::singleShot(delay, this, [this, index]() {
+        requestSegment(index);
+    });
+}
+
 void MultiThreadDownloader::mergeSegments()
 {
     QFile outFile(m_savePath);
-    if (!outFile.open(QIODevice::WriteOnly)) {
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         failDownload(QStringLiteral("无法创建输出文件: %1").arg(m_savePath));
         return;
     }
 
-    qint64 written = 0;
     for (int i = 0; i < m_segments.size(); ++i) {
         QFile segFile(m_segments[i].tempPath);
-        if (segFile.open(QIODevice::ReadOnly)) {
-            QByteArray data = segFile.readAll();
-            segFile.close();
-            outFile.write(data);
-            written += data.size();
+        const qint64 expected = segmentLength(i);
+        if (!segFile.open(QIODevice::ReadOnly) || segFile.size() != expected) {
+            outFile.close();
+            failDownload(QStringLiteral("分段 %1 数据不完整，无法合并").arg(i));
+            return;
         }
+        while (!segFile.atEnd()) {
+            const QByteArray chunk = segFile.read(kIoChunkSize);
+            if (chunk.isEmpty() || outFile.write(chunk) != chunk.size()) {
+                outFile.close();
+                failDownload(QStringLiteral("写入输出文件失败: %1").arg(m_savePath));
+                return;
+            }
+        }
+        segFile.close();
     }
     outFile.close();
 
     cleanup();
 
     qDebug() << "[MultiThreadDownloader] 下载完成：" << m_savePath;
+    m_finished = true;
     emit downloadCompleted(m_taskId, m_savePath);
 }
 
@@ -241,15 +421,16 @@ void MultiThreadDownloader::updateProgress()
 {
     qint64 totalReceived = 0;
     for (const Segment &seg : m_segments) {
-        if (seg.completed) {
-            totalReceived += (seg.end - seg.start + 1);
-        }
+        totalReceived += qMin<qint64>(seg.received, seg.end - seg.start + 1);
     }
     emit downloadProgress(m_taskId, totalReceived, m_fileSize);
 }
 
 void MultiThreadDownloader::failDownload(const QString &error)
 {
+    if (m_finished)
+        return;
+    m_finished = true;
     m_cancelled = true;
     cleanup();
     qWarning() << "[MultiThreadDownloader] 下载失败：" << error;
@@ -264,11 +445,22 @@ void MultiThreadDownloader::cancelDownload()
 
 void MultiThreadDownloader::cleanup()
 {
-    for (QNetworkReply *reply : m_activeReplies) {
+    const QSet<QNetworkReply*> replies = m_activeReplies;
+    m_activeReplies.clear();
+    for (QNetworkReply *reply : replies) {
+        disconnect(reply, nullptr, this, nullptr);
         reply->abort();
         reply->deleteLater();
     }
-    m_activeReplies.clear();
+
+    for (Segment &seg : m_segments) {
+        seg.reply = nullptr;
+        if (seg.file) {
+            seg.file->close();
+            delete seg.file;
+            seg.file = nullptr;
+        }
+    }
     m_segments.clear();
 
     if (!m_tempDir.isEmpty()) {
@@ -276,5 +468,6 @@ void MultiThreadDownloader::cleanup()
         if (dir.exists()) {
             dir.removeRecursively();
         }
+        m_tempDir.clear();
     }
 }

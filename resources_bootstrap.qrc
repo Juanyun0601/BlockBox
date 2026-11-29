@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/harmony">
+        <!-- 进程内跑游戏/安装器用的启动壳：GameBootstrap（退出拦截+日志重定向）+ JarRunner（读 MANIFEST 跑 jar）。
+             内嵌进 so，首次启动时由 HarmonyBootstrap 写到应用数据目录再交给 JVM 使用。 -->
+        <file>resources/harmony/bootstrap.jar</file>
+    </qresource>
+</RCC>

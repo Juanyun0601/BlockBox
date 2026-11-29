@@ -172,7 +172,7 @@ void MorePage::buildUi()
     layout->addStretch(1);
 
     auto *hint = new QLabel(
-        tr("这些入口在左侧「更多」分类下也能直接点到。没找到想要的功能？可以在「反馈」里告诉我们，"
+        tr("没找到想要的功能？可以在「反馈」里告诉我们，"
            "或者到「社区」搜一搜别的玩家是怎么玩的。"),
         content);
     hint->setObjectName(QStringLiteral("forumMuted"));

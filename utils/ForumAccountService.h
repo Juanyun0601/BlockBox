@@ -136,11 +136,36 @@ public:
     /** 发起第三方登录：成功后发 oauthLoginStarted，里面带要打开的浏览器地址 */
     void startOAuthLogin(const QString &provider);
 
+    /**
+     * @brief 网页登录：开一个设备码，浏览器打开发方块盒子论坛登录页
+     *
+     * 用户在网页上随便用哪种方式登录（账号密码 / 扫码 / 第三方），登录完网页把设备码
+     * 标成已授权，这边轮询到 authorized 就直接登录。和第三方登录共用轮询与信号。
+     */
+    void startWebLogin();
+
     /** 放弃正在等待的第三方登录（离开登录页 / 点取消） */
     void cancelOAuthLogin();
 
     /** 是否正在等待浏览器完成授权 */
     bool oauthLoginBusy() const { return m_oauthBusy; }
+
+    // ── 第三方账号绑定（账号设置里绑定 / 解绑 GitHub、LittleSkin、微信等） ──
+
+    /** 拉取当前账号已绑定的第三方账号清单（进入账号设置时调用） */
+    void fetchOAuthLinks();
+
+    /**
+     * @brief 把某个第三方账号绑到当前论坛账号
+     *
+     * 和登录共用设备码流程：向论坛申请带绑定意图的设备码、打开浏览器授权，
+     * 授权完成论坛就把第三方账号记到当前账号名下。结果走 oauthBindSucceeded /
+     * oauthBindFailed，绑定列表用 fetchOAuthLinks 重新拉。
+     */
+    void startOAuthBind(const QString &provider);
+
+    /** 解除某个第三方账号的绑定（服务端不允许解绑唯一的登录方式） */
+    void unbindOAuthProvider(const QString &provider);
 
     // ── 手机扫码登录（电脑端） ──
     //
@@ -165,6 +190,21 @@ public:
 
     /** 当前二维码里编码的地址（界面上可一并显示） */
     QString qrLoginScanUrl() const { return m_qrScanUrl; }
+
+    // ── 微信专用码（电脑端「扫码登录」里的第二个页签） ──
+    //
+    // 微信扫不了方块盒子手机端那张通用码，所以单独要一张公众号扫码页的码：
+    // 图像和 qid 由论坛服务端向 QuickAuth 取，客户只拿图 + 编号；
+    // 扫完后拿授权状态里的 code + state 换会话，全程不弹浏览器。
+
+    /** 申请一张微信专用码 */
+    void requestWechatQrCode();
+    /** 问一次这张微信码扫了没有（界面每 2 秒调一次） */
+    void pollWechatQrStatus(const QString &qid);
+    /** 微信那边授权完成：拿回调地址里的 code + state 换会话并登录 */
+    void finishWechatQrLogin(const QString &redirectUrl);
+    /** 放弃微信码（切回通用码时调）：停掉本地状态，服务端那张码自己会过期 */
+    void cancelWechatQrCode();
 
     // ── 手机端：扫码后确认电脑登录 ──
 
@@ -316,6 +356,33 @@ signals:
     /** 第三方登录失败 / 超时 / 取消，message 可直接展示 */
     void oauthLoginFailed(const QString &message);
 
+    // ── 微信专用码 ──
+
+    /** 二维码到手：image 是 data URI，qid 用来轮询 */
+    void wechatQrCodeReady(const QString &image, const QString &qid, int expiresIn);
+    /** 二维码拿不到（论坛没配微信 / QuickAuth 打不开） */
+    void wechatQrCodeFailed(const QString &message);
+    /** 扫码状态：pending / scan / auth / reject */
+    void wechatQrStatusChanged(const QString &state, const QString &redirectUrl);
+    /** 微信扫码登录完成（userChanged 也会跟着发） */
+    void wechatQrLoginSucceeded(const ForumUser &user);
+    /** 微信扫码登录没完成 */
+    void wechatQrLoginFailed(const QString &message);
+
+    // ── 第三方账号绑定 ──
+
+    /** 绑定清单到手：providers 是论坛开启的第三方方式，links 是当前账号已绑的 */
+    void oauthLinksChanged(const QJsonArray &providers, const QJsonArray &links);
+
+    /** 绑定申请成功：界面该打开 verificationUrl 让用户去授权 */
+    void oauthBindStarted(const QString &provider, const QString &verificationUrl, int expiresIn);
+
+    /** 第三方账号已绑到当前账号（绑定列表需要重新拉一次） */
+    void oauthBindSucceeded(const QString &provider);
+
+    /** 绑定失败 / 超时 / 被取消，message 可直接展示 */
+    void oauthBindFailed(const QString &provider, const QString &message);
+
     // ── 手机扫码登录：电脑端 ──
 
     /**
@@ -324,6 +391,9 @@ signals:
      * @param scanUrl   编码进二维码的地址
      * @param expiresIn 有效期秒数（倒计时用）
      */
+    /** 这张通用码被微信扫过：界面该换成微信专用码 */
+    void qrLoginChannelWechat();
+
     void qrLoginStarted(const QString &ticket, const QString &scanUrl, int expiresIn);
 
     /**
@@ -428,6 +498,9 @@ private:
     /** 停掉设备码轮询并清掉本次登录状态 */
     void stopOAuthPolling();
 
+    /** 设备码流程失败收尾：按这次是登录还是绑定，把失败发到对应的信号上 */
+    void failOAuth(const QString &message);
+
     /** 轮询一次设备码状态；授权完成时在这里落地会话 */
     void pollOAuthStatus();
 
@@ -460,6 +533,7 @@ private:
     int m_oauthIntervalMs = 3000;
     int m_oauthRemainingPolls = 0;
     bool m_oauthBusy = false;
+    bool m_oauthBindMode = false;   ///< true = 这次设备码流程是「绑定」而不是登录
     int m_oauthNetworkRetries = 0;
 
     // 手机扫码登录（电脑端等手机扫 / 手机端扫完确认）
@@ -470,5 +544,7 @@ private:
     int m_qrNetworkRetries = 0;  ///< 轮询遇到网络抖动的连续重试次数
     bool m_qrBusy = false;       ///< 正在等待手机扫码
     bool m_qrScanned = false;    ///< 手机已经扫过（避免重复发「已扫码」）
+    int m_wechatQrGeneration = 0; ///< 微信专用码：切来切去时作废旧回调
+    bool m_qrWechatReported = false; ///< 这张通用码「被微信扫过」已经报过给界面
     int m_qrGeneration = 0;      ///< 连点重开时用它作废旧的回调
 };

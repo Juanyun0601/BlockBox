@@ -48,6 +48,10 @@ public:
     /** 切换到指定标签（0首页 1AI助手 2快捷指令 3联机 4资源管理 5设置） */
     void switchToTab(int index);
 
+signals:
+    /** 首页「启动游戏」：带当前实例 ID 请求启动（主窗口统一走基岩版启动入口） */
+    void launchGameRequestedFor(const QString &instanceId);
+
 protected:
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;

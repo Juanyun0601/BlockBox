@@ -29,6 +29,20 @@
 #include "pages/InstanceRecordingsPage.h"
 #include "utils/SettingsManager.h"
 
+namespace {
+
+// 实例管理页改成懒加载后，页面还没建出来时也可能产生「启动日志」：
+// 先记在这里，页面建好后一次性补进启动日志页。留个上限防止长期不打开越攒越多。
+constexpr int kMaxPendingLauncherLogs = 2000;
+
+QStringList &pendingLauncherLogs()
+{
+    static QStringList s_pending;
+    return s_pending;
+}
+
+} // namespace
+
 InstanceManagePage::InstanceManagePage(QWidget *parent)
     : QWidget(parent)
     , m_overviewPage(nullptr)
@@ -441,6 +455,23 @@ void InstanceManagePage::initUI()
 
     m_contentStack->setCurrentIndex(0);
     mainLayout->addWidget(m_contentStack);
+
+    // 懒加载期间攒下的启动日志：页面一建好就补进去，避免「启动日志」页是空的
+    if (m_logPage && !pendingLauncherLogs().isEmpty())
+    {
+        const QStringList pending = pendingLauncherLogs();
+        pendingLauncherLogs().clear();
+        for (const QString &line : pending)
+            m_logPage->addLauncherLog(line);
+    }
+}
+
+void InstanceManagePage::queuePendingLauncherLog(const QString &detail)
+{
+    QStringList &pending = pendingLauncherLogs();
+    if (pending.size() >= kMaxPendingLauncherLogs)
+        pending.removeFirst();
+    pending.append(detail);
 }
 
 void InstanceManagePage::resizeEvent(QResizeEvent *event)

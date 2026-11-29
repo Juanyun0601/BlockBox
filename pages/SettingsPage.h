@@ -23,6 +23,7 @@
 #include <QTextEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QVector>
 #include <QWidget>
 
 #include "utils/PageFilter.h"
@@ -62,6 +63,8 @@ signals:
     void migrationFinished(bool openInstances);
     /** AI 助手设置里改了本地 MCP 服务器开关 / 端口 / 令牌 / 写权限 */
     void mcpServerSettingsChanged();
+    /** AI 助手设置里改了浏览器扩展桥接开关 / 端口 / 连接码 */
+    void browserBridgeSettingsChanged();
 
 private slots:
     void onNavItemClicked(int index);
@@ -121,6 +124,29 @@ public:
     /** 基岩版模式：隐藏 Java 版相关设置页与设置行 */
     void setBedrockMode(bool bedrock);
 
+    /** 顶栏搜索能命中的一条设置项（由本页遍历自己的卡片 / 设置行产出） */
+    struct SearchableRow
+    {
+        QString title;        ///< 设置项名（设置行第一行文字 / 卡片标题）
+        QString cardTitle;    ///< 所在卡片标题
+        QString pageTitle;    ///< 所在设置子页标题（形如「设置>界面设置」）
+        int stackIndex = -1;  ///< 所在设置子页序号
+    };
+
+    /** 列出所有可被顶栏搜索命中的设置项（设置页建好后调用一次即可） */
+    QVector<SearchableRow> searchableRows() const;
+
+    /**
+     * @brief 顶栏搜索命中某个设置项：切到它所在的子页，过滤到这一项并滚到视野内
+     * @param stackIndex 设置子页序号（-1 表示在所有子页里找）
+     * @param rowText    设置项文字
+     * @return 实际所在子页序号；没找到返回 -1
+     */
+    int openSettingRow(int stackIndex, const QString &rowText);
+
+    /** 由设置子页序号反查 SettingsTabId（顶栏搜索定位 / 恢复侧边栏选中用） */
+    SettingsTabId tabIdForIndex(int index) const;
+
     /**
      * @brief 更新「本地 MCP 服务器」卡片的状态文字
      * @param running 是否正在监听
@@ -128,6 +154,14 @@ public:
      * @param detail  失败原因或附加说明
      */
     void setMcpServerStatus(bool running, quint16 port, const QString &detail);
+
+    /**
+     * @brief 更新「浏览器扩展」卡片的状态文字
+     * @param running 是否正在监听
+     * @param port    实际端口
+     * @param detail  失败原因或附加说明
+     */
+    void setBrowserBridgeStatus(bool running, quint16 port, const QString &detail);
 
 private:
     void initUI();
@@ -230,6 +264,8 @@ private:
     QComboBox       *m_aiDefaultModelCombo = nullptr;
     // AI 助手设置页：本地 MCP 服务器状态标签
     QLabel          *m_mcpStatusLabel = nullptr;
+    // AI 助手设置页：浏览器扩展桥接状态标签
+    QLabel          *m_browserBridgeStatusLabel = nullptr;
     // AI 助手设置页：DSH 插件一键安装（目标配置下拉、状态、两个按钮）
     QComboBox       *m_dshProfileCombo = nullptr;
     QLabel          *m_dshStatusLabel = nullptr;

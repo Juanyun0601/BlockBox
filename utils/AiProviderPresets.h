@@ -215,8 +215,10 @@ struct AiConfiguredModel
 };
 
 /// 将服务商配置（url/key）套用到模型字段（按 urlHint 匹配 apiUrl，回退显示名首词）；返回是否命中
+/// allowNameFallback=false 时仅按 urlHint 精确匹配（自定义代理模型不被同名服务商配置覆盖）
 inline bool aiApplyProviderConfigToModel(const QString &modelApiUrl, const QString &displayName,
-                                         QString &apiUrl, QString &apiKey)
+                                         QString &apiUrl, QString &apiKey,
+                                         bool allowNameFallback = true)
 {
     QSettings settings(QStringLiteral("BlockBox"), QStringLiteral("BlockBox"));
     QMap<QString, QPair<QString, QString>> providerConfigs; // key → (url, apiKey)
@@ -237,7 +239,7 @@ inline bool aiApplyProviderConfigToModel(const QString &modelApiUrl, const QStri
             break;
         }
     }
-    if (matchedKey.isEmpty()) {
+    if (matchedKey.isEmpty() && allowNameFallback) {
         QString name = displayName;
         if (name.contains(" ")) {
             name = name.section(" ", 0, 0);

@@ -915,6 +915,20 @@ QString AiService::buildErrorMessage(QNetworkReply *reply, const QString &body)
                            ? reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
                            : 0;
 
+    // 401 时 Qt 通常拿不到服务端错误体，只会留下一句英文
+    // "Host requires authentication"；换成用户能照着做的提示
+    if (reply && reply->error() == QNetworkReply::AuthenticationRequiredError)
+    {
+        QString msg = tr("服务商返回 401：API Key 缺失、无效或不适用于该服务商，"
+                         "请到 设置 → AI 助手 检查当前模型对应服务商的 API Key");
+        const QString detail = extractServerErrorMessage(body);
+        if (!detail.isEmpty())
+        {
+            msg += QStringLiteral("（%1）").arg(detail);
+        }
+        return msg;
+    }
+
     const QString detail = extractServerErrorMessage(body);
     if (detail.isEmpty())
     {

@@ -22,6 +22,7 @@
 #include <QSet>
 
 #include "BlockRegistry.h"
+#include "CommandCategories.h"
 
 namespace {
 
@@ -157,6 +158,8 @@ QList<CompletionCandidate> CommandCompleter::complete(const QString &input, cons
             const QString reason = checkAvailability(cmd, ctx);
             candidate.available = reason.isEmpty();
             candidate.unavailableReason = reason;
+            candidate.kind = QStringLiteral("command");
+            candidate.category = CommandCategories::commandCategory(cmd.name);
             result.append(candidate);
         }
         return result;
@@ -287,6 +290,8 @@ QList<CompletionCandidate> CommandCompleter::completeCommandName(const QString &
         const QString reason = checkAvailability(cmd, ctx);
         candidate.available = reason.isEmpty();
         candidate.unavailableReason = reason;
+        candidate.kind = QStringLiteral("command");
+        candidate.category = CommandCategories::commandCategory(cmd.name);
         result.append(candidate);
         seenEnglish.insert(cmd.name.toLower());
     }
@@ -304,6 +309,8 @@ QList<CompletionCandidate> CommandCompleter::completeCommandName(const QString &
         const QString reason = checkAvailability(cmd, ctx);
         candidate.available = reason.isEmpty();
         candidate.unavailableReason = reason;
+        candidate.kind = QStringLiteral("command");
+        candidate.category = CommandCategories::commandCategory(cmd.name);
         result.append(candidate);
     }
 
@@ -355,6 +362,7 @@ QList<CompletionCandidate> CommandCompleter::completeParam(const CommandInfo &cm
             candidate.insertText = display; // 插入中文显示形式，翻译器负责转换为 @s/@p
             candidate.detail = detail;
             candidate.available = true;
+            candidate.kind = QStringLiteral("selector");
             result.append(candidate);
         }
     }
@@ -373,6 +381,7 @@ QList<CompletionCandidate> CommandCompleter::completeParam(const CommandInfo &cm
             candidate.insertText = item.chinese.first();
             candidate.detail = QStringLiteral("英文：") + item.english;
             candidate.available = true;
+            candidate.kind = QStringLiteral("item");
             result.append(candidate);
         }
     }
@@ -391,6 +400,7 @@ QList<CompletionCandidate> CommandCompleter::completeParam(const CommandInfo &cm
             candidate.insertText = entity.chinese.first();
             candidate.detail = QStringLiteral("英文：") + entity.english;
             candidate.available = true;
+            candidate.kind = QStringLiteral("entity");
             result.append(candidate);
         }
     }
@@ -409,6 +419,7 @@ QList<CompletionCandidate> CommandCompleter::completeParam(const CommandInfo &cm
             candidate.insertText = effect.chinese.first();
             candidate.detail = QStringLiteral("英文：") + effect.english;
             candidate.available = true;
+            candidate.kind = QStringLiteral("effect");
             result.append(candidate);
         }
     }
@@ -427,6 +438,7 @@ QList<CompletionCandidate> CommandCompleter::completeParam(const CommandInfo &cm
             candidate.insertText = enchant.chinese.first();
             candidate.detail = QStringLiteral("英文：") + enchant.english;
             candidate.available = true;
+            candidate.kind = QStringLiteral("enchantment");
             result.append(candidate);
         }
     }
@@ -451,6 +463,7 @@ QList<CompletionCandidate> CommandCompleter::completeParam(const CommandInfo &cm
             candidate.insertText = label.isEmpty() ? candidateValue : label;
             candidate.detail = param.name;
             candidate.available = true;
+            candidate.kind = QStringLiteral("enum");
             result.append(candidate);
         }
     }
@@ -474,6 +487,7 @@ QList<CompletionCandidate> CommandCompleter::completeParam(const CommandInfo &cm
                 candidate.insertText = block.english;
                 candidate.detail = QStringLiteral("方块");
                 candidate.available = true;
+                candidate.kind = QStringLiteral("block");
                 result.append(candidate);
             }
         }

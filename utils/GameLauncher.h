@@ -18,6 +18,9 @@
 #include <QMutex>
 #include <QPointer>
 #include <QQueue>
+
+class HarmonyGameProcess;
+class HarmonyGameSurface;
 #include <QJsonObject>
 #include <QElapsedTimer>
 #include <QDateTime>
@@ -242,6 +245,10 @@ private:
     static QList<QPointer<GameLauncher>> s_sessions;
 
     QProcess* m_gameProcess;
+    // 鸿蒙端没有子进程可用：游戏跑在本进程的 JVM 里，用这个替身顶替 m_gameProcess
+    HarmonyGameProcess* m_harmonyGame = nullptr;
+    // 鸿蒙端把窗口 surface 与键鼠事件交给 libglfw 的桥
+    HarmonyGameSurface* m_harmonySurface = nullptr;
     LaunchStatus m_status;
     QString m_errorMessage;
     LaunchConfig m_currentConfig;

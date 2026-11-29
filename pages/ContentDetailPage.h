@@ -264,6 +264,9 @@ private:
     QPushButton *m_thumbScrollRightBtn;
     QStringList m_screenshotUrls;
     QVector<QPixmap> m_screenshotPixmaps;
+    // 截图按显示尺寸缩放后的缓存：轮播来回切同一张图时不必反复做平滑重采样
+    QHash<qint64, QPixmap> m_scaledScreenshotCache;
+    QSize m_scaledScreenshotCacheSize;
     int m_currentScreenshotIndex;
     QTimer *m_carouselTimer;
     QTimer *m_carouselResumeTimer;

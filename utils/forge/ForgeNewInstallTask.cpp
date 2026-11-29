@@ -23,6 +23,9 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QProcess>
+#if defined(HARMONY_OS)
+#include "../harmony/HarmonyJvmSession.h"
+#endif
 #include <QStandardPaths>
 #include <QtConcurrent/QtConcurrent>
 #include <QRegularExpression>
@@ -964,6 +967,38 @@ void ForgeNewInstallTask::runProcessors()
             args << arg;
         }
 
+        #if defined(HARMONY_OS)
+        {
+            // 鸿蒙不能 exec：在同进程常驻 JVM 里跑这个处理器（ClassRunner + classpath）
+            auto& session = bb::harmony::HarmonyJvmSession::instance();
+            QString sessionError;
+            if (!session.ensureStarted(javaPath, &sessionError)) {
+                emit completed(false, tr("无法启动Java运行环境: %1").arg(sessionError));
+                return;
+            }
+
+            QStringList toolArgs;
+            bool passedMain = false;
+            for (const QString& a : args) {
+                if (!passedMain) {
+                    if (a == mainClass) {
+                        passedMain = true;
+                    }
+                    continue;
+                }
+                toolArgs << a;
+            }
+
+            const QString capture = QDir::tempPath() + QStringLiteral("/bb-processor.log");
+            QString runError;
+            qDebug() << "[ForgeNewInstallTask][harmony]" << "处理器:" << processor.jar << mainClass;
+            if (!session.runTool(classpath.join(QLatin1Char(':')), mainClass, toolArgs, capture, &runError)) {
+                qWarning() << "[ForgeNewInstallTask][harmony]" << "处理器执行失败:" << processor.jar << runError;
+                emit completed(false, tr("处理器执行失败: %1\n%2").arg(processor.jar, runError));
+                return;
+            }
+        }
+#else
         QProcess process;
         qDebug() << "[ForgeNewInstallTask]" << "正在执行安装处理器:" << processor.jar;
         qDebug() << "[ForgeNewInstallTask]" << "工作目录:" << m_instancePath;
@@ -993,7 +1028,8 @@ void ForgeNewInstallTask::runProcessors()
             return;
         }
 
-        if (!processor.outputs.isEmpty())
+        #endif
+if (!processor.outputs.isEmpty())
         {
             for (auto it = processor.outputs.begin(); it != processor.outputs.end(); ++it)
             {

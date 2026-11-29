@@ -1,0 +1,12 @@
+{
+  "license": "",
+  "devDependencies": {
+    "@types/libprobe.so": "file:./src/main/cpp/types/libprobe"
+  },
+  "author": "",
+  "name": "entry",
+  "description": "BlockBox HarmonyOS runtime probe",
+  "main": "",
+  "version": "1.0.0",
+  "dependencies": {}
+}

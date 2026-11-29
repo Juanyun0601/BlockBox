@@ -25,6 +25,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
+
 class QFile;
 class QNetworkReply;
 class QTimer;
@@ -157,6 +159,9 @@ private:
                               const RuntimeDependencyPackage &package);
     void handleDownloadReply(const RuntimeDependency &dependency,
                              const RuntimeDependencyPackage &package);
+    /** 下载完成后的校验 / 解压 / 落盘：整体丢进线程池，避免界面线程被卡住 */
+    void startPostDownloadInstall(const RuntimeDependency &dependency,
+                                  const RuntimeDependencyPackage &package);
     void finishInstall(const QString &id, bool success, const QString &message);
     void cleanupInstallArtifacts();
     void emitInstallProgress(const QString &id, int percent, const QString &stage);
@@ -180,6 +185,8 @@ private:
     qint64 m_downloadReceived = 0;
     QString m_downloadPath;
     QString m_stagingDir;
+    /** 用户在解压/校验阶段点了取消：由工作线程轮询，取完这段就收手 */
+    std::atomic<bool> m_cancelRequested{false};
     QString m_taskId;
 };
 

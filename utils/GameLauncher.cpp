@@ -7,6 +7,10 @@
 
 #include "GameLauncher.h"
 
+#include "harmony/HarmonyGameProcess.h"
+#include "harmony/HarmonyGameSurface.h"
+#include "harmony/HarmonyRuntimePaths.h"
+
 #include <QApplication>
 #include <QDebug>
 #include <QDir>
@@ -548,7 +552,94 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
     // Start process
     emit launchProgressChanged(85, "启动游戏进程...");
     emit launchDetailAdded("启动游戏进程...");
+#if defined(HARMONY_OS)
+    // 鸿蒙不能 exec 二进制：改走进程内 JVM，状态机与 QProcess 那条路保持一致
+    if (!m_harmonyGame) {
+        m_harmonyGame = new HarmonyGameProcess(this);
+        connect(m_harmonyGame, &HarmonyGameProcess::started, this, &GameLauncher::onProcessStarted);
+        connect(m_harmonyGame, &HarmonyGameProcess::launchDetail, this, [this](const QString& detail) {
+            emit launchDetailAdded(detail);
+        });
+        connect(m_harmonyGame, &HarmonyGameProcess::failed, this, [this](const QString& detail) {
+            if (m_harmonySurface) {
+                m_harmonySurface->setInputEnabled(false);
+            }
+            if (m_userCancelled) {
+                m_status = Stopped;
+                emit launchStatusChanged(m_status);
+                return;
+            }
+            m_errorMessage = QStringLiteral("游戏启动失败: %1").arg(detail);
+            m_status = Failed;
+            emit launchStatusChanged(m_status);
+            emit gameCrashed(m_errorMessage);
+        });
+        connect(m_harmonyGame, &HarmonyGameProcess::finished, this, [this](int exitCode, const QString& detail) {
+            if (m_harmonySurface) {
+                m_harmonySurface->setInputEnabled(false);
+            }
+            if (m_userCancelled) {
+                m_status = Stopped;
+                emit launchStatusChanged(m_status);
+                return;
+            }
+            if (!detail.isEmpty()) {
+                emit launchDetailAdded(detail);
+            }
+            m_status = Stopped;
+            emit gameStopped(exitCode);
+            emit launchStatusChanged(m_status);
+        });
+    }
+    {
+        // 把当前窗口的 surface 与输入交给游戏原生层（libglfw），游戏就画在启动器这块窗口上
+        if (!m_harmonySurface) {
+            m_harmonySurface = new HarmonyGameSurface();
+            const std::string appLibDir = bb::harmony::AppLibDirectory();
+            const std::string glfwPath = bb::harmony::FindLibrary(appLibDir, "libglfw");
+            const QString glfwPathQt = QString::fromStdString(glfwPath);
+
+            QWindow* hostWindow = nullptr;
+            const QWindowList windows = QApplication::topLevelWindows();
+            for (QWindow* candidate : windows) {
+                if (candidate && candidate->isVisible()) {
+                    hostWindow = candidate;
+                    break;
+                }
+            }
+
+            QString surfaceError;
+            if (!hostWindow) {
+                emit launchDetailAdded("没有可见窗口，跳过游戏窗口注入");
+            } else {
+                m_harmonySurface->setParent(hostWindow);
+                if (!m_harmonySurface->attach(glfwPathQt, &surfaceError)) {
+                    emit launchDetailAdded(QStringLiteral("游戏窗口注入失败: %1").arg(surfaceError));
+                } else if (!m_harmonySurface->bindWindow(hostWindow, &surfaceError)) {
+                    emit launchDetailAdded(QStringLiteral("游戏窗口绑定失败: %1").arg(surfaceError));
+                } else {
+                    emit launchDetailAdded(
+                        QStringLiteral("游戏窗口已交给原生层（libglfw=%1）")
+                            .arg(glfwPathQt.isEmpty() ? QStringLiteral("libglfw.so") : glfwPathQt));
+                }
+            }
+        }
+        if (m_harmonySurface) {
+            m_harmonySurface->setInputEnabled(true);
+        }
+
+        QString harmonyError;
+        if (!m_harmonyGame->start(javaPath, args, m_cachedGameDir, &harmonyError)) {
+            m_errorMessage = harmonyError;
+            m_status = Failed;
+            emit launchStatusChanged(m_status);
+            emit gameCrashed(m_errorMessage);
+            return;
+        }
+    }
+#else
     m_gameProcess->start(javaPath, args);
+#endif
 
     emit launchDetailAdded("游戏启动命令已发送，正在启动...");
 }
@@ -606,6 +697,18 @@ void GameLauncher::sendTouchInputKeys(const QStringList &keys, bool pressed)
 
 void GameLauncher::stopGame()
 {
+#if defined(HARMONY_OS)
+    if (m_harmonyGame && m_harmonyGame->isRunning()) {
+        // 与子进程那条路保持同样的语义：先打「用户取消」标记，再让游戏自己退
+        m_userCancelled = true;
+        m_harmonyGame->stop();
+        cleanup();
+        m_status = Stopped;
+        emit launchStatusChanged(m_status);
+        emit gameStopped(0);
+        return;
+    }
+#endif
     if (m_gameProcess && m_gameProcess->state() == QProcess::Running) {
         // 标记本次进程结束由用户手动取消触发，供 onProcessFinished/onProcessError
         // 以及 UI 层区分"用户取消"与"游戏自然退出/崩溃"，避免误报错误信息或触发自动重试
@@ -621,11 +724,20 @@ void GameLauncher::stopGame()
 
 bool GameLauncher::isGameRunning()
 {
+#if defined(HARMONY_OS)
+    if (m_harmonyGame && m_harmonyGame->isRunning()) {
+        return true;
+    }
+#endif
     return m_gameProcess && m_gameProcess->state() == QProcess::Running;
 }
 
 void GameLauncher::cleanup()
 {
+#if defined(HARMONY_OS)
+    // 进程内 JVM 没有外部句柄要关；线程已在 HarmonyGameProcess 里回收
+    return;
+#endif
     if (m_gameProcess) {
         m_gameProcess->close();
     }

@@ -15,6 +15,7 @@
 
 #include <QWidget>
 
+#include "utils/DownloadTaskManager.h"
 #include "utils/SegmentedDownloader.h"
 
 class QLabel;
@@ -39,6 +40,12 @@ private:
 
     /** 校验输入并开始一次下载 */
     void startDownload();
+    /** 开始下载时在任务栏挂一条任务（任务栏 / 任务列表 / 详情页共用） */
+    void beginTaskTracking(const QString &savePath);
+    /** 把下载器状态同步到任务栏那条任务上 */
+    void syncTaskState();
+    /** 任务栏 / 任务列表 / 详情页点了暂停、继续、取消：接到自己的下载器上 */
+    bool handleTaskControl(TaskControlAction action);
     /** 选保存位置（文件名默认取直链里的文件名） */
     void browseSavePath();
     /** 直链变化时把「保存位置」里的文件名跟着换掉（用户手选过就不再动） */
@@ -74,4 +81,5 @@ private:
     qint64 m_lastSpeed = 0;
     int m_lastEta = -1;
     QString m_finishedPath;       ///< 下载完成的文件路径（「打开所在文件夹」用）
+    QString m_taskId;             ///< 任务栏里的那条任务（没在下载时为空）
 };

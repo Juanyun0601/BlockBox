@@ -218,6 +218,7 @@ public:
     void setMarkers(const QVector<Marker> &markers)
     {
         m_markers = markers;
+        m_markerGroupValid = false;
         update();
     }
 
@@ -251,8 +252,18 @@ public:
         {
             m_hlTimer = new QTimer(this);
             m_hlTimer->setInterval(50);
-            connect(m_hlTimer, &QTimer::timeout, this,
-                    [this]() { update(); });
+            // 脉冲只是一圈二十几像素的光环，没必要整张地图（含上千标记）跟着重绘：
+            // 每次只把高亮圈所在的小方块标脏，其余部分保持原样
+            connect(m_hlTimer, &QTimer::timeout, this, [this]() {
+                if (!m_hlOn || !valid())
+                {
+                    update();
+                    return;
+                }
+                const QPointF c = screenPos(m_hlX, m_hlZ);
+                // 半径上限：22 * 1.35 + 8 ≈ 38，留一点余量
+                update(QRectF(c.x() - 44, c.y() - 44, 88, 88).toAlignedRect());
+            });
         }
         if (m_hlTimer)
         {
@@ -289,6 +300,7 @@ public:
     void setDoneStructures(const QSet<QString> &keys)
     {
         m_doneKeys = keys;
+        m_markerGroupValid = false;
         update();
     }
 
@@ -1412,10 +1424,25 @@ private:
      */
     QVector<MarkerGroup> buildMarkerGroups() const
     {
+        // 视口没变就直接复用上一次的合并结果（脉冲重绘、鼠标移动的高频重绘都靠它）
+        if (m_markerGroupValid && m_mgCount == m_markers.size()
+            && m_mgDoneCount == m_doneKeys.size() && m_mgScale == m_scale
+            && m_mgOffset == m_offset && m_mgSize == size())
+            return m_markerGroupCache;
+
         QVector<MarkerGroup> groups;
         const int n = m_markers.size();
         if (n == 0)
+        {
+            m_markerGroupCache = groups;
+            m_markerGroupValid = true;
+            m_mgCount = 0;
+            m_mgDoneCount = m_doneKeys.size();
+            m_mgScale = m_scale;
+            m_mgOffset = m_offset;
+            m_mgSize = size();
             return groups;
+        }
         groups.reserve(n);
         QVector<bool> used(n, false);
         const double mergeDist = double(kMarkerSize);
@@ -1473,7 +1500,15 @@ private:
             g.allDone = allDone;
             groups.append(g);
         }
-        return groups;
+
+        m_markerGroupCache = groups;
+        m_markerGroupValid = true;
+        m_mgCount = m_markers.size();
+        m_mgDoneCount = m_doneKeys.size();
+        m_mgScale = m_scale;
+        m_mgOffset = m_offset;
+        m_mgSize = size();
+        return m_markerGroupCache;
     }
 
     /** 结构标记：画在方块坐标上；缩到方块不可辨时只保留稀有结构 */
@@ -1955,6 +1990,18 @@ private:
     qint64 m_selChunkZ = 0;
     /** 结构标记（按种子算出、按视口刷新） */
     QVector<Marker> m_markers;
+    /**
+     * 标记合并结果缓存：buildMarkerGroups() 是 O(n²) 的两两比较，
+     * 而定位脉冲的定时器会以 20FPS 重绘，不缓存等于每秒算 20 遍。
+     */
+    mutable QVector<MarkerGroup> m_markerGroupCache;
+    mutable bool m_markerGroupValid = false;
+    /** 缓存对应的视口状态（缩放 / 平移 / 尺寸 / 标记数 / 已完成数） */
+    mutable double m_mgScale = 0.0;
+    mutable QPointF m_mgOffset;
+    mutable QSize m_mgSize;
+    mutable int m_mgCount = -1;
+    mutable int m_mgDoneCount = -1;
     /** 矿物点（已扫描 region 里命中当前勾选矿物的方块坐标） */
     QVector<OreMarker> m_oreMarkers;
     /** 用户手放的标记点（随存档持久化，页面负责数据） */
@@ -6678,7 +6725,18 @@ void WorldMapPage::clearOreState()
 
 void WorldMapPage::onPopupSearchChanged(const QString &)
 {
-    rebuildPopupLists();
+    if (!m_popupSearchTimer)
+    {
+        m_popupSearchTimer = new QTimer(this);
+        m_popupSearchTimer->setSingleShot(true);
+        m_popupSearchTimer->setInterval(150);
+        connect(m_popupSearchTimer, &QTimer::timeout, this, [this]() {
+            if (m_contentPopup && m_contentPopup->isVisible())
+                rebuildPopupLists();
+        });
+    }
+    // 连续输入只在停顿后重建一次，避免每个字符都销毁重建几百个行控件
+    m_popupSearchTimer->start();
 }
 
 void WorldMapPage::onPopupStructToggled(int idx, bool on)

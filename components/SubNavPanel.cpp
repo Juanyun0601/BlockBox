@@ -289,6 +289,23 @@ QString SubNavPanel::searchQuery() const
     return m_searchEdit ? m_searchEdit->text().trimmed() : QString();
 }
 
+void SubNavPanel::setSearchQuery(const QString &query)
+{
+    if (!m_searchEdit)
+        return;
+    const QString trimmed = query.trimmed();
+    if (m_searchEdit->text().trimmed() == trimmed)
+        return;
+
+    m_searchDebounce->stop();
+    // 与 clearSearch 同理：回填后立刻生效，不等 200ms 防抖
+    m_searchEdit->blockSignals(true);
+    m_searchEdit->setText(trimmed);
+    m_searchEdit->blockSignals(false);
+    updateSearchChrome();
+    emit searchQueryChanged(trimmed);
+}
+
 /** 计算并应用悬浮气泡的几何矩形（贴靠侧边栏右缘） */
 void SubNavPanel::updateFloatGeometry()
 {

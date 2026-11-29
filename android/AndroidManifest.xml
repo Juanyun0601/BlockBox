@@ -38,8 +38,11 @@
 
         <!-- 移动端默认横屏：界面按宽屏排版，竖屏空间过于局促；
              sensorLandscape 仍允许左右两个横屏方向随重力翻转 -->
+        <!-- Activity 用自建的 BlockBoxActivity（继承 QtActivity）：只为在
+             onCreate/onNewIntent 里把桌面快捷方式的 Intent 转给 C++，
+             其余 Qt 加载逻辑原样沿用（lib_name 等 meta-data 不能动） -->
         <activity
-            android:name="org.qtproject.qt.android.bindings.QtActivity"
+            android:name="com.blockbox.launcher.BlockBoxActivity"
             android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density"
             android:label="BlockBox"
             android:launchMode="singleTop"

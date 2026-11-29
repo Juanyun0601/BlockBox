@@ -460,6 +460,18 @@ int main(int argc, char *argv[])
     // 设置应用程序图标
     a.setWindowIcon(QIcon(":/Images/icon.ico"));
 
+    // 界面字体统一在这里设：以前写在全量样式表的 QWidget 规则里，每个控件
+    // 创建时都要单独走一遍字体解析；改成应用级字体后观感一致，样式匹配也轻一层。
+    {
+        QFont appFont = a.font();
+        appFont.setFamilies(QStringList() << QStringLiteral("Microsoft YaHei")
+                                          << QStringLiteral("PingFang SC")
+                                          << QStringLiteral("Segoe UI")
+                                          << QStringLiteral("Arial"));
+        appFont.setPixelSize(14);
+        a.setFont(appFont);
+    }
+
     // ── 外部打开请求：blockbox:// 一键加入链接 / 桌面 .blockbox 快捷启动文件，
     //    必要时转交给已运行的实例 ──
     const QStringList appArguments = QApplication::arguments();
@@ -666,6 +678,13 @@ int main(int argc, char *argv[])
     // 挂在应用上，任何页面/弹窗里的返回键都会先经过这里
     a.installEventFilter(new BackKeyFilter(&w, &a));
     a.installEventFilter(new KeyboardOcclusionGuard(&a));
+
+    // 桌面快捷方式热启动路径：应用已在运行时再点桌面快捷方式，
+    // Java 侧 onNewIntent 经 native 回调把载荷送进来（已自动转到 Qt 主线程）
+    AndroidBridge::setQuickLaunchPayloadHandler([&w](const QString &payloadJson) {
+        w.showFromTray();
+        w.handleExternalQuickLaunchPayload(payloadJson);
+    });
 #endif
 
 #ifndef Q_OS_ANDROID
@@ -742,12 +761,15 @@ int main(int argc, char *argv[])
         // 启动完成
         startupWidget->updateProgress(100, QCoreApplication::translate("MainWindow", "启动完成"));
         
-        // 短暂延迟后隐藏启动窗口并显示主窗口
-        QTimer::singleShot(300, [&w, startupWidget, isFirstRun, joinUrlArgument,
+        // 启动进度已经到 100%，不必再固定空等：立即隐藏启动窗口显示主窗口
+        QTimer::singleShot(0, [&w, startupWidget, isFirstRun, joinUrlArgument,
                                  quickLaunchFileArgument]() {
             bbStartupTrace(QStringLiteral("准备显示主窗口"));
             startupWidget->hideStartup();
             w.show();
+            // 启动耗时统计到这里收尾：以前在异步初始化结束时就算完了，首个窗口
+            // 真正画出来之前的那段（含固定的 300ms 等待）完全没被算进去
+            PerformanceMonitor::instance()->endMeasurement("应用启动");
             CrashReporter::instance()->setAppPhase(QCoreApplication::translate("MainWindow", "运行中"));
             bbStartupTrace(QStringLiteral("主窗口已显示"));
 
@@ -803,6 +825,18 @@ int main(int argc, char *argv[])
                         w.showFromTray();
                         w.handleExternalQuickLaunchFile(quickLaunchFileArgument);
                     });
+#if defined(Q_OS_ANDROID)
+                // 安卓冷启动：点桌面快捷方式拉起应用，Java 侧把载荷暂存着，
+                // 主窗口就绪后取走处理（与桌面 .blockbox 文件同一条延迟启动路径）
+                const QString androidQuickLaunchPayload =
+                    AndroidBridge::takePendingQuickLaunchPayload();
+                if (!androidQuickLaunchPayload.isEmpty())
+                    QTimer::singleShot(900, &w, [&w, androidQuickLaunchPayload]() {
+                        // 从快捷方式拉起时窗口可能在后台：确保先回到前台再启动游戏
+                        w.showFromTray();
+                        w.handleExternalQuickLaunchPayload(androidQuickLaunchPayload);
+                    });
+#endif
             };
 
             // 上次异常退出的话，先问用户要不要发崩溃报告，处理完再继续检查更新，
@@ -836,9 +870,6 @@ int main(int argc, char *argv[])
                 handlePendingExternalActions();
             }
         });
-
-        // 结束测量应用启动时间
-        PerformanceMonitor::instance()->endMeasurement("应用启动");
     });
 
     // 启动异步初始化

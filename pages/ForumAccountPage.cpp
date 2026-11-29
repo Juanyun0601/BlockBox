@@ -56,7 +56,9 @@
 #include <QStackedWidget>
 #include <QStyle>
 #include <QSurfaceFormat>
+#include <QSysInfo>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -66,11 +68,12 @@
 #include "components/ForumPostBrowser.h"
 #include "components/MedalShareDialog.h"
 #include "components/NotificationManager.h"
-#include "components/QrLoginDialog.h"
+#include "components/ForumProfileEditDialog.h"
 #include "components/UserAgreementDialog.h"
 #include "layouts/FlowLayout.h"
 #include "layouts/MasonryLayout.h"
 #include "utils/AssetUrls.h"
+#include "utils/AppVersion.h"
 #include "utils/FeedbackService.h"
 #include "utils/ForumAccountService.h"
 #include "utils/ForumChatService.h"
@@ -81,6 +84,7 @@
 #include "utils/LocalFavoritesManager.h"
 #include "utils/MedalCatalog.h"
 #include "utils/MedalShareCard.h"
+#include "utils/QrCode.h"
 #include "utils/SettingsManager.h"
 #include "utils/SkinDownloader.h"
 #include "utils/ThemeManager.h"
@@ -383,6 +387,183 @@ QWidget *makeSectionHeader(const QString &text, QWidget *parent, QLabel **outLab
     if (outLabel)
         *outLabel = label;
     return row;
+}
+
+/**
+ * 手机端（Android / 鸿蒙）不摆「左栏扫码」：拿自己的屏幕扫自己的码没有意义，
+ * 桌面端才需要手机来扫。
+ */
+#if defined(Q_OS_ANDROID) || defined(Q_OS_OHOS) || defined(Q_OS_HARMONY)
+constexpr bool kMobileLoginPlatform = true;
+#else
+constexpr bool kMobileLoginPlatform = false;
+#endif
+
+/** 手机上显示的设备名：只报系统 + 软件 + 版本，不把主机名之类更私密的信息传出去 */
+QString qrDeviceName()
+{
+    QString system = QSysInfo::prettyProductName().trimmed();
+    if (system.isEmpty())
+        system = QSysInfo::kernelType().trimmed();   // 精简发行版上可能拿不到完整产品名
+    if (system.isEmpty())
+        system = QObject::tr("电脑");
+    return QObject::tr("%1 · 方块盒子 %2").arg(system, AppVersion::current());
+}
+
+/** 第三方登录图标的底色：和论坛网页版那几套配色保持一致 */
+QColor oauthBrandColor(const QString &id)
+{
+    if (id == QLatin1String("littleskin"))
+        return QColor(0x39, 0xC5, 0xBB);
+    if (id == QLatin1String("github"))
+        return QColor(0x24, 0x29, 0x2F);
+    if (id == QLatin1String("shimu"))
+        return QColor(0xA1, 0x62, 0x07);
+    if (id == QLatin1String("wechat"))
+        return QColor(0x16, 0xA3, 0x4A);
+    if (id == QLatin1String("qq"))
+        return QColor(0x02, 0x84, 0xC7);
+    if (id == QLatin1String("web"))
+        return QColor(0x2E, 0x7D, 0x32);
+    return QColor(0x2E, 0x7D, 0x32);
+}
+
+/**
+ * 在 24×24 的坐标系里画白色的品牌小图标（缩放到 box 里居中）：
+ * 不引外部图片资源，纯手绘，深色 / 浅色主题下都靠图标的底色自己撑住对比度。
+ */
+void drawOauthGlyph(QPainter &painter, const QString &id, const QRectF &box, const QColor &tile)
+{
+    const qreal scale = qMin(box.width(), box.height()) / 24.0;
+    painter.save();
+    painter.translate(box.center());
+    painter.scale(scale, scale);
+    painter.translate(-12.0, -12.0);
+
+    QPen pen(QColor(255, 255, 255, 235), 1.9);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+
+    if (id == QLatin1String("littleskin"))
+    {
+        // 小方脸 + 方眼睛：一眼看出是「皮肤站」
+        painter.drawRoundedRect(QRectF(3.6, 3.6, 16.8, 16.8), 5.0, 5.0);
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 255, 255, 235));
+        painter.drawRect(QRectF(7.7, 9.2, 2.7, 2.7));
+        painter.drawRect(QRectF(13.6, 9.2, 2.7, 2.7));
+        painter.restore();
+        painter.drawLine(QPointF(9.5, 15.2), QPointF(14.5, 15.2));
+    }
+    else if (id == QLatin1String("github"))
+    {
+        // 猫头剪影：圆脑袋 + 两只尖耳 + 挖两个眼睛（眼睛用底色透出来）
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 255, 255, 238));
+        QPainterPath head;
+        head.addEllipse(QRectF(4.2, 6.0, 15.6, 15.0));
+        QPainterPath earLeft;
+        earLeft.moveTo(5.2, 8.6);
+        earLeft.lineTo(4.3, 3.0);
+        earLeft.lineTo(9.6, 6.2);
+        earLeft.closeSubpath();
+        QPainterPath earRight;
+        earRight.moveTo(18.8, 8.6);
+        earRight.lineTo(19.7, 3.0);
+        earRight.lineTo(14.4, 6.2);
+        earRight.closeSubpath();
+        painter.drawPath(head.united(earLeft).united(earRight));
+        painter.setBrush(tile);
+        painter.drawEllipse(QRectF(8.3, 11.2, 2.4, 2.6));
+        painter.drawEllipse(QRectF(13.3, 11.2, 2.4, 2.6));
+        painter.restore();
+    }
+    else if (id == QLatin1String("shimu"))
+    {
+        // 拾木：一棵小松树
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 255, 255, 235));
+        QPainterPath tree;
+        tree.moveTo(12.0, 2.8);
+        tree.lineTo(7.4, 9.4);
+        tree.lineTo(16.6, 9.4);
+        tree.closeSubpath();
+        QPainterPath tree2;
+        tree2.moveTo(12.0, 7.4);
+        tree2.lineTo(6.0, 14.6);
+        tree2.lineTo(18.0, 14.6);
+        tree2.closeSubpath();
+        painter.drawPath(tree);
+        painter.drawPath(tree2);
+        painter.restore();
+        painter.drawLine(QPointF(12.0, 14.6), QPointF(12.0, 20.6));
+    }
+    else if (id == QLatin1String("wechat"))
+    {
+        // 微信：两个对话气泡
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 255, 255, 238));
+        painter.drawEllipse(QRectF(2.2, 5.0, 12.6, 10.6));
+        painter.drawEllipse(QRectF(9.2, 10.4, 12.6, 10.6));
+        painter.setBrush(tile);
+        painter.drawEllipse(QRectF(9.6, 11.0, 2.0, 2.2));
+        painter.drawEllipse(QRectF(13.4, 11.0, 2.0, 2.2));
+        painter.restore();
+    }
+    else if (id == QLatin1String("web"))
+    {
+        // 网页登录：一个地球（浏览器里登）
+        painter.drawEllipse(QRectF(3.6, 3.6, 16.8, 16.8));
+        painter.drawEllipse(QRectF(8.4, 3.6, 7.2, 16.8));
+        painter.drawLine(QPointF(3.8, 12.0), QPointF(20.2, 12.0));
+    }
+    else if (id == QLatin1String("qq"))
+    {
+        // 企鹅画小了容易糊，直接用 QQ 两个字
+        QFont font = painter.font();
+        font.setPixelSize(11);
+        font.setBold(true);
+        painter.setFont(font);
+        painter.setPen(QColor(255, 255, 255, 240));
+        painter.drawText(QRectF(0, 0, 24, 24), Qt::AlignCenter, QStringLiteral("QQ"));
+    }
+    else
+    {
+        painter.drawEllipse(QRectF(6.0, 6.0, 12.0, 12.0));
+    }
+
+    painter.restore();
+}
+
+/** 底栏那一颗第三方图标：圆角方块 + 白图标，做成 QIcon 交给 QToolButton */
+QIcon oauthProviderIcon(const QString &id, int size)
+{
+    const qreal ratio = qMax<qreal>(1.0, qApp->devicePixelRatio());
+    QPixmap pixmap(qRound(size * ratio), qRound(size * ratio));
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+
+    const QColor base = oauthBrandColor(id);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF tile(0, 0, size, size);
+    QLinearGradient gradient(tile.topLeft(), tile.bottomRight());
+    gradient.setColorAt(0.0, base.lighter(114));
+    gradient.setColorAt(1.0, base.darker(112));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(gradient);
+    painter.drawRoundedRect(tile, size * 0.34, size * 0.34);
+
+    const qreal inset = size * 0.21;
+    drawOauthGlyph(painter, id, tile.adjusted(inset, inset, -inset, -inset), base);
+    return QIcon(pixmap);
 }
 
 /**
@@ -945,6 +1126,11 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
             m_authSubmitBtn->setEnabled(true);
             setAuthMode(m_authMode);
         }
+        if (m_recSubmitBtn)
+        {
+            m_recSubmitBtn->setEnabled(true);
+            m_recSubmitBtn->setText(tr("重设密码并登录"));
+        }
         if (m_service->isLoggedIn())
             showOverview();
         renderProfile();
@@ -969,6 +1155,12 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
             m_contentFavoriteTotal = 0;
             refreshBookmarkStat();
             loadTabData();
+            // 第三方账号快速注册（还没有密码）：总览刚刷新完就切到「账号设置」补资料
+            if (m_pendingCredentialSetup)
+            {
+                m_pendingCredentialSetup = false;
+                openCredentialSetup();
+            }
         }
     });
 
@@ -1011,7 +1203,21 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
                     m_authSubmitBtn->setEnabled(true);
                     setAuthMode(m_authMode);
                 }
-                if (status != 0 && m_viewStack && m_viewStack->currentIndex() == OverviewView)
+                if (m_recSubmitBtn)
+                {
+                    m_recSubmitBtn->setEnabled(true);
+                    m_recSubmitBtn->setText(tr("重设密码并登录"));
+                }
+                if (m_viewStack && m_viewStack->currentIndex() == RecoverView)
+                {
+                    if (m_recoverError)
+                    {
+                        m_recoverError->setText(message);
+                        m_recoverError->show();
+                        syncAuthViewHeight();
+                    }
+                }
+                else if (status != 0 && m_viewStack && m_viewStack->currentIndex() == OverviewView)
                     NotificationManager::showError(this, message);
                 else if (m_authError && m_viewStack && m_viewStack->currentIndex() == AuthView)
                 {
@@ -1051,6 +1257,7 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
         if (m_regCodeTimer)
             m_regCodeTimer->start();
         updateRegisterCodeUi();
+        updateRecoverCodeUi();
         if (m_regCodeNote)
             m_regCodeNote->setText(tr("验证码已发送，10 分钟内有效；没收到就看看垃圾邮件箱"));
         if (m_regCodeEdit)
@@ -1064,6 +1271,15 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
                 if (m_regCodeTimer)
                     m_regCodeTimer->start();
                 updateRegisterCodeUi();
+                updateRecoverCodeUi();
+                if (m_recCodeNote)
+                {
+                    m_recCodeNote->setText(
+                        username.isEmpty()
+                            ? tr("验证码已发送，10 分钟内有效；没收到就看看垃圾邮件箱")
+                            : tr("验证码已发到这个邮箱，账号是「%1」；10 分钟内有效。")
+                                  .arg(username));
+                }
                 if (m_regCodeNote)
                 {
                     m_regCodeNote->setText(
@@ -1078,6 +1294,7 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
     connect(m_service, &ForumAccountService::requestFailed, this, [this](const QString &, int) {
         m_regEmailBusy = false;
         updateRegisterCodeUi();
+        updateRecoverCodeUi();
     });
     // 论坛的注册规矩（要不要邮箱验证）拿到后，正在注册卡上就直接按新规矩换
     connect(m_service, &ForumAccountService::registerPolicyChanged, this,
@@ -1103,8 +1320,7 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
     connect(m_service, &ForumAccountService::oauthLoginStarted, this,
             [this](const QString &provider, const QString &url, const QString &, int) {
                 m_oauthVerificationUrl = url;
-                m_oauthProviderName =
-                    provider == QLatin1String("littleskin") ? tr("LittleSkin") : tr("GitHub");
+                m_oauthProviderName = m_oauthNames.value(provider, provider);
                 setOAuthWaiting(true);
                 if (!QDesktopServices::openUrl(QUrl(url)))
                 {
@@ -1116,10 +1332,16 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
     connect(m_service, &ForumAccountService::oauthLoginSucceeded, this,
             [this](const ForumUser &user) {
                 setOAuthWaiting(false);
+                // 第三方登录自动建的账号没有密码（也可能没有邮箱）：登录后别停在总览，
+                // 让页面回到总览后自己切到「账号设置」，把该补的补上。
+                m_pendingCredentialSetup = !user.passwordSet;
+                const QString provider =
+                    m_oauthProviderName.isEmpty() ? tr("第三方账号") : m_oauthProviderName;
                 NotificationManager::showSuccess(
-                    this, tr("已通过 %1 登录方块盒子论坛")
-                              .arg(m_oauthProviderName.isEmpty() ? tr("第三方账号") : m_oauthProviderName));
-                Q_UNUSED(user);
+                    this, m_pendingCredentialSetup
+                              ? tr("已通过 %1 登录；这个账号还没有密码，接着补一下邮箱和密码就好")
+                                    .arg(provider)
+                              : tr("已通过 %1 登录方块盒子论坛").arg(provider));
             });
     connect(m_service, &ForumAccountService::oauthLoginFailed, this,
             [this](const QString &message) {
@@ -1133,6 +1355,149 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
                     syncAuthViewHeight();
                 }
             });
+
+    // 账号设置 · 第三方账号绑定：清单到手重建列表，授权在浏览器里完成后自动回来刷新
+    connect(m_service, &ForumAccountService::oauthLinksChanged, this,
+            [this](const QJsonArray &providers, const QJsonArray &links) {
+                m_oauthBindProviders = providers;
+                m_oauthBindLinks = links;
+                renderOauthBindRows();
+            });
+    connect(m_service, &ForumAccountService::oauthBindStarted, this,
+            [this](const QString &, const QString &url, int) {
+                if (m_oauthBindNote)
+                    m_oauthBindNote->setText(tr("已打开浏览器，等你在那边完成授权；"
+                                                "绑定结果出来后这里会自动刷新"));
+                // 打不开浏览器（没装 / 被拦）时说一声，取消后可以重试
+                if (!QDesktopServices::openUrl(QUrl(url)) && m_oauthBindNote)
+                    m_oauthBindNote->setText(tr("没能自动打开浏览器，请检查电脑的默认浏览器后点「取消绑定」重试"));
+            });
+    connect(m_service, &ForumAccountService::oauthBindSucceeded, this,
+            [this](const QString &) {
+                setOauthBindWaiting(false);
+                NotificationManager::showSuccess(this, tr("绑定成功，以后可以用这个账号一键登录"));
+                m_service->fetchOAuthLinks();
+            });
+    connect(m_service, &ForumAccountService::oauthBindFailed, this,
+            [this](const QString &, const QString &message) {
+                // 主动取消不发通知：取消按钮自己已经把界面复原了
+                if (!m_oauthBindPending.isEmpty())
+                    NotificationManager::showError(this, message);
+                setOauthBindWaiting(false);
+                m_service->fetchOAuthLinks();
+            });
+
+    // 登录卡左栏的扫码登录：申请到码就画上去，扫码 / 过期换文案，登录成功交给 userChanged
+    connect(m_service, &ForumAccountService::qrLoginStarted, this,
+            [this](const QString &, const QString &scanUrl, int expiresIn) {
+                if (!m_authQrPanel || !m_authQrRunning)
+                    return;
+                m_authQrRemaining = expiresIn > 0 ? expiresIn : 120;
+                if (!applyInlineQrImage(scanUrl))
+                    return;
+                if (m_authQrStatus)
+                    m_authQrStatus->setText(tr("请用手机端方块盒子，或用微信 / QQ 扫码"));
+                if (m_authQrDetail)
+                    m_authQrDetail->clear();
+                if (m_authQrRefresh)
+                    m_authQrRefresh->hide();
+                if (m_authQrTimer)
+                    m_authQrTimer->start();
+                tickInlineQrCountdown();   // 先把倒计时写出来，别空一行
+            });
+    connect(m_service, &ForumAccountService::qrLoginStateChanged, this,
+            [this](const QString &status, const QString &message) {
+                if (m_authQrRunning)
+                    renderInlineQrState(status, message);
+            });
+    connect(m_service, &ForumAccountService::qrLoginFailed, this,
+            [this](const QString &message) {
+                if (m_authQrRunning)
+                    showInlineQrFailure(message);
+            });
+    // 微信专用码：拿到码就画上去，扫完拿 code + state 换会话，全程不弹浏览器
+    connect(m_service, &ForumAccountService::wechatQrCodeReady, this,
+            [this](const QString &image, const QString &qid, int) {
+                if (!m_authQrPanel || !m_authQrWechatMode)
+                    return;
+                m_authQrWechatQid = qid;
+                m_authQrWechatAt = QDateTime::currentMSecsSinceEpoch();
+                applyWechatQrImage(image);
+                if (m_authQrStatus)
+                    m_authQrStatus->setText(tr("用微信扫一扫，扫完这里自动登录"));
+                if (m_authQrDetail)
+                    m_authQrDetail->clear();
+                if (m_authQrRefresh)
+                    m_authQrRefresh->hide();
+                if (m_authQrWechatTimer)
+                    m_authQrWechatTimer->start();
+            });
+    connect(m_service, &ForumAccountService::wechatQrCodeFailed, this,
+            [this](const QString &message) {
+                if (!m_authQrWechatMode)
+                    return;
+                restoreAppQrCode();
+                if (m_authQrStatus)
+                    m_authQrStatus->setText(tr("微信扫码暂时用不了，先用通用码或其它方式登录"));
+                if (m_authQrRefresh)
+                    m_authQrRefresh->show();
+                NotificationManager::showError(this, message);
+            });
+    connect(m_service, &ForumAccountService::wechatQrStatusChanged, this,
+            [this](const QString &state, const QString &redirectUrl) {
+                if (!m_authQrWechatMode)
+                    return;
+                if (state == QLatin1String("auth") && !redirectUrl.isEmpty())
+                {
+                    if (m_authQrWechatTimer)
+                        m_authQrWechatTimer->stop();
+                    if (m_authQrStatus)
+                        m_authQrStatus->setText(tr("微信已授权，正在登录…"));
+                    m_service->finishWechatQrLogin(redirectUrl);
+                    return;
+                }
+                if (state == QLatin1String("reject"))
+                {
+                    stopAuthQrWechatPolling();
+                    if (m_authQrStatus)
+                        m_authQrStatus->setText(tr("微信授权被拒绝了"));
+                    if (m_authQrRefresh)
+                        m_authQrRefresh->show();
+                }
+            });
+    connect(m_service, &ForumAccountService::wechatQrLoginSucceeded, this,
+            [this](const ForumUser &) {
+                if (m_authQrWechatTimer)
+                    m_authQrWechatTimer->stop();
+                NotificationManager::showSuccess(this, tr("微信扫码登录成功"));
+            });
+    connect(m_service, &ForumAccountService::wechatQrLoginFailed, this,
+            [this](const QString &message) {
+                if (!m_authQrWechatMode)
+                    return;
+                stopAuthQrWechatPolling();
+                if (m_authQrStatus)
+                    m_authQrStatus->setText(tr("微信登录没有完成"));
+                if (m_authQrRefresh)
+                    m_authQrRefresh->show();
+                NotificationManager::showError(this, message);
+            });
+
+    // 通用码被微信扫了：自动切到微信专用码
+    connect(m_service, &ForumAccountService::qrLoginChannelWechat, this, [this]() {
+        if (m_authQrWechatMode || !m_wechatLoginAvailable)
+            return;
+        setAuthQrMode(true);
+    });
+
+    connect(m_service, &ForumAccountService::qrLoginSucceeded, this, [this](const ForumUser &) {
+        m_authQrRunning = false;
+        if (m_authQrTimer)
+            m_authQrTimer->stop();
+        if (m_authQrStatus)
+            m_authQrStatus->setText(tr("登录成功，正在进入…"));
+        NotificationManager::showSuccess(this, tr("手机扫码登录成功"));
+    });
 
     // 论坛地址 / 主题变化
     connect(SettingsManager::instance(), &SettingsManager::forumBaseUrlChanged, this,
@@ -1176,6 +1541,8 @@ void ForumAccountPage::hideEvent(QHideEvent *event)
     // 离开账户页就别再等第三方授权了，免得用户在别的页面时这里突然登录成功
     m_service->cancelOAuthLogin();
     setOAuthWaiting(false);
+    // 绑定的等待提示也一起收：设备码流程和登录共用一套，上面 cancel 已经把它停了
+    setOauthBindWaiting(false);
     // 等充值的轮询也先停，回到这一页再续上
     if (m_payPollTimer)
         m_payPollTimer->stop();
@@ -1252,6 +1619,9 @@ void ForumAccountPage::buildUi()
     authView->installEventFilter(this);
     m_viewStack->addWidget(authView);
     m_viewStack->addWidget(buildAccountDetailView(m_viewStack));
+    // 找回密码独立一整页（对应网页版 /forgot.html），不再占登录卡的页签
+    m_recoverPage = buildRecoverCard(m_viewStack);
+    m_viewStack->addWidget(m_recoverPage);
     // 卡片按内容高度排布（和论坛网页一致），窗口更高时留白在下方，不把卡片拉长
     contentLayout->addWidget(m_viewStack, 0);
     contentLayout->addStretch(1);
@@ -1421,7 +1791,8 @@ QWidget *ForumAccountPage::buildProfileCard(QWidget *parent)
     editBtn->setFixedHeight(36);
     editBtn->setMinimumWidth(78);
     editBtn->setCursor(Qt::PointingHandCursor);
-    connect(editBtn, &QPushButton::clicked, this, [this]() { setActiveTab(SettingsTab); });
+    // 点「编辑资料」直接弹居中弹窗改资料，不再跳到「账号设置」页签
+    connect(editBtn, &QPushButton::clicked, this, &ForumAccountPage::openProfileEditDialog);
     userActionsLayout->addWidget(editBtn);
 
     auto *creationBtn = new QPushButton(tr("创作中心"), m_profileUserActions);
@@ -1693,7 +2064,7 @@ QWidget *ForumAccountPage::buildLoggedOutContent(QWidget *parent)
     auto *recoverLink = new QPushButton(tr("忘了密码？找回账号"), page);
     recoverLink->setObjectName(QStringLiteral("fbLink"));
     recoverLink->setCursor(Qt::PointingHandCursor);
-    connect(recoverLink, &QPushButton::clicked, this, [this]() { openAuth(RecoverMode); });
+    connect(recoverLink, &QPushButton::clicked, this, &ForumAccountPage::openRecoverForm);
     buttonRow->addWidget(recoverLink);
 
     buttonRow->addStretch();
@@ -1729,6 +2100,19 @@ QWidget *ForumAccountPage::buildSettingsContent(QWidget *parent)
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(18, 14, 18, 18);
     layout->setSpacing(0);
+
+    // 第三方账号快速注册的账号还没有密码：进设置页时最上面先讲清楚要补什么
+    // （只有这种账号会显示，普通账号的设置页高度和以前完全一样）
+    m_setupCredentialHost = new QWidget(page);
+    auto *setupHintLayout = new QVBoxLayout(m_setupCredentialHost);
+    setupHintLayout->setContentsMargins(0, 0, 0, 12);
+    setupHintLayout->setSpacing(0);
+    m_setupCredentialHint = new QLabel(m_setupCredentialHost);
+    m_setupCredentialHint->setObjectName(QStringLiteral("fbSetupHint"));
+    m_setupCredentialHint->setWordWrap(true);
+    setupHintLayout->addWidget(m_setupCredentialHint);
+    m_setupCredentialHost->hide();
+    layout->addWidget(m_setupCredentialHost);
 
     // ── 主页封面 ──
     auto *coverRow = new QHBoxLayout();
@@ -2002,6 +2386,52 @@ QWidget *ForumAccountPage::buildSettingsContent(QWidget *parent)
     layout->addWidget(makeDivider(page));
     layout->addSpacing(16);
 
+    // ── 第三方账号绑定 ──
+    layout->addWidget(makeSectionHeader(tr("第三方账号绑定"), page));
+    layout->addSpacing(4);
+
+    auto *bindIntro = new QLabel(
+        tr("把 GitHub、LittleSkin、微信等第三方账号绑到这个方块盒子账号上，"
+           "以后登录不用再输密码；至少保留一种登录方式，解绑前记得先把密码设好"),
+        page);
+    bindIntro->setObjectName(QStringLiteral("fbNote"));
+    bindIntro->setWordWrap(true);
+    layout->addWidget(bindIntro);
+    layout->addSpacing(10);
+
+    // 绑定列表：renderOauthBindRows() 按论坛开启的第三方方式逐行建
+    m_oauthBindHost = new QWidget(page);
+    m_oauthBindLayout = new QVBoxLayout(m_oauthBindHost);
+    m_oauthBindLayout->setContentsMargins(0, 0, 0, 0);
+    m_oauthBindLayout->setSpacing(8);
+    layout->addWidget(m_oauthBindHost);
+
+    // 等浏览器授权时的提示行：列表先收起来，免得看着像没点上
+    m_oauthBindWaitHost = new QWidget(page);
+    auto *bindWaitLayout = new QHBoxLayout(m_oauthBindWaitHost);
+    bindWaitLayout->setContentsMargins(0, 0, 0, 0);
+    bindWaitLayout->setSpacing(10);
+    m_oauthBindNote = new QLabel(tr("正在打开浏览器…"), m_oauthBindWaitHost);
+    m_oauthBindNote->setObjectName(QStringLiteral("fbNote"));
+    m_oauthBindNote->setWordWrap(true);
+    bindWaitLayout->addWidget(m_oauthBindNote, 1);
+    m_oauthBindCancelBtn = new QPushButton(tr("取消绑定"), m_oauthBindWaitHost);
+    m_oauthBindCancelBtn->setObjectName(QStringLiteral("fbBtnGhost"));
+    m_oauthBindCancelBtn->setFixedHeight(28);
+    m_oauthBindCancelBtn->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    m_oauthBindCancelBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_oauthBindCancelBtn, &QPushButton::clicked, this, [this]() {
+        m_service->cancelOAuthLogin();
+        setOauthBindWaiting(false);
+    });
+    bindWaitLayout->addWidget(m_oauthBindCancelBtn);
+    m_oauthBindWaitHost->hide();
+    layout->addWidget(m_oauthBindWaitHost);
+
+    layout->addSpacing(18);
+    layout->addWidget(makeDivider(page));
+    layout->addSpacing(16);
+
     // ── 会话 ──
     layout->addWidget(makeSectionHeader(tr("登录状态"), page));
     layout->addSpacing(10);
@@ -2040,6 +2470,113 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
 
     outer->addStretch();
 
+    // 左右两栏：电脑端左边是扫码登录，右边是登录 / 注册卡；手机端左栏整块隐藏
+    auto *columns = new QHBoxLayout();
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(18);
+    columns->addStretch();
+
+    // ── 左栏：扫码登录 ──
+    // 二维码的申请与轮询都在 ForumAccountService 里，本栏只负责画图和换文案
+    m_authQrPanel = new QFrame(view);
+    m_authQrPanel->setObjectName(QStringLiteral("fbAuthQrPanel"));
+    m_authQrPanel->setFixedWidth(272);
+    {
+        auto *qrLayout = new QVBoxLayout(m_authQrPanel);
+        qrLayout->setContentsMargins(20, 24, 20, 20);
+        qrLayout->setSpacing(10);
+
+        auto *qrTitle = new QLabel(tr("扫码登录"), m_authQrPanel);
+        qrTitle->setObjectName(QStringLiteral("fbAuthQrTitle"));
+        qrTitle->setAlignment(Qt::AlignCenter);
+        qrLayout->addWidget(qrTitle);
+
+        // 通用码 / 微信扫码 两个小页签：微信扫不了通用码，单独给它一张
+        m_authQrModeRow = new QWidget(m_authQrPanel);
+        auto *modeLayout = new QHBoxLayout(m_authQrModeRow);
+        modeLayout->setContentsMargins(0, 0, 0, 0);
+        modeLayout->setSpacing(4);
+        modeLayout->addStretch();
+        m_authQrModeApp = new QPushButton(tr("通用码"), m_authQrModeRow);
+        m_authQrModeApp->setObjectName(QStringLiteral("fbQrMode"));
+        m_authQrModeApp->setCheckable(true);
+        m_authQrModeApp->setAutoExclusive(true);
+        m_authQrModeApp->setChecked(true);
+        m_authQrModeApp->setCursor(Qt::PointingHandCursor);
+        m_authQrModeApp->setFixedHeight(24);
+        connect(m_authQrModeApp, &QPushButton::clicked, this, [this]() { setAuthQrMode(false); });
+        m_authQrModeWechat = new QPushButton(tr("微信扫码"), m_authQrModeRow);
+        m_authQrModeWechat->setObjectName(QStringLiteral("fbQrMode"));
+        m_authQrModeWechat->setCheckable(true);
+        m_authQrModeWechat->setAutoExclusive(true);
+        m_authQrModeWechat->setCursor(Qt::PointingHandCursor);
+        m_authQrModeWechat->setFixedHeight(24);
+        connect(m_authQrModeWechat, &QPushButton::clicked, this, [this]() { setAuthQrMode(true); });
+        modeLayout->addWidget(m_authQrModeApp);
+        modeLayout->addWidget(m_authQrModeWechat);
+        modeLayout->addStretch();
+        m_authQrModeRow->hide();   // 论坛配了微信登录才露出来
+        qrLayout->addWidget(m_authQrModeRow);
+        qrLayout->addSpacing(2);
+
+        // 二维码固定白底：深色模式下也不反色，不然手机扫不出来
+        m_authQrImage = new QLabel(m_authQrPanel);
+        m_authQrImage->setObjectName(QStringLiteral("fbAuthQrImage"));
+        // 图片自带 4 个模块的静区，所以这里不再额外留 padding
+        m_authQrImage->setFixedSize(214, 214);
+        m_authQrImage->setAlignment(Qt::AlignCenter);
+        m_authQrImage->setWordWrap(true);
+        m_authQrImage->setText(tr("正在获取二维码…"));
+        qrLayout->addWidget(m_authQrImage, 0, Qt::AlignHCenter);
+
+        m_authQrStatus = new QLabel(tr("用手机端方块盒子扫一扫"), m_authQrPanel);
+        m_authQrStatus->setObjectName(QStringLiteral("fbAuthQrStatus"));
+        m_authQrStatus->setAlignment(Qt::AlignCenter);
+        m_authQrStatus->setWordWrap(true);
+        qrLayout->addWidget(m_authQrStatus);
+
+        m_authQrDetail = new QLabel(m_authQrPanel);
+        m_authQrDetail->setObjectName(QStringLiteral("fbNote"));
+        m_authQrDetail->setAlignment(Qt::AlignCenter);
+        m_authQrDetail->setWordWrap(true);
+        qrLayout->addWidget(m_authQrDetail);
+
+        m_authQrCountdown = new QLabel(m_authQrPanel);
+        m_authQrCountdown->setObjectName(QStringLiteral("fbNote"));
+        m_authQrCountdown->setAlignment(Qt::AlignCenter);
+        qrLayout->addWidget(m_authQrCountdown);
+
+        m_authQrRefresh = new QPushButton(tr("刷新二维码"), m_authQrPanel);
+        m_authQrRefresh->setObjectName(QStringLiteral("fbBtnGhost"));
+        m_authQrRefresh->setFixedHeight(32);
+        m_authQrRefresh->setCursor(Qt::PointingHandCursor);
+        m_authQrRefresh->hide();
+        connect(m_authQrRefresh, &QPushButton::clicked, this,
+                &ForumAccountPage::startInlineQrLogin);
+        qrLayout->addWidget(m_authQrRefresh, 0, Qt::AlignHCenter);
+
+        qrLayout->addStretch(1);
+
+        m_authQrFoot =
+            new QLabel(tr("扫完在手机上点「确认登录」，这台电脑就直接登录好了"), m_authQrPanel);
+        m_authQrFoot->setObjectName(QStringLiteral("fbNote"));
+        m_authQrFoot->setAlignment(Qt::AlignCenter);
+        m_authQrFoot->setWordWrap(true);
+        qrLayout->addWidget(m_authQrFoot);
+
+        m_authQrTimer = new QTimer(m_authQrPanel);
+        m_authQrTimer->setInterval(1000);
+        connect(m_authQrTimer, &QTimer::timeout, this,
+                &ForumAccountPage::tickInlineQrCountdown);
+
+        m_authQrWechatTimer = new QTimer(m_authQrPanel);
+        m_authQrWechatTimer->setInterval(2000);
+        connect(m_authQrWechatTimer, &QTimer::timeout, this,
+                &ForumAccountPage::tickAuthQrWechatStatus);
+    }
+    columns->addWidget(m_authQrPanel);
+
+    // ── 右栏：登录 / 注册卡 ──
     auto *card = new QFrame(view);
     card->setObjectName(QStringLiteral("fbAuthCard"));
     card->setFixedWidth(430);
@@ -2059,14 +2596,14 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     layout->addWidget(m_authSub);
     layout->addSpacing(18);
 
-    // 登录 / 注册 切换
+    // 登录 / 注册 切换（找回密码已经搬去独立整页，不再是第三个页签）
     auto *tabsTrack = new QWidget(card);
     tabsTrack->setObjectName(QStringLiteral("fbAuthTabs"));
     auto *tabsLayout = new QHBoxLayout(tabsTrack);
     tabsLayout->setContentsMargins(4, 4, 4, 4);
     tabsLayout->setSpacing(4);
 
-    const QStringList authLabels = {tr("登录"), tr("注册新账号"), tr("找回账号")};
+    const QStringList authLabels = {tr("登录"), tr("注册")};
     for (int i = 0; i < authLabels.size(); ++i)
     {
         auto *tab = new QPushButton(authLabels.at(i), tabsTrack);
@@ -2076,7 +2613,8 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
         tab->setChecked(i == 0);
         tab->setCursor(Qt::PointingHandCursor);
         tab->setFixedHeight(34);
-        connect(tab, &QPushButton::clicked, this, [this, i]() { setAuthMode(AuthMode(i)); });
+        const AuthMode tabMode = (i == 0) ? LoginMode : RegisterMode;
+        connect(tab, &QPushButton::clicked, this, [this, tabMode]() { setAuthMode(tabMode); });
         tabsLayout->addWidget(tab, 1);
         m_authTabButtons.append(tab);
     }
@@ -2094,7 +2632,6 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     m_authNameEdit->setObjectName(QStringLiteral("fbInput"));
     m_authNameEdit->setPlaceholderText(tr("中文、字母、数字，2–20 位"));
     m_authNameEdit->setMaxLength(20);
-    // 用户名整栏包一层：找回账号只认邮箱，这一栏要能整块收起来
     m_authNameField = new QWidget(card);
     auto *nameLayout = new QVBoxLayout(m_authNameField);
     nameLayout->setContentsMargins(0, 0, 0, 0);
@@ -2109,8 +2646,13 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     m_authPasswordEdit->setPlaceholderText(tr("至少 6 位"));
     // 论坛服务端最多收 72 位，这里先挡住，免得到提交时才被打回
     m_authPasswordEdit->setMaxLength(72);
-    layout->addWidget(
-        buildField(tr("密码"), m_authPasswordEdit, card, nullptr, &m_authPasswordLabel));
+    // 密码栏右侧那行小字：忘记密码不再占页签，点了进独立的重设密码页
+    m_forgotButton = new QPushButton(tr("忘记密码？"), card);
+    m_forgotButton->setObjectName(QStringLiteral("fbLink"));
+    m_forgotButton->setCursor(Qt::PointingHandCursor);
+    connect(m_forgotButton, &QPushButton::clicked, this, &ForumAccountPage::openRecoverForm);
+    layout->addWidget(buildField(tr("密码"), m_authPasswordEdit, card, m_forgotButton,
+                                 &m_authPasswordLabel));
 
     // ── 密码强度（只在注册时显示）──
     // 四段小条 + 右侧等级文字 + 一句建议，跟着密码框内容实时刷新
@@ -2156,11 +2698,11 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     connect(m_authNameEdit, &QLineEdit::textChanged, this,
             &ForumAccountPage::updatePasswordStrengthUi);
     updatePasswordStrengthUi();
-    layout->addSpacing(14);
 
     m_confirmField = new QWidget(card);
     auto *confirmLayout = new QVBoxLayout(m_confirmField);
-    confirmLayout->setContentsMargins(0, 0, 0, 0);
+    // 上边距放在自己身上：登录时不显示这几栏，不会多留一段空白
+    confirmLayout->setContentsMargins(0, 14, 0, 0);
     confirmLayout->setSpacing(0);
     m_authConfirmEdit = new QLineEdit(m_confirmField);
     m_authConfirmEdit->setObjectName(QStringLiteral("fbInput"));
@@ -2169,13 +2711,11 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     confirmLayout->addWidget(buildField(tr("确认密码"), m_authConfirmEdit, m_confirmField));
     m_confirmField->hide();
     layout->addWidget(m_confirmField);
-    layout->addSpacing(18);
 
-    // ── 注册 / 找回共用：邮箱 + 邮箱验证码 ──
-    // 注册时论坛要求邮箱验证，两栏只在「注册新账号」时露出来；找回账号时也复用这两栏
+    // ── 注册用：邮箱 + 邮箱验证码（论坛要求注册就验证邮箱时才露出来） ──
     m_regEmailField = new QWidget(card);
     auto *regEmailLayout = new QVBoxLayout(m_regEmailField);
-    regEmailLayout->setContentsMargins(0, 0, 0, 0);
+    regEmailLayout->setContentsMargins(0, 14, 0, 0);
     regEmailLayout->setSpacing(0);
     m_regEmailEdit = new QLineEdit(m_regEmailField);
     m_regEmailEdit->setObjectName(QStringLiteral("fbInput"));
@@ -2184,11 +2724,10 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     regEmailLayout->addWidget(buildField(tr("邮箱"), m_regEmailEdit, m_regEmailField));
     m_regEmailField->hide();
     layout->addWidget(m_regEmailField);
-    layout->addSpacing(14);
 
     m_regCodeField = new QWidget(card);
     auto *regCodeLayout = new QVBoxLayout(m_regCodeField);
-    regCodeLayout->setContentsMargins(0, 0, 0, 0);
+    regCodeLayout->setContentsMargins(0, 14, 0, 0);
     regCodeLayout->setSpacing(0);
 
     m_regCodeEdit = new QLineEdit(m_regCodeField);
@@ -2225,15 +2764,6 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     m_regCodeField->hide();
     layout->addWidget(m_regCodeField);
 
-    // 找回账号时多一句说明：忘了用户名也能找回，验证码邮件里会写账号名
-    m_recoverNote = new QLabel(tr("忘了用户名也不要紧：验证码邮件里会写明这个邮箱对应的账号。"),
-                              card);
-    m_recoverNote->setObjectName(QStringLiteral("fbNote"));
-    m_recoverNote->setWordWrap(true);
-    m_recoverNote->hide();
-    layout->addWidget(m_recoverNote);
-    layout->addSpacing(18);
-
     m_regCodeTimer = new QTimer(card);
     m_regCodeTimer->setInterval(1000);
     connect(m_regCodeTimer, &QTimer::timeout, this, &ForumAccountPage::tickRegisterCodeCooldown);
@@ -2243,41 +2773,22 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     m_authSubmitBtn->setFixedHeight(44);
     m_authSubmitBtn->setCursor(Qt::PointingHandCursor);
     connect(m_authSubmitBtn, &QPushButton::clicked, this, &ForumAccountPage::submitAuth);
-    layout->addWidget(m_authSubmitBtn);
+    auto *submitHost = new QWidget(card);
+    auto *submitHostLayout = new QVBoxLayout(submitHost);
+    submitHostLayout->setContentsMargins(0, 18, 0, 0);
+    submitHostLayout->setSpacing(0);
+    submitHostLayout->addWidget(m_authSubmitBtn);
+    layout->addWidget(submitHost);
 
-    // ── 手机扫码登录 ──
-    // 放在密码登录按钮下面、第三方登录上面：同属「换个方式登录」，但只对
-    // 已经在手机上登录过的账号有意义，所以只在登录模式露出来（见 setAuthMode）。
-    m_qrLoginSection = new QWidget(card);
-    {
-        auto *qrLayout = new QVBoxLayout(m_qrLoginSection);
-        // 上边距放在分区自己身上：注册 / 找回时整块隐藏，不会多留一段空白
-        qrLayout->setContentsMargins(0, 14, 0, 0);
-        qrLayout->setSpacing(8);
-
-        m_qrLoginButton = new QPushButton(tr("手机扫码登录"), m_qrLoginSection);
-        m_qrLoginButton->setObjectName(QStringLiteral("fbBtnGhost"));
-        m_qrLoginButton->setFixedHeight(40);
-        m_qrLoginButton->setCursor(Qt::PointingHandCursor);
-        connect(m_qrLoginButton, &QPushButton::clicked, this,
-                &ForumAccountPage::openQrLoginDialog);
-        qrLayout->addWidget(m_qrLoginButton);
-
-        m_qrLoginHint = new QLabel(tr("用手机端方块盒子扫一扫"), m_qrLoginSection);
-        m_qrLoginHint->setObjectName(QStringLiteral("fbNote"));
-        m_qrLoginHint->setAlignment(Qt::AlignCenter);
-        m_qrLoginHint->setWordWrap(true);
-        qrLayout->addWidget(m_qrLoginHint);
-    }
-    m_qrLoginSection->hide();
-    layout->addWidget(m_qrLoginSection);
-
-    // ── 第三方登录：GitHub / LittleSkin ──
-    // 服务端配好对应 OAuth 应用后才会显示，没配就和以前完全一样。
-    m_oauthSection = new QWidget(card);
+    // ── 底栏：第三方快捷登录 ──
+    // 放在扫码区和表单区共同的下方、横跨两栏（不在卡片里），
+    // 服务端配好对应 OAuth 应用后才会显示，按钮由 renderOAuthProviders() 按清单动态建。
+    m_oauthSection = new QWidget(view);
+    // 两栏总宽 = 扫码栏 272 + 间距 18 + 表单卡 430，底栏跟着对齐
+    m_oauthSection->setFixedWidth(272 + 18 + 430);
     auto *oauthLayout = new QVBoxLayout(m_oauthSection);
     // 上边距放在分区自己身上：没有第三方登录时整块隐藏，不会留下多余空白
-    oauthLayout->setContentsMargins(0, 14, 0, 0);
+    oauthLayout->setContentsMargins(0, 18, 0, 0);
     oauthLayout->setSpacing(10);
 
     auto *oauthOrRow = new QHBoxLayout();
@@ -2287,7 +2798,7 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     oauthLine1->setObjectName(QStringLiteral("fbDivider"));
     oauthLine1->setFixedHeight(1);
     oauthLine1->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *oauthOrLabel = new QLabel(tr("或使用第三方账号"), m_oauthSection);
+    auto *oauthOrLabel = new QLabel(tr("其他登录方式"), m_oauthSection);
     oauthOrLabel->setObjectName(QStringLiteral("fbNote"));
     auto *oauthLine2 = new QFrame(m_oauthSection);
     oauthLine2->setObjectName(QStringLiteral("fbDivider"));
@@ -2298,24 +2809,18 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     oauthOrRow->addWidget(oauthLine2, 1);
     oauthLayout->addLayout(oauthOrRow);
 
-    m_oauthGithubBtn = new QPushButton(tr("使用 GitHub 登录"), m_oauthSection);
-    m_oauthGithubBtn->setObjectName(QStringLiteral("fbBtnGhost"));
-    m_oauthGithubBtn->setFixedHeight(40);
-    m_oauthGithubBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_oauthGithubBtn, &QPushButton::clicked, this,
-            [this]() { startOAuthLogin(QStringLiteral("github")); });
-    oauthLayout->addWidget(m_oauthGithubBtn);
+    // 图标按钮所在的行：renderOAuthProviders() 往两头留白之间插按钮
+    auto *oauthTiles = new QWidget(m_oauthSection);
+    m_oauthRowLayout = new QHBoxLayout(oauthTiles);
+    m_oauthRowLayout->setContentsMargins(0, 0, 0, 0);
+    m_oauthRowLayout->setSpacing(4);
+    m_oauthRowLayout->addStretch(1);
+    m_oauthRowLayout->addStretch(1);
+    oauthLayout->addWidget(oauthTiles);
 
-    m_oauthLittleSkinBtn = new QPushButton(tr("使用 LittleSkin 登录"), m_oauthSection);
-    m_oauthLittleSkinBtn->setObjectName(QStringLiteral("fbBtnGhost"));
-    m_oauthLittleSkinBtn->setFixedHeight(40);
-    m_oauthLittleSkinBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_oauthLittleSkinBtn, &QPushButton::clicked, this,
-            [this]() { startOAuthLogin(QStringLiteral("littleskin")); });
-    oauthLayout->addWidget(m_oauthLittleSkinBtn);
-
-    auto *oauthHint = new QLabel(tr("无需手动注册：首次使用会自动创建方块盒子账号，已登录时会直接绑定。"),
-                                 m_oauthSection);
+    auto *oauthHint =
+        new QLabel(tr("首次使用会自动创建方块盒子账号；已经登录时则直接绑定到当前账号。"),
+                   m_oauthSection);
     oauthHint->setObjectName(QStringLiteral("fbNote"));
     oauthHint->setWordWrap(true);
     oauthHint->setAlignment(Qt::AlignCenter);
@@ -2357,7 +2862,6 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     oauthLayout->addWidget(m_oauthWaiting);
 
     m_oauthSection->hide();
-    layout->addWidget(m_oauthSection);
 
     layout->addSpacing(16);
     // 提交前需同意协议；这里只做提示与全文入口，真正提交前还会再弹窗确认一次
@@ -2376,15 +2880,129 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     });
     layout->addWidget(m_authLegalNote);
 
-    layout->addSpacing(10);
-    auto *backBtn = new QPushButton(tr("← 返回账户管理"), card);
-    backBtn->setObjectName(QStringLiteral("fbLink"));
-    backBtn->setCursor(Qt::PointingHandCursor);
-    connect(backBtn, &QPushButton::clicked, this, &ForumAccountPage::onBackToAccountList);
+    columns->addWidget(card);
+    columns->addStretch();
 
+    outer->addLayout(columns);
+    // 底栏横跨两栏居中；窗口里的返回交给顶栏返回键（onBackToAccountList）
+    outer->addWidget(m_oauthSection, 0, Qt::AlignHCenter);
+    outer->addStretch();
+
+    return view;
+}
+
+QWidget *ForumAccountPage::buildRecoverCard(QWidget *parent)
+{
+    auto *view = new QWidget(parent);
+    auto *outer = new QVBoxLayout(view);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    outer->addStretch();
+
+    auto *card = new QFrame(view);
+    card->setObjectName(QStringLiteral("fbAuthCard"));
+    card->setFixedWidth(430);
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(26, 24, 26, 22);
+    layout->setSpacing(0);
+
+    m_recoverTitle = new QLabel(tr("找回密码"), card);
+    m_recoverTitle->setObjectName(QStringLiteral("fbAuthTitle"));
+    m_recoverTitle->setWordWrap(true);
+    layout->addWidget(m_recoverTitle);
+
+    layout->addSpacing(4);
+    auto *sub = new QLabel(tr("忘了密码也不要紧：用注册时填的邮箱收验证码，重设之后直接登录。"), card);
+    sub->setObjectName(QStringLiteral("fbAuthSub"));
+    sub->setWordWrap(true);
+    layout->addWidget(sub);
+    layout->addSpacing(14);
+
+    auto *tip =
+        new QLabel(tr("验证码 10 分钟内有效；没收到就翻翻垃圾邮件箱，有时候会被当成广告拦下来。"),
+                   card);
+    tip->setObjectName(QStringLiteral("fbNote"));
+    tip->setWordWrap(true);
+    layout->addWidget(tip);
+    layout->addSpacing(14);
+
+    m_recoverError = new QLabel(card);
+    m_recoverError->setObjectName(QStringLiteral("fbError"));
+    m_recoverError->setWordWrap(true);
+    m_recoverError->hide();
+    layout->addWidget(m_recoverError);
+    layout->addSpacing(12);
+
+    m_recEmailEdit = new QLineEdit(card);
+    m_recEmailEdit->setObjectName(QStringLiteral("fbInput"));
+    m_recEmailEdit->setPlaceholderText(tr("注册账号时填的那个邮箱"));
+    m_recEmailEdit->setMaxLength(120);
+    layout->addWidget(buildField(tr("注册邮箱"), m_recEmailEdit, card));
+    layout->addSpacing(14);
+
+    m_recCodeEdit = new QLineEdit(card);
+    m_recCodeEdit->setObjectName(QStringLiteral("fbInput"));
+    m_recCodeEdit->setPlaceholderText(tr("邮箱收到的 6 位验证码"));
+    m_recCodeEdit->setMaxLength(6);
+    m_recCodeEdit->setFixedHeight(36);
+
+    m_recSendCodeBtn = new QPushButton(tr("发送验证码"), card);
+    m_recSendCodeBtn->setObjectName(QStringLiteral("fbBtnGhost"));
+    m_recSendCodeBtn->setFixedHeight(36);
+    m_recSendCodeBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_recSendCodeBtn, &QPushButton::clicked, this,
+            &ForumAccountPage::sendRecoverEmailCode);
+
+    m_recCodeNote = new QLabel(tr("点「发送验证码」，我们会把 6 位数字发到这个邮箱。"), card);
+    m_recCodeNote->setObjectName(QStringLiteral("fbNote"));
+    m_recCodeNote->setWordWrap(true);
+
+    auto *codeRow = new QHBoxLayout();
+    codeRow->setContentsMargins(0, 0, 0, 0);
+    codeRow->setSpacing(8);
+    codeRow->addWidget(m_recCodeEdit, 1);
+    codeRow->addWidget(m_recSendCodeBtn);
+
+    auto *codeHost = new QWidget(card);
+    auto *codeHostLayout = new QVBoxLayout(codeHost);
+    codeHostLayout->setContentsMargins(0, 0, 0, 0);
+    codeHostLayout->setSpacing(6);
+    codeHostLayout->addLayout(codeRow);
+    codeHostLayout->addWidget(m_recCodeNote);
+    layout->addWidget(buildField(tr("邮箱验证码"), codeHost, card));
+    layout->addSpacing(14);
+
+    m_recPasswordEdit = new QLineEdit(card);
+    m_recPasswordEdit->setObjectName(QStringLiteral("fbInput"));
+    m_recPasswordEdit->setEchoMode(QLineEdit::Password);
+    m_recPasswordEdit->setPlaceholderText(tr("设置新密码，至少 6 位"));
+    m_recPasswordEdit->setMaxLength(72);
+    layout->addWidget(buildField(tr("新密码"), m_recPasswordEdit, card));
+    layout->addSpacing(14);
+
+    m_recConfirmEdit = new QLineEdit(card);
+    m_recConfirmEdit->setObjectName(QStringLiteral("fbInput"));
+    m_recConfirmEdit->setEchoMode(QLineEdit::Password);
+    m_recConfirmEdit->setPlaceholderText(tr("再输一次"));
+    m_recConfirmEdit->setMaxLength(72);
+    layout->addWidget(buildField(tr("确认新密码"), m_recConfirmEdit, card));
+    layout->addSpacing(18);
+
+    m_recSubmitBtn = new QPushButton(tr("重设密码并登录"), card);
+    m_recSubmitBtn->setObjectName(QStringLiteral("fbPrimaryBlock"));
+    m_recSubmitBtn->setFixedHeight(44);
+    m_recSubmitBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_recSubmitBtn, &QPushButton::clicked, this, &ForumAccountPage::submitRecover);
+    layout->addWidget(m_recSubmitBtn);
+
+    layout->addSpacing(14);
     auto *backRow = new QHBoxLayout();
     backRow->setContentsMargins(0, 0, 0, 0);
     backRow->addStretch();
+    auto *backBtn = new QPushButton(tr("想起来了？返回登录"), card);
+    backBtn->setObjectName(QStringLiteral("fbLink"));
+    backBtn->setCursor(Qt::PointingHandCursor);
+    connect(backBtn, &QPushButton::clicked, this, [this]() { openAuth(LoginMode); });
     backRow->addWidget(backBtn);
     backRow->addStretch();
     layout->addLayout(backRow);
@@ -2517,6 +3135,51 @@ QFrame#fbAuthCard {
     border: 1px solid %LINE%;
     border-radius: 16px;
 }
+/* 登录卡左栏：扫码登录 */
+QFrame#fbAuthQrPanel {
+    background: %CARD%;
+    border: 1px solid %LINE%;
+    border-radius: 16px;
+}
+QLabel#fbAuthQrTitle { color: %INK%; font-size: 15px; font-weight: 800; }
+QLabel#fbAuthQrImage {
+    background: #ffffff;
+    border: 1px solid %LINE%;
+    border-radius: 12px;
+    color: %INK3%;
+    font-size: 12.5px;
+    padding: 0px;
+}
+QLabel#fbAuthQrStatus { color: %INK2%; font-size: 13px; font-weight: 700; }
+/* 扫码栏上的「通用码 / 微信扫码」两个小页签 */
+QPushButton#fbQrMode {
+    background: transparent;
+    color: %INK3%;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#fbQrMode:hover { color: %BRAND%; }
+QPushButton#fbQrMode:checked { background: %CARD%; color: %BRAND%; border-color: %LINE2%; }
+
+/* 登录卡底栏：第三方登录图标 */
+QToolButton#fbOauthTile {
+    background: transparent;
+    color: %INK3%;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 6px 6px 4px 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+QToolButton#fbOauthTile:hover {
+    background: %BRAND_SOFT%;
+    border-color: %BRAND_LINE%;
+    color: %BRAND%;
+}
+QToolButton#fbOauthTile:pressed { background: %BRAND_LINE%; }
 QFrame#fbDivider { background: %LINE%; border: none; }
 
 QFrame#fbCharCard {
@@ -2620,6 +3283,14 @@ QLabel#fbEmpty { color: %INK3%; font-size: 13.5px; }
 QLabel#fbError {
     background: %DANGER_SOFT%;
     color: %DANGER%;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+}
+/* 设置页顶部：第三方账号快速注册后，提醒补邮箱 / 密码 */
+QLabel#fbSetupHint {
+    background: %WARN_SOFT%;
+    color: %WARN%;
     border-radius: 10px;
     padding: 8px 12px;
     font-size: 12.5px;
@@ -3091,11 +3762,13 @@ void ForumAccountPage::showOverview()
 {
     if (!m_viewStack)
         return;
-    // 离开登录卡就别再等第三方授权了（浏览器那端完成后也不会突然登录）
-    if (m_viewStack->currentIndex() == AuthView)
+    // 离开登录卡 / 找回页就别再等第三方授权和扫码了
+    if (m_viewStack->currentIndex() == AuthView
+        || m_viewStack->currentIndex() == RecoverView)
     {
         m_service->cancelOAuthLogin();
         setOAuthWaiting(false);
+        stopInlineQrLogin();
     }
     // 总览 / 详情恢复自适应高度，之前给登录卡收紧的尺寸约束要放开
     releaseAuthViewHeight();
@@ -3114,7 +3787,11 @@ void ForumAccountPage::releaseAuthViewHeight()
 
 void ForumAccountPage::syncAuthViewHeight()
 {
-    if (!m_viewStack || m_viewStack->currentIndex() != AuthView)
+    if (!m_viewStack)
+        return;
+    const int currentIndex = m_viewStack->currentIndex();
+    // 登录卡和找回密码页都是「一张小卡片」，都按内容高度收紧视图栈
+    if (currentIndex != AuthView && currentIndex != RecoverView)
         return;
 
     // 登录 / 注册卡只有几百像素高，但视图栈此前被总览页撑得很高，
@@ -3134,6 +3811,12 @@ void ForumAccountPage::syncAuthViewHeight()
 
 void ForumAccountPage::openAuth(AuthMode mode)
 {
+    // 找回密码已经是独立整页：老的 RecoverMode 入口统一转过去
+    if (mode == RecoverMode)
+    {
+        openRecoverForm();
+        return;
+    }
     m_service->cancelOAuthLogin();
     setOAuthWaiting(false);
     m_service->fetchOAuthProviders();
@@ -3163,84 +3846,61 @@ void ForumAccountPage::openAuth(AuthMode mode)
         m_viewStack->setCurrentIndex(AuthView);
     syncAuthViewHeight();
     scrollToTop();
-    QTimer::singleShot(0, this, [this]() {
-        // 找回账号卡上没有用户名栏，焦点直接落在邮箱上
-        if (m_authMode == RecoverMode)
-        {
-            if (m_regEmailEdit)
-                m_regEmailEdit->setFocus();
-            return;
-        }
-        m_authNameEdit->setFocus();
-    });
+    // 电脑端左栏的扫码登录：每次进登录卡都换一张新码（手机端这一栏不建）
+    applyAuthQrVisibility();
+    if (!kMobileLoginPlatform)
+        startInlineQrLogin();
+    QTimer::singleShot(0, this, [this]() { m_authNameEdit->setFocus(); });
 }
 
 void ForumAccountPage::setAuthMode(AuthMode mode)
 {
-    m_authMode = mode;
-    const bool registering = (mode == RegisterMode);
-    const bool recovering = (mode == RecoverMode);
+    // 找回密码已经是独立整页：这里只管登录卡上的「登录 / 注册」两个页签
+    m_authMode = (mode == RegisterMode) ? RegisterMode : LoginMode;
+    const bool registering = (m_authMode == RegisterMode);
 
     for (int i = 0; i < m_authTabButtons.size(); ++i)
-        m_authTabButtons.at(i)->setChecked(i == int(mode));
+        m_authTabButtons.at(i)->setChecked(i == int(m_authMode));
 
     if (m_authTitle)
-    {
-        m_authTitle->setText(registering ? tr("注册方块盒子论坛")
-                                         : recovering ? tr("找回方块盒子账号")
-                                                      : tr("登录方块盒子论坛"));
-    }
+        m_authTitle->setText(registering ? tr("注册方块盒子论坛") : tr("登录方块盒子论坛"));
     if (m_authSub)
     {
         m_authSub->setText(
             registering
                 ? (m_registerEmailRequired ? tr("取个名字、填个邮箱验证一下，之后就能发帖和回复了。")
                                            : tr("取个名字，之后就能发帖和回复了。"))
-                : recovering
-                      ? tr("忘了密码或忘了用户名都不要紧：用注册时填的邮箱收验证码，重设密码后自动登录。")
-                      : tr("用你注册的账号继续参与讨论。"));
+                : tr("用你注册的账号继续参与讨论。"));
     }
-    // 找回账号只认邮箱：用户名整栏收起来，密码栏当作「新密码」
-    if (m_authNameField)
-        m_authNameField->setVisible(!recovering);
     if (m_authPasswordLabel)
-        m_authPasswordLabel->setText(recovering ? tr("新密码") : tr("密码"));
+        m_authPasswordLabel->setText(tr("密码"));
     if (m_authPasswordEdit)
-    {
-        m_authPasswordEdit->setPlaceholderText(recovering ? tr("设置新密码，至少 6 位")
-                                                          : tr("至少 6 位"));
-    }
+        m_authPasswordEdit->setPlaceholderText(tr("至少 6 位"));
     if (m_confirmField)
-        m_confirmField->setVisible(registering || recovering);
-    // 注册要邮箱验证时多出「邮箱 / 邮箱验证码」两栏；论坛没这项要求就收起来。
-    // 找回账号不管论坛开没开邮箱注册，都必须走邮箱验证码
-    const bool needEmail = (registering && m_registerEmailRequired) || recovering;
+        m_confirmField->setVisible(registering);
+    // 注册要邮箱验证时多出「邮箱 / 邮箱验证码」两栏；论坛没这项要求就收起来
+    const bool needEmail = registering && m_registerEmailRequired;
     if (m_regEmailField)
         m_regEmailField->setVisible(needEmail);
     if (m_regCodeField)
         m_regCodeField->setVisible(needEmail);
-    if (m_recoverNote)
-        m_recoverNote->setVisible(recovering);
-    // 密码强度：注册和重设密码时都值得看，切回登录就收起来
+    // 密码强度只在注册时值得看
     if (m_pwStrengthField)
-        m_pwStrengthField->setVisible(registering || recovering);
-    // 手机扫码登录只对「登录」有意义：注册要走邮箱验证、找回要重设密码，
-    // 这两个模式下这个入口只会让人以为能绕过去
-    if (m_qrLoginSection)
-        m_qrLoginSection->setVisible(!registering && !recovering);
+        m_pwStrengthField->setVisible(registering);
+    // 「忘记密码？」只在登录页签下露出来
+    if (m_forgotButton)
+        m_forgotButton->setVisible(!registering);
     updatePasswordStrengthUi();
     updateRegisterCodeUi();
     if (m_authSubmitBtn)
     {
-        m_authSubmitBtn->setText(
-            registering ? (m_busy ? tr("注册中…") : tr("注册并登录"))
-                        : recovering ? (m_busy ? tr("重设中…") : tr("重设密码并登录"))
-                                     : (m_busy ? tr("登录中…") : tr("登录")));
+        m_authSubmitBtn->setText(registering ? (m_busy ? tr("注册中…") : tr("注册并登录"))
+                                             : (m_busy ? tr("登录中…") : tr("登录")));
         m_authSubmitBtn->setEnabled(!m_busy && !m_oauthWaitingActive);
     }
     if (m_authError && !m_authError->text().isEmpty())
         m_authError->hide();
-    // 切到注册 / 找回时多出「确认密码」「邮箱」「验证码」几栏、错误提示出现 / 消失
+    // 切到注册时多出「确认密码」「邮箱」「验证码」几栏、错误提示出现 / 消失
     // 都会改变卡片高度，收紧后的高度要跟着卡片重新算一次
     syncAuthViewHeight();
 }
@@ -3420,7 +4080,6 @@ void ForumAccountPage::submitAuth()
     if (m_busy)
         return;
 
-    const bool recovering = (m_authMode == RecoverMode);
     const QString username = m_authNameEdit->text().trimmed();
     const QString password = m_authPasswordEdit->text();
 
@@ -3431,8 +4090,7 @@ void ForumAccountPage::submitAuth()
         syncAuthViewHeight();
     };
 
-    // 找回账号只认邮箱，不用填用户名
-    if (!recovering && username.isEmpty())
+    if (username.isEmpty())
     {
         showError(tr("请输入用户名"));
         return;
@@ -3442,16 +4100,16 @@ void ForumAccountPage::submitAuth()
         showError(tr("密码至少 6 位"));
         return;
     }
-    if ((m_authMode == RegisterMode || recovering) && password != m_authConfirmEdit->text())
+    if (m_authMode == RegisterMode && password != m_authConfirmEdit->text())
     {
         showError(tr("两次输入的密码不一样"));
         return;
     }
 
-    // 注册必须把邮箱验证过，找回账号则完全靠邮箱：格式和 6 位验证码先在本地挡一道，少跑一趟服务器
+    // 注册必须把邮箱验证过：格式和 6 位验证码先在本地挡一道，少跑一趟服务器
     QString email;
     QString code;
-    if ((m_authMode == RegisterMode && m_registerEmailRequired) || recovering)
+    if (m_authMode == RegisterMode && m_registerEmailRequired)
     {
         static const QRegularExpression mailPattern(
             QStringLiteral("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"));
@@ -3478,7 +4136,7 @@ void ForumAccountPage::submitAuth()
         }
     }
 
-    // 登录 / 注册 / 找回前先确认使用协议与隐私政策；拒绝就停在这一步，不提交账号密码
+    // 登录 / 注册前先确认使用协议与隐私政策；拒绝就停在这一步，不提交账号密码
     if (!UserAgreementDialog::ensureAccepted(UserAgreementDialog::ForumLogin, this))
     {
         showError(tr("需要同意《方块盒子使用协议》和《方块盒子隐私政策》才能登录论坛"));
@@ -3491,13 +4149,11 @@ void ForumAccountPage::submitAuth()
 
     if (m_authMode == RegisterMode)
         m_service->registerAccount(username, password, email, code);
-    else if (m_authMode == RecoverMode)
-        m_service->recoverAccount(email, code, password);
     else
         m_service->login(username, password);
 }
 
-// ── 登录 / 注册 / 找回卡：给邮箱发验证码 ──
+// ── 注册卡：给邮箱发验证码 ──
 
 void ForumAccountPage::sendAuthEmailCode()
 {
@@ -3517,11 +4173,7 @@ void ForumAccountPage::sendAuthEmailCode()
         m_authError->hide();
     m_regEmailBusy = true;
     updateRegisterCodeUi();
-    // 找回账号走「按邮箱找号」的发码接口，注册走注册专用的；两边共用一个倒计时
-    if (m_authMode == RecoverMode)
-        m_service->sendRecoverEmailCode(email);
-    else
-        m_service->sendRegisterEmailCode(email);
+    m_service->sendRegisterEmailCode(email);
 }
 
 void ForumAccountPage::tickRegisterCodeCooldown()
@@ -3549,41 +4201,135 @@ void ForumAccountPage::updateRegisterCodeUi()
         m_regSendCodeBtn->setText(tr("发送验证码"));
 }
 
-// ── 第三方登录（GitHub / LittleSkin） ──
+// ── 第三方登录（GitHub / LittleSkin / 拾木空间 / 微信 / QQ） ──
+
+/** 第三方登录方式的本地化名字：服务端名只作兜底，界面文案跟着启动器语言走 */
+static QString oauthProviderLabel(const QString &id, const QString &serverName)
+{
+    if (id == QLatin1String("wechat"))
+        return QCoreApplication::translate("ForumAccountPage", "微信");
+    if (id == QLatin1String("qq"))
+        return QCoreApplication::translate("ForumAccountPage", "QQ");
+    if (id == QLatin1String("web"))
+        return QCoreApplication::translate("ForumAccountPage", "网页登录");
+    if (id == QLatin1String("github"))
+        return QCoreApplication::translate("ForumAccountPage", "GitHub");
+    if (id == QLatin1String("littleskin"))
+        return QCoreApplication::translate("ForumAccountPage", "LittleSkin");
+    if (id == QLatin1String("shimu"))
+        return QCoreApplication::translate("ForumAccountPage", "拾木空间");
+    return serverName.isEmpty() ? id : serverName;
+}
 
 void ForumAccountPage::renderOAuthProviders(const QJsonArray &providers)
 {
-    if (!m_oauthSection)
+    if (!m_oauthSection || !m_oauthRowLayout)
         return;
 
-    bool github = false;
-    bool littleskin = false;
+    // 先清掉上一次建出来的图标，再按服务端这次的清单重建
+    for (QToolButton *button : m_oauthButtons)
+    {
+        m_oauthRowLayout->removeWidget(button);
+        button->deleteLater();
+    }
+    m_oauthButtons.clear();
+    m_oauthNames.clear();
+
+    // 顺序照网页版那一排摆：LittleSkin / GitHub / 拾木空间 / 微信 / QQ
+    static const QStringList kOrder = {
+        QStringLiteral("littleskin"), QStringLiteral("github"),   QStringLiteral("shimu"),
+        QStringLiteral("wechat"),     QStringLiteral("qq"),
+    };
+    QList<QJsonObject> enabled;
     for (const auto &value : providers)
     {
         const QJsonObject item = value.toObject();
         if (!item.value(QStringLiteral("enabled")).toBool())
             continue;
         const QString id = item.value(QStringLiteral("id")).toString();
-        if (id == QLatin1String("github"))
-            github = true;
-        else if (id == QLatin1String("littleskin"))
-            littleskin = true;
+        if (id.isEmpty() || m_oauthNames.contains(id))
+            continue;
+        enabled.append(item);
+        m_oauthNames.insert(
+            id, oauthProviderLabel(id, item.value(QStringLiteral("name")).toString()));
+    }
+    std::sort(enabled.begin(), enabled.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        const int ai = kOrder.indexOf(a.value(QStringLiteral("id")).toString());
+        const int bi = kOrder.indexOf(b.value(QStringLiteral("id")).toString());
+        return (ai < 0 ? 99 : ai) < (bi < 0 ? 99 : bi);
+    });
+
+    // 两端各留一个 stretch：按钮始终居中
+    int insertAt = qMax(0, m_oauthRowLayout->count() - 1);
+    bool anyVisible = false;
+    for (const QJsonObject &item : enabled)
+    {
+        const QString id = item.value(QStringLiteral("id")).toString();
+        const QString name = m_oauthNames.value(id);
+        auto *button = new QToolButton(m_oauthSection);
+        button->setObjectName(QStringLiteral("fbOauthTile"));
+        button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        button->setIcon(oauthProviderIcon(id, 38));
+        button->setIconSize(QSize(38, 38));
+        button->setText(name);
+        button->setToolTip(tr("用 %1 登录").arg(name));
+        button->setCursor(Qt::PointingHandCursor);
+        // 微信 / QQ 只在手机端出现：电脑上它们本来就得走扫码
+        const bool mobileOnly = (id == QLatin1String("wechat") || id == QLatin1String("qq"));
+        button->setProperty("mobileOnly", mobileOnly);
+        const bool visible = !mobileOnly || kMobileLoginPlatform;
+        button->setVisible(visible);
+        anyVisible = anyVisible || visible;
+        connect(button, &QToolButton::clicked, this, [this, id]() { startOAuthLogin(id); });
+        m_oauthRowLayout->insertWidget(insertAt++, button, 0, Qt::AlignTop);
+        m_oauthButtons.insert(id, button);
     }
 
-    m_oauthGithubEnabled = github;
-    m_oauthLittleSkinEnabled = littleskin;
-    m_oauthHasProviders = github || littleskin;
-    if (m_oauthGithubBtn)
-        m_oauthGithubBtn->setVisible(github);
-    if (m_oauthLittleSkinBtn)
-        m_oauthLittleSkinBtn->setVisible(littleskin);
+    // 网页登录：打开论坛登录页，账号密码 / 扫码 / 第三方都行，登录完这边自动登录
+    {
+        m_oauthNames.insert(QStringLiteral("web"), oauthProviderLabel(QStringLiteral("web"), QString()));
+        auto *webTile = new QToolButton(m_oauthSection);
+        webTile->setObjectName(QStringLiteral("fbOauthTile"));
+        webTile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        webTile->setIcon(oauthProviderIcon(QStringLiteral("web"), 38));
+        webTile->setIconSize(QSize(38, 38));
+        webTile->setText(oauthProviderLabel(QStringLiteral("web"), QString()));
+        webTile->setToolTip(tr("打开方块盒子论坛网页，登录完这里自动登录"));
+        webTile->setCursor(Qt::PointingHandCursor);
+        webTile->setProperty("mobileOnly", false);
+        connect(webTile, &QToolButton::clicked, this, [this]() { startWebLogin(); });
+        m_oauthRowLayout->insertWidget(insertAt++, webTile, 0, Qt::AlignTop);
+        m_oauthButtons.insert(QStringLiteral("web"), webTile);
+        anyVisible = true;
+    }
 
+    // 微信能不能用决定左栏露不露「微信扫码」页签
+    bool wechatEnabled = false;
+    for (const QJsonObject &item : enabled)
+    {
+        if (item.value(QStringLiteral("id")).toString() == QLatin1String("wechat"))
+            wechatEnabled = true;
+    }
+    m_wechatLoginAvailable = wechatEnabled;
+    if (m_authQrModeRow)
+        m_authQrModeRow->setVisible(wechatEnabled && !kMobileLoginPlatform);
+    if (!wechatEnabled && m_authQrWechatMode)
+        restoreAppQrCode();
+
+    m_oauthHasProviders = anyVisible;
     if (!m_oauthHasProviders)
         m_service->cancelOAuthLogin();
-    m_oauthSection->setVisible(m_oauthHasProviders && !m_service->oauthLoginBusy());
-    if (!m_oauthHasProviders)
-        setOAuthWaiting(false);
-    syncAuthViewHeight();
+
+    // 重建后维持原来的等待态：正在等浏览器授权时按钮仍然藏起来
+    if (m_oauthWaitingActive)
+        setOAuthWaiting(true);
+    else
+    {
+        m_oauthSection->setVisible(m_oauthHasProviders && !m_service->oauthLoginBusy());
+        if (!m_oauthHasProviders)
+            setOAuthWaiting(false);
+        syncAuthViewHeight();
+    }
 }
 
 void ForumAccountPage::startOAuthLogin(const QString &provider)
@@ -3610,7 +4356,7 @@ void ForumAccountPage::startOAuthLogin(const QString &provider)
         m_authError->hide();
     }
 
-    m_oauthProviderName = provider == QLatin1String("littleskin") ? tr("LittleSkin") : tr("GitHub");
+    m_oauthProviderName = m_oauthNames.value(provider, provider);
     m_oauthVerificationUrl.clear();
 
     // 先切到「正在打开浏览器」，设备码到手后 oauthLoginStarted 会补上地址
@@ -3623,66 +4369,12 @@ void ForumAccountPage::startOAuthLogin(const QString &provider)
     m_service->startOAuthLogin(provider);
 }
 
-void ForumAccountPage::setOAuthWaiting(bool waiting)
+void ForumAccountPage::startWebLogin()
 {
-    if (!m_oauthSection)
+    if (m_busy || m_service->oauthLoginBusy())
         return;
 
-    m_oauthWaitingActive = waiting;
-    const bool busy = waiting;
-    if (m_oauthGithubBtn)
-        m_oauthGithubBtn->setEnabled(!busy);
-    if (m_oauthLittleSkinBtn)
-        m_oauthLittleSkinBtn->setEnabled(!busy);
-    if (m_authSubmitBtn)
-        m_authSubmitBtn->setEnabled(!busy && !m_busy);
-    for (QPushButton *tab : m_authTabButtons)
-        tab->setEnabled(!busy);
-    if (m_authNameEdit)
-        m_authNameEdit->setEnabled(!busy);
-    if (m_authPasswordEdit)
-        m_authPasswordEdit->setEnabled(!busy);
-    if (m_authConfirmEdit)
-        m_authConfirmEdit->setEnabled(!busy);
-
-    if (!waiting)
-    {
-        if (m_oauthWaiting)
-            m_oauthWaiting->hide();
-        if (m_oauthGithubBtn)
-            m_oauthGithubBtn->setVisible(m_oauthGithubEnabled);
-        if (m_oauthLittleSkinBtn)
-            m_oauthLittleSkinBtn->setVisible(m_oauthLittleSkinEnabled);
-        m_oauthSection->setVisible(m_oauthHasProviders);
-        syncAuthViewHeight();
-        return;
-    }
-
-    m_oauthSection->setVisible(m_oauthHasProviders);
-    if (m_oauthGithubBtn)
-        m_oauthGithubBtn->hide();
-    if (m_oauthLittleSkinBtn)
-        m_oauthLittleSkinBtn->hide();
-    if (m_oauthWaiting)
-        m_oauthWaiting->show();
-    if (m_oauthReopenBtn)
-        m_oauthReopenBtn->setEnabled(!m_oauthVerificationUrl.isEmpty());
-    if (m_oauthStatus && !m_oauthVerificationUrl.isEmpty())
-    {
-        m_oauthStatus->setText(
-            tr("已在浏览器打开 %1 授权页。完成授权后会回到这里，请稍等一下；"
-               "浏览器没有自动打开就点「重新打开浏览器」。")
-                .arg(m_oauthProviderName.isEmpty() ? tr("第三方账号") : m_oauthProviderName));
-    }
-    syncAuthViewHeight();
-}
-
-// ── 手机扫码登录 ──
-
-void ForumAccountPage::openQrLoginDialog()
-{
-    // 扫码登录同样是论坛登录：和密码 / 第三方登录共用同一份协议确认，
-    // 没同意就停在错误提示上，不弹二维码
+    // 和别的登录方式一样，先确认协议
     if (!UserAgreementDialog::ensureAccepted(UserAgreementDialog::ForumLogin, this))
     {
         if (m_authError)
@@ -3701,10 +4393,756 @@ void ForumAccountPage::openQrLoginDialog()
         m_authError->hide();
     }
 
-    // 用 exec() 模态：二维码的整个生命周期就是这一行，
-    // 弹窗关掉后本页不需要再维护任何等待态（第三方登录的等待态也不受影响）
-    QrLoginDialog dialog(this);
-    dialog.exec();
+    m_oauthProviderName = oauthProviderLabel(QStringLiteral("web"), QString());
+    m_oauthVerificationUrl.clear();
+    setOAuthWaiting(true);
+    if (m_oauthStatus)
+        m_oauthStatus->setText(tr("正在打开论坛登录页…"));
+    if (m_oauthReopenBtn)
+        m_oauthReopenBtn->setEnabled(false);
+
+    m_service->startWebLogin();
+}
+
+void ForumAccountPage::setOAuthWaiting(bool waiting)
+{
+    if (!m_oauthSection)
+        return;
+
+    m_oauthWaitingActive = waiting;
+    const bool busy = waiting;
+    for (QToolButton *button : m_oauthButtons)
+    {
+        const bool mobileOnly = button->property("mobileOnly").toBool();
+        button->setEnabled(!busy);
+        button->setVisible(!busy && (!mobileOnly || kMobileLoginPlatform));
+    }
+    if (m_authSubmitBtn)
+        m_authSubmitBtn->setEnabled(!busy && !m_busy);
+    for (QPushButton *tab : m_authTabButtons)
+        tab->setEnabled(!busy);
+    if (m_authNameEdit)
+        m_authNameEdit->setEnabled(!busy);
+    if (m_authPasswordEdit)
+        m_authPasswordEdit->setEnabled(!busy);
+    if (m_authConfirmEdit)
+        m_authConfirmEdit->setEnabled(!busy);
+
+    if (!waiting)
+    {
+        if (m_oauthWaiting)
+            m_oauthWaiting->hide();
+        for (QToolButton *button : m_oauthButtons)
+            button->setVisible(!button->property("mobileOnly").toBool() || kMobileLoginPlatform);
+        m_oauthSection->setVisible(m_oauthHasProviders);
+        syncAuthViewHeight();
+        return;
+    }
+
+    m_oauthSection->setVisible(m_oauthHasProviders);
+    for (QToolButton *button : m_oauthButtons)
+        button->hide();
+    if (m_oauthWaiting)
+        m_oauthWaiting->show();
+    if (m_oauthReopenBtn)
+        m_oauthReopenBtn->setEnabled(!m_oauthVerificationUrl.isEmpty());
+    if (m_oauthStatus && !m_oauthVerificationUrl.isEmpty())
+    {
+        if (m_oauthProviderName == tr("网页登录"))
+        {
+            m_oauthStatus->setText(
+                tr("已在浏览器打开论坛登录页：用账号密码、扫码或第三方账号登录都行，"
+                   "登录好了这里会自动登录；浏览器没打开就点「重新打开浏览器」。"));
+        }
+        else
+        {
+            m_oauthStatus->setText(
+                tr("已在浏览器打开 %1 授权页。完成授权后会回到这里，请稍等一下；"
+                   "浏览器没有自动打开就点「重新打开浏览器」。")
+                    .arg(m_oauthProviderName.isEmpty() ? tr("第三方账号")
+                                                       : m_oauthProviderName));
+        }
+    }
+    syncAuthViewHeight();
+}
+
+// ── 第三方账号绑定（账号设置） ──
+
+void ForumAccountPage::renderOauthBindRows()
+{
+    if (!m_oauthBindLayout || !m_oauthBindHost)
+        return;
+
+    clearLayout(m_oauthBindLayout);
+
+    // 服务端没给到清单（没登录 / 接口还没回来 / 论坛没接第三方登录）：摆一行说明
+    if (m_oauthBindProviders.isEmpty())
+    {
+        auto *empty = makeMutedLabel(tr("暂时没有可绑定的第三方账号"), m_oauthBindHost, "fbEmpty");
+        m_oauthBindLayout->addWidget(empty);
+        return;
+    }
+
+    // 顺序照登录卡那一排摆：LittleSkin / GitHub / 拾木空间 / 微信 / QQ
+    static const QStringList kOrder = {
+        QStringLiteral("littleskin"), QStringLiteral("github"),   QStringLiteral("shimu"),
+        QStringLiteral("wechat"),     QStringLiteral("qq"),
+    };
+    QList<QJsonObject> enabled;
+    QSet<QString> seen;
+    for (const auto &value : m_oauthBindProviders)
+    {
+        const QJsonObject item = value.toObject();
+        if (!item.value(QStringLiteral("enabled")).toBool())
+            continue;
+        const QString id = item.value(QStringLiteral("id")).toString();
+        if (id.isEmpty() || seen.contains(id))
+            continue;
+        seen.insert(id);
+        enabled.append(item);
+    }
+    std::sort(enabled.begin(), enabled.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        const int ai = kOrder.indexOf(a.value(QStringLiteral("id")).toString());
+        const int bi = kOrder.indexOf(b.value(QStringLiteral("id")).toString());
+        return (ai < 0 ? 99 : ai) < (bi < 0 ? 99 : bi);
+    });
+
+    if (enabled.isEmpty())
+    {
+        auto *empty = makeMutedLabel(tr("暂时没有可绑定的第三方账号"), m_oauthBindHost, "fbEmpty");
+        m_oauthBindLayout->addWidget(empty);
+        return;
+    }
+
+    for (const QJsonObject &item : enabled)
+    {
+        const QString id = item.value(QStringLiteral("id")).toString();
+        const QString name = oauthProviderLabel(id, item.value(QStringLiteral("name")).toString());
+
+        // 已绑的记录里有第三方那边的昵称和头像，绑定状态直接按记录说
+        QJsonObject link;
+        for (const auto &linkValue : m_oauthBindLinks)
+        {
+            const QJsonObject candidate = linkValue.toObject();
+            if (candidate.value(QStringLiteral("provider")).toString() == id)
+            {
+                link = candidate;
+                break;
+            }
+        }
+        const bool bound = !link.isEmpty();
+        const QString boundName = link.value(QStringLiteral("display_name")).toString();
+
+        auto *row = new QFrame(m_oauthBindHost);
+        row->setObjectName(QStringLiteral("fbListRow"));
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(10, 8, 10, 8);
+        rowLayout->setSpacing(10);
+
+        auto *iconLabel = new QLabel(row);
+        iconLabel->setPixmap(oauthProviderIcon(id, 26).pixmap(26, 26));
+        iconLabel->setFixedSize(26, 26);
+        rowLayout->addWidget(iconLabel, 0, Qt::AlignVCenter);
+
+        auto *nameColumn = new QVBoxLayout();
+        nameColumn->setContentsMargins(0, 0, 0, 0);
+        nameColumn->setSpacing(2);
+        auto *nameLabel = new QLabel(name, row);
+        nameLabel->setObjectName(QStringLiteral("fbRowTitle"));
+        nameColumn->addWidget(nameLabel);
+        if (bound && !boundName.isEmpty())
+        {
+            auto *boundLabel = new QLabel(tr("绑定的账号：%1").arg(boundName), row);
+            boundLabel->setObjectName(QStringLiteral("fbRowMeta"));
+            nameColumn->addWidget(boundLabel);
+        }
+        rowLayout->addLayout(nameColumn, 1);
+
+        auto *stateChip = new QLabel(bound ? tr("已绑定") : tr("未绑定"), row);
+        stateChip->setObjectName(bound ? QStringLiteral("fbChip") : QStringLiteral("fbChipMuted"));
+        rowLayout->addWidget(stateChip, 0, Qt::AlignVCenter);
+
+        auto *actionBtn = new QPushButton(bound ? tr("解除绑定") : tr("绑定"), row);
+        actionBtn->setObjectName(bound ? QStringLiteral("fbDangerGhost") : QStringLiteral("fbBtnGhost"));
+        actionBtn->setFixedHeight(28);
+        actionBtn->setMinimumWidth(72);
+        actionBtn->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+        actionBtn->setCursor(Qt::PointingHandCursor);
+        if (bound)
+            connect(actionBtn, &QPushButton::clicked, this, [this, id]() { unbindProvider(id); });
+        else
+            connect(actionBtn, &QPushButton::clicked, this, [this, id]() { startBindForProvider(id); });
+        rowLayout->addWidget(actionBtn, 0, Qt::AlignVCenter);
+
+        m_oauthBindLayout->addWidget(row);
+    }
+}
+
+void ForumAccountPage::startBindForProvider(const QString &provider)
+{
+    if (!m_service->isLoggedIn() || m_service->oauthLoginBusy())
+        return;
+
+    // 与登录 / 注册共用同一份协议确认：拒绝就停在这一步，不打开浏览器
+    if (!UserAgreementDialog::ensureAccepted(UserAgreementDialog::ForumLogin, this))
+    {
+        NotificationManager::showError(
+            this, tr("需要同意《方块盒子使用协议》和《方块盒子隐私政策》才能绑定第三方账号"));
+        return;
+    }
+
+    // 先摆出等待态，设备码到手后 oauthBindStarted 会补上浏览器地址
+    m_oauthBindPending = provider;
+    setOauthBindWaiting(true);
+    m_service->startOAuthBind(provider);
+}
+
+void ForumAccountPage::unbindProvider(const QString &provider)
+{
+    if (!m_service->isLoggedIn())
+        return;
+
+    const AppMessageBox::StandardButton reply = AppMessageBox::question(
+        this, tr("解除绑定"),
+        tr("确定要解除这个第三方账号的绑定吗？解绑后就只能用剩下的方式登录了。"),
+        AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
+    if (reply != AppMessageBox::Yes)
+        return;
+
+    m_service->unbindOAuthProvider(provider);
+}
+
+void ForumAccountPage::setOauthBindWaiting(bool waiting)
+{
+    if (!m_oauthBindHost || !m_oauthBindWaitHost)
+        return;
+
+    m_oauthBindHost->setVisible(!waiting);
+    m_oauthBindWaitHost->setVisible(waiting);
+    if (!waiting)
+        m_oauthBindPending.clear();
+}
+
+// ── 第三方账号快速注册：补邮箱 / 密码 ──
+
+void ForumAccountPage::openCredentialSetup()
+{
+    // 用第三方账号一键注册出来的账号没有密码（邮箱也可能没有），
+    // 光靠第三方登录以后换设备或解除绑定就进不来了：直接停在「账号设置」让用户补上。
+    setActiveTab(SettingsTab);
+    scrollToTop();
+}
+
+void ForumAccountPage::updateCredentialSetupHint()
+{
+    if (!m_setupCredentialHost || !m_setupCredentialHint)
+        return;
+
+    const ForumUser user = m_service->user();
+    // password_set 为 false 只可能是第三方登录自动建的账号；设置过密码后这条提示就收起来
+    const bool thirdPartyOnly = m_service->isLoggedIn() && !user.passwordSet;
+    m_setupCredentialHost->setVisible(thirdPartyOnly);
+    if (!thirdPartyOnly)
+        return;
+
+    const QString provider = m_oauthProviderName.isEmpty() ? tr("第三方账号") : m_oauthProviderName;
+    if (user.email.trimmed().isEmpty())
+    {
+        m_setupCredentialHint->setText(
+            tr("这个账号是用%1快速注册的，还没有邮箱和密码。补上邮箱并验证、再设置一个密码，"
+               "以后换设备或第三方账号登不上时，还能用它们找回账号。")
+                .arg(provider));
+    }
+    else if (!user.emailVerified)
+    {
+        m_setupCredentialHint->setText(
+            tr("这个账号是用%1快速注册的，还没设置密码、邮箱也还没验证。验证邮箱并设置一个密码，"
+               "以后换设备或第三方账号登不上时，还能用它们找回账号。")
+                .arg(provider));
+    }
+    else
+    {
+        m_setupCredentialHint->setText(
+            tr("这个账号是用%1快速注册的，还没设置密码。设置一个密码后，"
+               "也能直接用方块盒子账号密码登录。")
+                .arg(provider));
+    }
+}
+
+// ── 扫码登录（登录卡左栏） ──
+
+void ForumAccountPage::tickAuthQrWechatStatus()
+{
+    if (!m_authQrWechatMode || m_authQrWechatQid.isEmpty() || !m_service)
+        return;
+
+    // 微信那张码自己也有有效期（约 5 分钟），一直没人扫就提示重来
+    if (QDateTime::currentMSecsSinceEpoch() - m_authQrWechatAt > 240000)
+    {
+        stopAuthQrWechatPolling();
+        if (m_authQrStatus)
+            m_authQrStatus->setText(tr("微信专用码过期了，点「刷新二维码」重来"));
+        if (m_authQrRefresh)
+            m_authQrRefresh->show();
+        return;
+    }
+    m_service->pollWechatQrStatus(m_authQrWechatQid);
+}
+
+void ForumAccountPage::stopAuthQrWechatPolling()
+{
+    if (m_authQrWechatTimer)
+        m_authQrWechatTimer->stop();
+    m_authQrWechatQid.clear();
+    if (m_service)
+        m_service->cancelWechatQrCode();
+}
+
+void ForumAccountPage::restoreAppQrCode()
+{
+    stopAuthQrWechatPolling();
+    m_authQrWechatMode = false;
+    if (m_authQrFoot)
+        m_authQrFoot->setText(tr("扫完在手机上点「确认登录」，这台电脑就直接登录好了"));
+    if (m_authQrModeApp)
+        m_authQrModeApp->setChecked(true);
+    if (m_authQrImage && !m_authQrAppPixmap.isNull())
+    {
+        m_authQrImage->setGraphicsEffect(nullptr);
+        m_authQrImage->setPixmap(m_authQrAppPixmap);
+    }
+}
+
+void ForumAccountPage::applyWechatQrImage(const QString &dataUri)
+{
+    if (!m_authQrImage || dataUri.isEmpty())
+        return;
+
+    // data URI："data:image/jpg;base64,xxxx"
+    const int comma = dataUri.indexOf(QLatin1Char(','));
+    if (comma <= 0)
+        return;
+    const QByteArray raw = QByteArray::fromBase64(dataUri.mid(comma + 1).toLatin1());
+    QImage image;
+    if (!image.loadFromData(raw))
+    {
+        // 图片解码不了（缺插件之类）：把话说清楚，别让按钮看起来没用
+        if (m_authQrStatus)
+            m_authQrStatus->setText(tr("微信码加载失败，点「刷新二维码」重来"));
+        if (m_authQrRefresh)
+            m_authQrRefresh->show();
+        return;
+    }
+
+    constexpr int kDisplaySize = 214;
+    const qreal ratio = qMax<qreal>(1.0, devicePixelRatioF());
+    const int pixelSize = qMax(300, qRound(kDisplaySize * ratio));
+    const QImage scaled =
+        image.scaled(pixelSize, pixelSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap pixmap = QPixmap::fromImage(scaled);
+    pixmap.setDevicePixelRatio(double(scaled.width()) / double(kDisplaySize));
+    m_authQrImage->setGraphicsEffect(nullptr);
+    m_authQrImage->setToolTip(QString());
+    m_authQrImage->setPixmap(pixmap);
+}
+
+void ForumAccountPage::setAuthQrMode(bool wechat)
+{
+    if (!m_authQrPanel || !m_service)
+        return;
+
+    if (!wechat)
+    {
+        if (!m_authQrWechatMode)
+        {
+            if (m_authQrModeApp)
+                m_authQrModeApp->setChecked(true);
+            return;
+        }
+        restoreAppQrCode();
+        if (m_authQrRunning)
+        {
+            if (m_authQrStatus)
+                m_authQrStatus->setText(tr("请用手机端方块盒子扫一扫"));
+            if (m_authQrDetail)
+                m_authQrDetail->clear();
+            if (m_authQrTimer && m_authQrRemaining > 0)
+                m_authQrTimer->start();
+        }
+        return;
+    }
+
+    if (!m_wechatLoginAvailable)
+    {
+        if (m_authQrModeApp)
+            m_authQrModeApp->setChecked(true);
+        NotificationManager::showInfo(this, tr("论坛还没有配置微信登录"));
+        return;
+    }
+
+    m_authQrWechatMode = true;
+    if (m_authQrTimer)
+        m_authQrTimer->stop();
+    if (m_authQrFoot)
+        m_authQrFoot->setText(tr("用微信扫上面这张，授权后这台电脑会自动登录"));
+    if (m_authQrModeWechat)
+        m_authQrModeWechat->setChecked(true);
+    if (m_authQrImage)
+    {
+        m_authQrImage->setPixmap(QPixmap());
+        m_authQrImage->setText(tr("正在获取微信二维码…"));
+    }
+    if (m_authQrStatus)
+        m_authQrStatus->setText(tr("用微信扫一扫"));
+    if (m_authQrDetail)
+        m_authQrDetail->clear();
+    if (m_authQrCountdown)
+        m_authQrCountdown->clear();
+    if (m_authQrRefresh)
+        m_authQrRefresh->hide();
+    stopAuthQrWechatPolling();
+    m_service->requestWechatQrCode();
+}
+
+void ForumAccountPage::applyAuthQrVisibility()
+{
+    if (m_authQrPanel)
+        m_authQrPanel->setVisible(!kMobileLoginPlatform);
+}
+
+void ForumAccountPage::startInlineQrLogin()
+{
+    if (!m_authQrPanel || !m_service || kMobileLoginPlatform)
+        return;
+
+    // 同一时间只等一张码：重开前先把上一张作废
+    stopInlineQrLogin();
+    m_authQrRunning = true;
+    m_authQrRemaining = 0;
+    restoreAppQrCode();
+    if (m_authQrImage)
+    {
+        m_authQrImage->setPixmap(QPixmap());
+        m_authQrImage->setText(tr("正在获取二维码…"));
+    }
+    if (m_authQrStatus)
+        m_authQrStatus->setText(tr("正在获取二维码…"));
+    if (m_authQrDetail)
+        m_authQrDetail->clear();
+    if (m_authQrCountdown)
+        m_authQrCountdown->clear();
+    if (m_authQrRefresh)
+        m_authQrRefresh->hide();
+    m_service->startQrLogin(qrDeviceName());
+}
+
+void ForumAccountPage::stopInlineQrLogin()
+{
+    stopAuthQrWechatPolling();
+    if (m_authQrTimer)
+        m_authQrTimer->stop();
+    m_authQrRunning = false;
+    m_authQrRemaining = 0;
+    if (m_service)
+        m_service->cancelQrLogin();
+}
+
+bool ForumAccountPage::applyInlineQrImage(const QString &scanUrl)
+{
+    if (!m_authQrImage)
+        return false;
+    if (scanUrl.isEmpty())
+    {
+        showInlineQrFailure(tr("这张二维码没有加载成功"));
+        return false;
+    }
+
+    // 显示尺寸 214，按两倍出图：高分屏上模块边缘、圆角和中间的徽标都清楚
+    constexpr int kDisplaySize = 214;
+    const int pixelSize = kDisplaySize * 2;
+
+    // 和原「手机扫码登录」弹窗同一套定制外观：圆角模块 + 品牌渐变 + 中心方块徽标。
+    // 圆角、徽标都控制在纠错余量内，扫码识别率不受影响。
+    QrCode::Style style;
+    style.light = QColor(0xFF, 0xFF, 0xFF);
+    // 白底深模块是扫码的硬要求，不跟随深色模式；主题色太浅时退回近黑
+    const QColor accent(ThemeManager::instance()->currentThemeColor());
+    const qreal luminance =
+        0.2126 * accent.redF() + 0.7152 * accent.greenF() + 0.0722 * accent.blueF();
+    style.dark = (accent.isValid() && luminance <= 0.42) ? accent : QColor(0x1A, 0x1A, 0x1A);
+    // 渐变终点：主色压暗一档、色相往青绿偏一点，像有光从左上打过来
+    QColor end = style.dark.darker(140);
+    if (end.hue() >= 0)
+        end.setHsv((end.hue() + 10) % 360, end.saturation(), end.value());
+    style.dark2 = end;
+    style.moduleRadius = 0.34;
+    style.eyeRadius = 0.36;
+    style.emblemModules = 7;
+
+    QString error;
+    const QImage image = QrCode::renderStyled(scanUrl, pixelSize, style, &error);
+    if (image.isNull())
+    {
+        m_authQrImage->setToolTip(error);
+        showInlineQrFailure(tr("这张二维码没有加载成功"));
+        return false;
+    }
+
+    m_authQrImage->setToolTip(QString());
+    m_authQrImage->setGraphicsEffect(nullptr);
+    QPixmap pixmap = QPixmap::fromImage(image);
+    pixmap.setDevicePixelRatio(double(pixelSize) / double(kDisplaySize));
+    m_authQrAppPixmap = pixmap;
+    // 正在看微信码时不要被通用码覆盖
+    if (!m_authQrWechatMode)
+        m_authQrImage->setPixmap(pixmap);
+    return true;
+}
+
+void ForumAccountPage::renderInlineQrState(const QString &status, const QString &message)
+{
+    if (!m_authQrStatus)
+        return;
+
+    if (status == QLatin1String("pending"))
+    {
+        if (m_authQrImage)
+            m_authQrImage->setGraphicsEffect(nullptr);
+        m_authQrStatus->setText(tr("请用手机端方块盒子扫一扫"));
+        if (m_authQrDetail)
+            m_authQrDetail->clear();
+        if (m_authQrRefresh)
+            m_authQrRefresh->hide();
+        return;
+    }
+
+    if (status == QLatin1String("scanned"))
+    {
+        // 手机端扫的是通用码：要是这会儿摆着微信码，先切回去
+        if (m_authQrWechatMode)
+            setAuthQrMode(false);
+        // 这张码已经被扫了：压暗一下，省得旁边的人再对着它扫一遍
+        if (m_authQrImage && !m_authQrImage->pixmap().isNull()
+            && !m_authQrImage->graphicsEffect())
+        {
+            auto *dim = new QGraphicsOpacityEffect(m_authQrImage);
+            dim->setOpacity(0.32);
+            m_authQrImage->setGraphicsEffect(dim);
+        }
+        m_authQrStatus->setText(tr("已扫码，请在手机上确认登录"));
+        // message 是扫码人的昵称：一起显示，方便确认是不是自己扫的
+        const QString nickname = message.trimmed();
+        if (m_authQrDetail)
+            m_authQrDetail->setText(nickname.isEmpty() ? QString()
+                                                       : tr("扫码人：%1").arg(nickname));
+        return;
+    }
+
+    if (status == QLatin1String("expired"))
+        showInlineQrFailure(message);
+    // 其它没见过的状态先不动界面：文案停在上一次的状态，总比突然变空白好
+}
+
+void ForumAccountPage::showInlineQrFailure(const QString &detail)
+{
+    if (m_authQrTimer)
+        m_authQrTimer->stop();
+    m_authQrRemaining = 0;
+    m_authQrRunning = false;
+    if (m_authQrCountdown)
+        m_authQrCountdown->clear();
+    if (m_authQrImage)
+    {
+        m_authQrImage->setGraphicsEffect(nullptr);
+        m_authQrImage->setPixmap(QPixmap());
+        m_authQrImage->setText(tr("点「刷新二维码」重新获取"));
+    }
+    if (m_authQrStatus)
+        m_authQrStatus->setText(tr("二维码已过期"));
+    if (m_authQrDetail)
+    {
+        const QString reason = detail.trimmed();
+        m_authQrDetail->setText(reason.isEmpty() ? tr("刷新二维码再来一次") : reason);
+    }
+    if (m_authQrRefresh)
+        m_authQrRefresh->show();
+    // 票据已经作废：让服务端也停掉那一轮没人要的轮询
+    if (m_service)
+        m_service->cancelQrLogin();
+}
+
+void ForumAccountPage::tickInlineQrCountdown()
+{
+    // 摆着微信专用码时不看通用码的倒计时（那张码有自己的有效期）
+    if (m_authQrWechatMode)
+    {
+        if (m_authQrTimer)
+            m_authQrTimer->stop();
+        if (m_authQrCountdown)
+            m_authQrCountdown->clear();
+        return;
+    }
+    if (!m_authQrCountdown)
+        return;
+
+    if (m_authQrRemaining <= 0)
+    {
+        if (m_authQrTimer)
+            m_authQrTimer->stop();
+        m_authQrCountdown->clear();
+        return;
+    }
+
+    const QString remain = QStringLiteral("%1:%2")
+                               .arg(m_authQrRemaining / 60, 2, 10, QLatin1Char('0'))
+                               .arg(m_authQrRemaining % 60, 2, 10, QLatin1Char('0'));
+    m_authQrCountdown->setText(tr("二维码 %1 后失效").arg(remain));
+    --m_authQrRemaining;
+    if (m_authQrRemaining <= 0)
+    {
+        // 本地倒计时归零就先摆过期态，不等服务端下一次轮询回报
+        if (m_authQrTimer)
+            m_authQrTimer->stop();
+        showInlineQrFailure(QString());
+    }
+}
+
+// ── 找回密码（独立整页） ──
+
+void ForumAccountPage::openRecoverForm()
+{
+    if (!m_recoverPage || !m_viewStack)
+        return;
+
+    stopInlineQrLogin();
+    if (m_recoverError)
+    {
+        m_recoverError->clear();
+        m_recoverError->hide();
+    }
+    if (m_recCodeEdit)
+        m_recCodeEdit->clear();
+    if (m_recPasswordEdit)
+        m_recPasswordEdit->clear();
+    if (m_recConfirmEdit)
+        m_recConfirmEdit->clear();
+    // 发码按钮的状态和注册卡共用一套冷却，进页面先按当前状态刷一次
+    updateRecoverCodeUi();
+    m_viewStack->setCurrentIndex(RecoverView);
+    syncAuthViewHeight();
+    scrollToTop();
+    QTimer::singleShot(0, this, [this]() {
+        if (m_recEmailEdit)
+            m_recEmailEdit->setFocus();
+    });
+}
+
+void ForumAccountPage::submitRecover()
+{
+    if (m_busy || !m_service)
+        return;
+
+    auto showError = [this](const QString &message) {
+        if (!m_recoverError)
+            return;
+        m_recoverError->setText(message);
+        m_recoverError->show();
+        syncAuthViewHeight();
+    };
+
+    static const QRegularExpression mailPattern(
+        QStringLiteral("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"));
+    const QString email = m_recEmailEdit ? m_recEmailEdit->text().trimmed() : QString();
+    const QString code = m_recCodeEdit ? m_recCodeEdit->text().trimmed() : QString();
+    const QString password = m_recPasswordEdit ? m_recPasswordEdit->text() : QString();
+
+    if (!mailPattern.match(email).hasMatch())
+    {
+        showError(tr("请填写注册时用的邮箱"));
+        return;
+    }
+    bool digits = code.length() == 6;
+    for (const QChar ch : code)
+    {
+        if (!ch.isDigit())
+        {
+            digits = false;
+            break;
+        }
+    }
+    if (!digits)
+    {
+        showError(tr("请填邮箱收到的 6 位数字验证码，点「发送验证码」会发到上面填的邮箱"));
+        return;
+    }
+    if (password.length() < 6)
+    {
+        showError(tr("新密码至少 6 位"));
+        return;
+    }
+    if (password != (m_recConfirmEdit ? m_recConfirmEdit->text() : QString()))
+    {
+        showError(tr("两次输入的密码不一样"));
+        return;
+    }
+
+    // 与密码登录共用同一份协议确认：拒绝就停在这一步，不提交邮箱验证码
+    if (!UserAgreementDialog::ensureAccepted(UserAgreementDialog::ForumLogin, this))
+    {
+        showError(tr("需要同意《方块盒子使用协议》和《方块盒子隐私政策》才能登录论坛"));
+        return;
+    }
+
+    if (m_recoverError)
+        m_recoverError->hide();
+    m_busy = true;
+    if (m_recSubmitBtn)
+    {
+        m_recSubmitBtn->setEnabled(false);
+        m_recSubmitBtn->setText(tr("重设中…"));
+    }
+    m_service->recoverAccount(email, code, password);
+}
+
+void ForumAccountPage::sendRecoverEmailCode()
+{
+    if (m_regEmailBusy || m_regCodeCooldown > 0 || !m_service)
+        return;
+
+    const QString email = m_recEmailEdit ? m_recEmailEdit->text().trimmed() : QString();
+    static const QRegularExpression mailPattern(
+        QStringLiteral("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"));
+    if (!mailPattern.match(email).hasMatch())
+    {
+        if (m_recoverError)
+        {
+            m_recoverError->setText(tr("请先在邮箱那栏填一个正确的地址"));
+            m_recoverError->show();
+        }
+        return;
+    }
+
+    if (m_recoverError)
+        m_recoverError->hide();
+    m_regEmailBusy = true;
+    updateRecoverCodeUi();
+    m_service->sendRecoverEmailCode(email);
+}
+
+void ForumAccountPage::updateRecoverCodeUi()
+{
+    if (!m_recSendCodeBtn)
+        return;
+
+    if (m_recCodeEdit)
+        m_recCodeEdit->setEnabled(!m_regEmailBusy);
+    m_recSendCodeBtn->setEnabled(!m_regEmailBusy && m_regCodeCooldown <= 0);
+    if (m_regEmailBusy)
+        m_recSendCodeBtn->setText(tr("发送中…"));
+    else if (m_regCodeCooldown > 0)
+        m_recSendCodeBtn->setText(tr("重新发送(%1s)").arg(m_regCodeCooldown));
+    else
+        m_recSendCodeBtn->setText(tr("发送验证码"));
 }
 
 void ForumAccountPage::updatePasswordUi()
@@ -3760,6 +5198,14 @@ bool ForumAccountPage::returnToOverview()
         showOverview();
         renderContentArea();
         scrollToTop();
+        emit accountManagePageOpened();
+        return true;
+    }
+
+    // 找回密码页：返回登录卡（再按一次才回总览）
+    if (m_viewStack->currentIndex() == RecoverView)
+    {
+        openAuth(LoginMode);
         emit accountManagePageOpened();
         return true;
     }
@@ -5537,6 +6983,10 @@ void ForumAccountPage::renderContentArea()
         showContentPage(SettingsContent);
         setTabHint(tr("改完记得保存"));
         fillSettingsForm();
+        updateCredentialSetupHint();
+        // 绑定列表每次进设置页都重拉一次：刚在浏览器里授权完回来，这里就是最新的
+        renderOauthBindRows();
+        m_service->fetchOAuthLinks();
         break;
     }
 }
@@ -9433,6 +10883,13 @@ void ForumAccountPage::updateEmailVerifyUi()
         m_sendCodeButton->setText(tr("重新发送(%1s)").arg(m_codeCooldown));
     else
         m_sendCodeButton->setText(tr("发送验证码"));
+}
+
+void ForumAccountPage::openProfileEditDialog()
+{
+    // 资料卡上的「编辑资料」：居中弹窗里改头像和昵称 / 邮箱 / 简介，
+    // 保存成功自动关掉；改密码、邮箱验证这些还在「账号设置」页签里
+    ForumProfileEditDialog::showDialog(this, m_service);
 }
 
 void ForumAccountPage::pickAvatarFile()

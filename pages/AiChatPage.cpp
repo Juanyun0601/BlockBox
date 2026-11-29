@@ -3574,7 +3574,8 @@ void AiChatPage::onSendMessage()
         saveConversations();
     }
 
-    // 检查 API Key
+    // 检查 API Key（先套用设置页最新的服务商配置，避免旧 Key 被服务商 401 拒绝）
+    refreshCurrentModelProviderConfig();
     if (m_currentModel.apiKey.isEmpty())
     {
         // 提示用户设置 API Key
@@ -4765,6 +4766,8 @@ void AiChatPage::regenerateLastAnswer()
 
     m_requestTimer.start();
     m_thinkingElapsedTimer.invalidate(); // 重新生成同样重新计思考用时
+    // 重新生成同样先套用设置页最新的服务商配置，避免旧 Key 被服务商 401 拒绝
+    refreshCurrentModelProviderConfig();
     // 思考强度选择为运行时总开关，覆盖模型配置中的 supportsThinking
     AiModel regenModel = m_currentModel;
     regenModel.supportsThinking = (m_thinkingEffort > 0);
@@ -5097,6 +5100,21 @@ bool AiChatPage::applyDefaultModelSetting()
 
     m_currentModel = model;
     return true;
+}
+
+void AiChatPage::refreshCurrentModelProviderConfig()
+{
+    if (m_currentModel.isLocal || m_currentModel.id.isEmpty())
+    {
+        return;
+    }
+    QString url = m_currentModel.apiUrl;
+    QString key = m_currentModel.apiKey;
+    // 只按 apiUrl 特征精确匹配服务商：设置页后来填/改的 Key 立即生效，
+    // 当前会话不必重新选择模型（显示名首词回退会让指向代理的自定义模型被覆盖，故关闭）
+    aiApplyProviderConfigToModel(url, m_currentModel.displayName, url, key, false);
+    m_currentModel.apiUrl = url;
+    m_currentModel.apiKey = key;
 }
 
 void AiChatPage::saveModelSettings()

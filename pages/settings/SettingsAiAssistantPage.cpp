@@ -122,6 +122,24 @@ void SettingsPage::initAiAssistantSettings()
         tr("联网搜索可获取最新信息，但会增加响应时间。"));
     webSearchRow->addWidget(webSearchCombo);
 
+    // ── 搜索结果 AI 总结 ──
+    QVBoxLayout *searchSummaryCard = createSettingsCard(layout, tr("搜索 AI 总结"));
+
+    CustomCheckBox *searchSummaryCheck = new CustomCheckBox();
+    const bool savedSearchSummary =
+        settings->property("ai/searchSummary", false).toBool();
+    searchSummaryCheck->setChecked(savedSearchSummary);
+    connect(searchSummaryCheck, &CustomCheckBox::toggled, [=](bool checked) {
+        settings->setProperty("ai/searchSummary", checked);
+    });
+
+    QHBoxLayout *searchSummaryRow = appendSettingRow(searchSummaryCard,
+        tr("在搜索结果下显示 AI 总结"),
+        tr("开启后，顶栏搜索结果够多时会在下面给一段总结：这些结果大致是什么、先看哪几条。"),
+        tr("只有搜到结果才会总结（没有结果、结果太少、没配置模型都不显示）。"
+           "会把结果的标题与简介发给当前使用的 AI 服务，总结由 AI 生成，仅供参考。"), true);
+    searchSummaryRow->addWidget(searchSummaryCheck);
+
     // ── 深度思考设置 ──
     QVBoxLayout *deepThinkingCard = createSettingsCard(layout, tr("深度思考"));
 
@@ -729,6 +747,93 @@ void SettingsPage::initAiAssistantSettings()
         }
     });
 
+    // ── 浏览器扩展（Chrome / Edge 把网页下载交给方块盒子）──
+    QVBoxLayout *browserCard = createSettingsCard(layout, tr("浏览器扩展"));
+
+    QWidget *browserContent = new QWidget();
+    browserContent->setObjectName("providerCardContent");
+    QVBoxLayout *browserContentLayout = new QVBoxLayout(browserContent);
+    browserContentLayout->setContentsMargins(24, 8, 24, 8);
+    browserContentLayout->setSpacing(8);
+
+    QLabel *browserHint = new QLabel(
+        tr("配合方块盒子浏览器扩展（Chrome / Edge）：网页里下载模组、资源包、光影、数据包、存档、投影时，"
+           "扩展会问你要不要直接交给方块盒子；整合包会装成新实例，.BlockBox 会询问是否添加插件。"
+           "下载走方块盒子的多线程引擎，服务器不支持分段时会自动退回单连接。"),
+        browserContent);
+    browserHint->setObjectName("settingDesc");
+    browserHint->setWordWrap(true);
+    browserContentLayout->addWidget(browserHint);
+
+    CustomCheckBox *bridgeEnableCheck = new CustomCheckBox();
+    bridgeEnableCheck->setChecked(
+        settings->getProperty("browserBridge/enabled", false).toBool());
+    QHBoxLayout *bridgeEnableRow = appendSettingRow(browserContentLayout,
+        tr("启用浏览器扩展桥接"),
+        tr("在本机开一个只给浏览器扩展用的小接口，让扩展把下载交回方块盒子。"),
+        tr("只监听 127.0.0.1，并校验下面的连接码；关闭后扩展只能按普通方式下载。"));
+    bridgeEnableRow->addWidget(bridgeEnableCheck);
+
+    QSpinBox *bridgePortSpin = new QSpinBox();
+    bridgePortSpin->setRange(1024, 65535);
+    bridgePortSpin->setValue(settings->getProperty("browserBridge/port", 17892).toInt());
+    QHBoxLayout *bridgePortRow = appendSettingRow(browserContentLayout,
+        tr("端口"), tr("桥接服务监听的本地端口，默认 17892。"),
+        tr("端口被占用时状态栏会显示失败原因，换一个端口后同步改扩展设置即可。"));
+    bridgePortRow->addWidget(bridgePortSpin);
+
+    QString bridgeToken =
+        settings->getProperty("browserBridge/token", QString()).toString().trimmed();
+    if (bridgeToken.isEmpty())
+    {
+        bridgeToken = QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-');
+        settings->setProperty("browserBridge/token", bridgeToken);
+    }
+
+    QLineEdit *bridgeTokenEdit = new QLineEdit(bridgeToken);
+    bridgeTokenEdit->setReadOnly(true);
+    QPushButton *bridgeTokenRegenBtn = new QPushButton(tr("重新生成"));
+    bridgeTokenRegenBtn->setCursor(Qt::PointingHandCursor);
+    QHBoxLayout *bridgeTokenRow = appendSettingRow(browserContentLayout,
+        tr("连接码"), tr("扩展第一次连接时填这个码，防止别的程序偷偷把文件塞进你的实例。"),
+        tr("重新生成后，扩展设置里要同步换成新的连接码。"));
+    bridgeTokenRow->addWidget(bridgeTokenEdit, 1);
+    bridgeTokenRow->addWidget(bridgeTokenRegenBtn);
+
+    m_browserBridgeStatusLabel = new QLabel(tr("状态：未启动"));
+    m_browserBridgeStatusLabel->setObjectName("settingDesc");
+    m_browserBridgeStatusLabel->setWordWrap(true);
+    browserContentLayout->addWidget(m_browserBridgeStatusLabel);
+
+    QPushButton *bridgeCopyBtn = new QPushButton(tr("复制连接码"));
+    bridgeCopyBtn->setCursor(Qt::PointingHandCursor);
+    QHBoxLayout *bridgeCopyRow = new QHBoxLayout();
+    bridgeCopyRow->addStretch();
+    bridgeCopyRow->addWidget(bridgeCopyBtn);
+    browserContentLayout->addLayout(bridgeCopyRow);
+
+    browserCard->addWidget(browserContent);
+
+    connect(bridgeEnableCheck, &CustomCheckBox::toggled, this, [=](bool checked) {
+        settings->setProperty("browserBridge/enabled", checked);
+        emit browserBridgeSettingsChanged();
+    });
+    connect(bridgePortSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [=](int value) {
+        settings->setProperty("browserBridge/port", value);
+        emit browserBridgeSettingsChanged();
+    });
+    connect(bridgeTokenRegenBtn, &QPushButton::clicked, this, [=]() {
+        const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-');
+        settings->setProperty("browserBridge/token", token);
+        bridgeTokenEdit->setText(token);
+        emit browserBridgeSettingsChanged();
+    });
+    connect(bridgeCopyBtn, &QPushButton::clicked, this, [=]() {
+        QGuiApplication::clipboard()->setText(bridgeTokenEdit->text());
+        if (m_browserBridgeStatusLabel)
+            m_browserBridgeStatusLabel->setText(tr("连接码已复制，粘贴到扩展设置里即可。"));
+    });
+
     // ── DeepSeek Harness 插件（一键把方块盒子的能力接进 DSH）──
     QVBoxLayout *dshCard = createSettingsCard(layout, tr("DeepSeek Harness 插件"));
 
@@ -935,6 +1040,28 @@ void SettingsPage::refreshAiDefaultModelCombo()
         }
     }
     m_aiDefaultModelCombo->setCurrentIndex(index);
+}
+
+void SettingsPage::setBrowserBridgeStatus(bool running, quint16 port, const QString &detail)
+{
+    if (!m_browserBridgeStatusLabel)
+    {
+        return;
+    }
+
+    if (running)
+    {
+        m_browserBridgeStatusLabel->setText(
+            tr("状态：正在监听 http://127.0.0.1:%1").arg(port));
+    }
+    else if (!detail.trimmed().isEmpty())
+    {
+        m_browserBridgeStatusLabel->setText(tr("状态：启动失败（%1）").arg(detail));
+    }
+    else
+    {
+        m_browserBridgeStatusLabel->setText(tr("状态：未启动"));
+    }
 }
 
 void SettingsPage::setMcpServerStatus(bool running, quint16 port, const QString &detail)

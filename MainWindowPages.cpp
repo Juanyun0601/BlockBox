@@ -16,6 +16,7 @@
 #include <QGuiApplication>
 #include <QProcess>
 #include <QScrollArea>
+#include <QTimer>
 #include <QUrl>
 
 #include "utils/PageTransitionAnimator.h"
@@ -109,6 +110,19 @@ void MainWindow::refreshHomeRecentPlays()
     if (m_homePage) {
         m_homePage->refreshRecentPlays();
     }
+}
+
+void MainWindow::refreshAfterExternalInstall()
+{
+    // 浏览器扩展装完插件 / 整合包后，侧边栏和实例页不会自己刷新，这里补一次
+    refreshPluginNav();
+    if (m_pluginPage)
+        m_pluginPage->showOverview();
+    if (m_instanceSelectPage) {
+        m_instanceSelectPage->loadInstances();
+        m_instanceSelectPage->updateInstanceList();
+    }
+    refreshHomeRecentPlays();
 }
 
 void MainWindow::initEssentialPages()
@@ -324,62 +338,12 @@ void MainWindow::initEssentialPages()
     QWidget *placeholderContentList = new QWidget(this);
     m_stackedWidget->addWidget(placeholderContentList);
 
-    // 实例管理页面
-    m_instanceManagePage = new InstanceManagePage(this);
-    m_stackedWidget->addWidget(m_instanceManagePage);
-    connect(m_instanceManagePage, &InstanceManagePage::modDetailRequested,
-            this, &MainWindow::showLocalModDetailPage);
-    connect(m_instanceManagePage, &InstanceManagePage::modDownloadSearchRequested,
-            this, [this](const QString &keyword) {
-        showModDownloadPage();
-        if (m_modDownloadPage)
-            m_modDownloadPage->setSearchText(keyword);
-    });
-    connect(m_instanceManagePage, &InstanceManagePage::fileSearchRequested,
-            this, [this](ContentType type, const QString &keyword) {
-        showContentDownloadPage(type);
-        if (m_contentDownloadPage)
-            m_contentDownloadPage->setSearchText(keyword);
-    });
-    // 本地资源页空状态「快速安装对应模组」：光影加载器 / 投影 / 录像模组
-    connect(m_instanceManagePage, &InstanceManagePage::quickInstallModRequested,
-            this, &MainWindow::onQuickInstallModRequested);
-    connect(m_instanceManagePage, &InstanceManagePage::launchGameRequested,
-            this, qOverload<>(&MainWindow::onLaunchGameClicked));
-    connect(m_instanceManagePage, &InstanceManagePage::quickLaunchSaveRequested,
-            this, &MainWindow::onQuickLaunchSaveClicked);
-    connect(m_instanceManagePage, &InstanceManagePage::quickLaunchServerRequested,
-            this, &MainWindow::onQuickLaunchServerClicked);
-    connect(m_instanceManagePage, &InstanceManagePage::saveSettingsOpened,
-            this, &MainWindow::onSaveSettingsOpened);
-    connect(m_instanceManagePage, &InstanceManagePage::saveMapOpened,
-            this, &MainWindow::onSaveMapOpened);
-    // 存档地图页在前台时把旋转背景降到省电档：地图拖动大图、
-    // 后台还在并行渲染瓦片，背景不该再占 UI 线程
-    connect(m_instanceManagePage, &InstanceManagePage::worldMapActiveChanged,
-            this, [this](bool active) {
-        if (m_backgroundWidget)
-            m_backgroundWidget->setEcoMode(active);
-    });
-    connect(m_instanceManagePage, &InstanceManagePage::shaderSettingsOpened,
-            this, &MainWindow::onShaderSettingsOpened);
-    connect(m_instanceManagePage, &InstanceManagePage::projectionEditOpened,
-            this, &MainWindow::onProjectionEditOpened);
-    connect(m_instanceManagePage, &InstanceManagePage::instanceInfoChanged,
-            this, [this](const QString &displayName, const QString &iconPath) {
-        Q_UNUSED(iconPath);
-        // 实例名称修改后同步顶栏显示（空值表示使用文件夹名）
-        const QString newName = displayName.isEmpty()
-            ? m_currentInstancePath.split("/").last()
-            : displayName;
-        m_topBar->setInstanceName(newName);
-        // 刷新实例选择页卡片名称/图标
-        if (m_instanceSelectPage)
-            m_instanceSelectPage->updateInstanceList();
-    });
-    // 本地资源卡片「问问AI」：跳转 AI 助手并引用当前资源
-    connect(m_instanceManagePage, &InstanceManagePage::askAiRequested,
-            this, &MainWindow::openAiChatWithReference);
+    // 实例管理页：这一页自带十几个子页（服务器、投影、日志、录像……），
+    // 启动时整页建出来很贵，改成和其余页面一样先占位、第一次进去时再建。
+    // 注意：日志页里要实时收「启动日志」，页面还没建时由 InstanceManagePage
+    // 的静态缓冲先记着，建好后补进去（见 mainwindow.cpp 的 addLauncherLog 调用点）。
+    QWidget *placeholderInstanceManage = new QWidget(this);
+    m_stackedWidget->addWidget(placeholderInstanceManage);
 
     // 整合包导出页面占位
     QWidget *placeholderModpackExport = new QWidget(this);
@@ -606,6 +570,9 @@ void MainWindow::ensurePageInitialized(PageIndex pageIndex)
     case PageIndex::ModDownloadPage:
         initModDownloadPage();
         break;
+    case PageIndex::InstanceManagePage:
+        initInstanceManagePage();
+        break;
     case PageIndex::ModDetailPage:
         initModDetailPage();
         break;
@@ -734,6 +701,80 @@ void MainWindow::ensurePageInitialized(PageIndex pageIndex)
     }
 }
 
+
+void MainWindow::initInstanceManagePage()
+{
+    QMutexLocker locker(&m_initMutex);
+    if (m_pageInitialized[PageIndex::InstanceManagePage]) { return; }
+    PerformanceMonitor::instance()->startMeasurement("实例管理页初始化");
+
+    QWidget *placeholder = m_stackedWidget->widget(static_cast<int>(PageIndex::InstanceManagePage));
+    m_instanceManagePage = new InstanceManagePage(this);
+    if (placeholder) {
+        m_stackedWidget->removeWidget(placeholder);
+        delete placeholder;
+    }
+    // 插回原位，保证后面所有按 PageIndex 取页的地方索引不变
+    m_stackedWidget->insertWidget(static_cast<int>(PageIndex::InstanceManagePage),
+                                  m_instanceManagePage);
+
+    connect(m_instanceManagePage, &InstanceManagePage::modDetailRequested,
+            this, &MainWindow::showLocalModDetailPage);
+    connect(m_instanceManagePage, &InstanceManagePage::modDownloadSearchRequested,
+            this, [this](const QString &keyword) {
+        showModDownloadPage();
+        if (m_modDownloadPage)
+            m_modDownloadPage->setSearchText(keyword);
+    });
+    connect(m_instanceManagePage, &InstanceManagePage::fileSearchRequested,
+            this, [this](ContentType type, const QString &keyword) {
+        showContentDownloadPage(type);
+        if (m_contentDownloadPage)
+            m_contentDownloadPage->setSearchText(keyword);
+    });
+    // 本地资源页空状态「快速安装对应模组」：光影加载器 / 投影 / 录像模组
+    connect(m_instanceManagePage, &InstanceManagePage::quickInstallModRequested,
+            this, &MainWindow::onQuickInstallModRequested);
+    connect(m_instanceManagePage, &InstanceManagePage::launchGameRequested,
+            this, qOverload<>(&MainWindow::onLaunchGameClicked));
+    connect(m_instanceManagePage, &InstanceManagePage::quickLaunchSaveRequested,
+            this, &MainWindow::onQuickLaunchSaveClicked);
+    connect(m_instanceManagePage, &InstanceManagePage::quickLaunchServerRequested,
+            this, &MainWindow::onQuickLaunchServerClicked);
+    connect(m_instanceManagePage, &InstanceManagePage::saveSettingsOpened,
+            this, &MainWindow::onSaveSettingsOpened);
+    connect(m_instanceManagePage, &InstanceManagePage::saveMapOpened,
+            this, &MainWindow::onSaveMapOpened);
+    // 存档地图页在前台时把旋转背景降到省电档：地图拖动大图、
+    // 后台还在并行渲染瓦片，背景不该再占 UI 线程
+    connect(m_instanceManagePage, &InstanceManagePage::worldMapActiveChanged,
+            this, [this](bool active) {
+        if (m_backgroundWidget)
+            m_backgroundWidget->setEcoMode(active);
+    });
+    connect(m_instanceManagePage, &InstanceManagePage::shaderSettingsOpened,
+            this, &MainWindow::onShaderSettingsOpened);
+    connect(m_instanceManagePage, &InstanceManagePage::projectionEditOpened,
+            this, &MainWindow::onProjectionEditOpened);
+    connect(m_instanceManagePage, &InstanceManagePage::instanceInfoChanged,
+            this, [this](const QString &displayName, const QString &iconPath) {
+        Q_UNUSED(iconPath);
+        // 实例名称修改后同步顶栏显示（空值表示使用文件夹名）
+        const QString newName = displayName.isEmpty()
+            ? m_currentInstancePath.split("/").last()
+            : displayName;
+        m_topBar->setInstanceName(newName);
+        // 刷新实例选择页卡片名称/图标
+        if (m_instanceSelectPage)
+            m_instanceSelectPage->updateInstanceList();
+    });
+    // 本地资源卡片「问问AI」：跳转 AI 助手并引用当前资源
+    connect(m_instanceManagePage, &InstanceManagePage::askAiRequested,
+            this, &MainWindow::openAiChatWithReference);
+
+    m_pageInitialized[PageIndex::InstanceManagePage] = true;
+    PerformanceMonitor::instance()->endMeasurement("实例管理页初始化");
+}
 
 void MainWindow::initModDownloadPage()
 {
@@ -1495,6 +1536,25 @@ void MainWindow::initSearchPage()
         m_forumReturnAction = [this]() { showSearchPage(); };
         showForumThread(threadId);
     });
+    // 搜到社区用户：打开对方主页，返回键同样回搜索页
+    connect(m_searchPage, &SearchPage::navigateToForumUser, this, [this](int userId) {
+        m_forumReturnAction = [this]() { showSearchPage(); };
+        showForumUserProfile(userId);
+    });
+    // 搜到教程文档：打开方块图书馆并定位到那一小节
+    connect(m_searchPage, &SearchPage::navigateToLibrary, this,
+            [this](const QString &volume, const QString &chapter, const QString &anchor) {
+                openLibraryDoc(volume, chapter, anchor);
+            });
+    // 搜到具体设置项：打开对应设置子页并过滤 / 滚到那一项
+    connect(m_searchPage, &SearchPage::navigateToSettingRow, this,
+            [this](int settingsTabIndex, const QString &rowText) {
+                openSearchSettingRow(settingsTabIndex, rowText);
+            });
+    // 本地结果（功能 / 实例 / 模组 / 存档 / 服务器 / 收藏 / 插件 / 任务 /
+    // 聊天收藏 / 好友）由主窗口统一跳转
+    connect(m_searchPage, &SearchPage::navigateToLocal, this,
+            [this](const LocalSearchHit &hit) { openLocalSearchResult(hit); });
 
     m_pageInitialized[PageIndex::SearchPage] = true;
     PerformanceMonitor::instance()->endMeasurement("搜索页初始化");
@@ -1503,6 +1563,10 @@ void MainWindow::initSearchPage()
 void MainWindow::showSearchPage()
 {
     ensurePageInitialized(PageIndex::SearchPage);
+    // 本地搜索范围跟随当前实例（模组 / 存档 / 服务器 / 截图等只搜当前实例的）
+    m_searchPage->setLocalContext(m_currentInstancePath, m_bedrockEdition);
+    // 教程正文来自方块图书馆的本地文档包：把缓存路径交给搜索页做全文检索
+    m_searchPage->setLibraryCachePath(LibraryPage::cachePath());
     // 搜索页不属于主导航项，需隐藏子导航面板并清除主导航选中状态，
     // 避免从资源页/设置页/实例管理页进入时子导航栏滞留、主导航选中残留
     m_subNavPanel->hidePanel();
@@ -1514,6 +1578,258 @@ void MainWindow::showSearchPage()
 
     m_pageAnimator->animateToIndex(static_cast<int>(PageIndex::SearchPage));
     m_searchPage->setSearchFocus();
+
+    // 设置项也要能搜：设置页是懒加载的，进搜索页后先让页面画出来，
+    // 再把它建出来、把「每条设置项」交给搜索页（首次进搜索页会多这一下开销）
+    if (m_pageInitialized[PageIndex::SettingsPage]) {
+        refreshSearchSettingsRows();
+    } else {
+        QTimer::singleShot(150, this, [this]() {
+            if (!m_searchPage)
+                return;
+            ensurePageInitialized(PageIndex::SettingsPage);
+            refreshSearchSettingsRows();
+        });
+    }
+}
+
+// ── 全局搜索：本地结果跳转 ─────────────────────────────────────────────────
+
+void MainWindow::openLocalSearchResult(const LocalSearchHit &hit)
+{
+    switch (hit.action) {
+    case LocalSearchHit::Feature:
+        break;
+    case LocalSearchHit::LaunchGame:
+        onLaunchGameClicked();
+        return;
+    case LocalSearchHit::JavaInstance:
+        showInstanceManageTab(hit.payload, 0);
+        return;
+    case LocalSearchHit::BedrockInstance:
+        showBedrockInstanceSelectPage();
+        return;
+    case LocalSearchHit::LocalMod:
+        showLocalModDetailPage(hit.modInfo);
+        return;
+    case LocalSearchHit::InstanceContent:
+        showInstanceManageTab(hit.payload, hit.childNavIndex);
+        return;
+    case LocalSearchHit::Server:
+        // 服务器属于实例管理页的子页（6 = 服务器），带上实例路径一起切过去
+        showInstanceManageTab(hit.payload, hit.childNavIndex >= 0 ? hit.childNavIndex : 6);
+        return;
+    case LocalSearchHit::LibraryDoc:
+        openLibraryDoc(hit.libraryVolume, hit.libraryChapter, hit.libraryAnchor);
+        return;
+    case LocalSearchHit::ForumUser:
+        m_forumReturnAction = [this]() { showSearchPage(); };
+        showForumUserProfile(hit.userId);
+        return;
+    case LocalSearchHit::SettingsItem:
+        openSearchSettingRow(hit.settingsTabIndex, hit.settingsRowText);
+        return;
+    case LocalSearchHit::FavoriteFolder:
+        showFavoritesPage(hit.payload);
+        return;
+    case LocalSearchHit::OnlineFavorite:
+        showContentDetailFromFavorite(hit.favorite);
+        return;
+    case LocalSearchHit::Plugin:
+        showPluginManagePage();
+        return;
+    case LocalSearchHit::Task:
+        showTaskDetailPage(hit.payload);
+        return;
+    case LocalSearchHit::Friend:
+        // 好友直接打开会话；群聊（provider 用负数 ID 区分）打开聊天面板，
+        // 群会话由聊天面板私有接口管理，从列表里点一下即可
+        showForumFriends(hit.userId > 0 ? hit.userId : 0);
+        return;
+    }
+
+    // 功能入口：按 featureId 分发
+    const QString id = hit.featureId;
+    if (id == QLatin1String("settings_tab")) {
+        showSettingsTabById(hit.settingsTabId);
+        return;
+    }
+    if (id == QLatin1String("instance_select")) {
+        showInstanceSelectPage();
+        return;
+    }
+    if (id == QLatin1String("instance_manage")) {
+        if (m_bedrockEdition) {
+            showBedrockInstanceSelectPage();
+        } else if (m_currentInstancePath.isEmpty()) {
+            NotificationManager::showInfo(this, tr("请先选择一个实例"));
+            showInstanceSelectPage();
+        } else {
+            showInstanceManageTab(m_currentInstancePath, 0);
+        }
+        return;
+    }
+    if (id == QLatin1String("instance_child")) {
+        // 实例管理里的具体子页（设置 / 存档 / 服务器 / 日志…）
+        if (m_bedrockEdition) {
+            showBedrockInstanceSelectPage();
+        } else if (m_currentInstancePath.isEmpty()) {
+            NotificationManager::showInfo(this, tr("请先选择一个实例"));
+            showInstanceSelectPage();
+        } else {
+            showInstanceManageTab(m_currentInstancePath, hit.childNavIndex);
+        }
+        return;
+    }
+    if (id == QLatin1String("install_instance")) { showResourceChildPage(0); return; }
+    if (id == QLatin1String("modpack_download")) { showResourceChildPage(1); return; }
+    if (id == QLatin1String("modpack_import")) { showResourceChildPage(2); return; }
+    if (id == QLatin1String("mod_download")) { showResourceChildPage(3); return; }
+    if (id == QLatin1String("datapack_download")) { showResourceChildPage(4); return; }
+    if (id == QLatin1String("resourcepack_download")) { showResourceChildPage(5); return; }
+    if (id == QLatin1String("shader_download")) { showResourceChildPage(6); return; }
+    if (id == QLatin1String("world_download")) { showResourceChildPage(7); return; }
+    if (id == QLatin1String("skin_library")) { showResourceChildPage(8); return; }
+    if (id == QLatin1String("schematic_list")) { showResourceChildPage(9); return; }
+    if (id == QLatin1String("plugin_market")) { showResourceChildPage(10); return; }
+    if (id == QLatin1String("task_list")) { showTaskListPage(); return; }
+    if (id == QLatin1String("ai_chat")) { onSideBarItemClicked(3); return; }
+    if (id == QLatin1String("skin_editor")) { showSkinEditorPage(); return; }
+    if (id == QLatin1String("seed_map")) { showSeedMapPage(); return; }
+    if (id == QLatin1String("projection_editor")) { showProjectionEditorPage(); return; }
+    if (id == QLatin1String("library")) { showLibraryPage(); return; }
+    if (id == QLatin1String("skin_station")) { showSkinStationPage(); return; }
+    if (id == QLatin1String("lan_transfer")) { showLanTransferPage(); return; }
+    if (id == QLatin1String("multi_thread_download")) { showMultiThreadDownloadPage(); return; }
+    if (id == QLatin1String("memory_optimize")) { showMemoryOptimizePage(); return; }
+    if (id == QLatin1String("migration")) { openMoreFeature(7); return; }
+    if (id == QLatin1String("onboarding")) { showOnboardingPage(false); return; }
+    if (id == QLatin1String("annual_report")) { showAnnualReportPage(); return; }
+    if (id == QLatin1String("news")) { showNewsPage(); return; }
+    if (id == QLatin1String("forum")) { onSideBarItemClicked(5); return; }
+    if (id == QLatin1String("feedback")) { showFeedbackPage(); return; }
+    if (id == QLatin1String("publish")) { showPublishPage(); return; }
+    if (id == QLatin1String("account")) { showAccountManagePage(); return; }
+}
+
+void MainWindow::showResourceChildPage(int childIndex)
+{
+    // 与点子导航一致：先恢复侧边栏 / 子导航外观，再走统一的子项分发
+    restoreSideBarWithSubNav(1, childIndex);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+    m_topBar->setInstanceSelectSelected(false);
+    m_topBar->setInstanceSettingsSelected(false);
+    m_topBar->setAccountSelected(false);
+    onChildNavClicked(1, childIndex);
+}
+
+void MainWindow::showSettingsTabById(int settingsTabId)
+{
+    ensurePageInitialized(PageIndex::SettingsPage);
+    SettingsPage *settingsPage = settingsPageWidget();
+    const int tabIndex = settingsPage
+                             ? settingsPage->tabIndex(
+                                   static_cast<SettingsPage::SettingsTabId>(settingsTabId))
+                             : -1;
+    if (tabIndex < 0) {
+        // 该页签在当前版本 / 版本模式下不存在：退回设置页根
+        onSideBarItemClicked(2);
+        return;
+    }
+    restoreSideBarWithSubNav(2, tabIndex);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+    m_topBar->setInstanceSelectSelected(false);
+    m_topBar->setInstanceSettingsSelected(false);
+    m_topBar->setAccountSelected(false);
+    onChildNavClicked(2, tabIndex);
+}
+
+SettingsPage *MainWindow::settingsPageWidget() const
+{
+    // 设置页外层包了一层 QScrollArea（懒加载时这里还是个占位 QWidget）
+    QScrollArea *scrollArea = qobject_cast<QScrollArea *>(m_stackedWidget->widget(2));
+    return scrollArea ? qobject_cast<SettingsPage *>(scrollArea->widget()) : nullptr;
+}
+
+void MainWindow::refreshSearchSettingsRows()
+{
+    if (!m_searchPage)
+        return;
+
+    SettingsPage *settingsPage = settingsPageWidget();
+    if (!settingsPage)
+        return;
+
+    QVector<SettingsRowHit> rows;
+    const QVector<SettingsPage::SearchableRow> pageRows = settingsPage->searchableRows();
+    rows.reserve(pageRows.size());
+    for (const SettingsPage::SearchableRow &row : pageRows) {
+        SettingsRowHit hit;
+        hit.title = row.title;
+        hit.cardTitle = row.cardTitle;
+        hit.pageTitle = row.pageTitle;
+        hit.stackIndex = row.stackIndex;
+        rows.append(hit);
+    }
+    m_searchPage->setSettingsRows(rows);
+}
+
+void MainWindow::openSearchSettingRow(int settingsTabIndex, const QString &rowText)
+{
+    ensurePageInitialized(PageIndex::SettingsPage);
+    SettingsPage *settingsPage = settingsPageWidget();
+    if (!settingsPage) {
+        onSideBarItemClicked(2);
+        return;
+    }
+
+    const int tabIndex = settingsPage->openSettingRow(settingsTabIndex, rowText);
+    showSettingsTabById(
+        settingsPage->tabIdForIndex(tabIndex >= 0 ? tabIndex : qMax(0, settingsTabIndex)));
+    // 子导航搜索框同步显示关键词：用户能看到过滤生效，清空即恢复全部设置项
+    if (tabIndex >= 0 && m_subNavPanel)
+        m_subNavPanel->setSearchQuery(rowText);
+}
+
+void MainWindow::showInstanceManageTab(const QString &instancePath, int childIndex)
+{
+    if (m_bedrockEdition) {
+        showBedrockInstanceSelectPage();
+        return;
+    }
+    if (instancePath.isEmpty()) {
+        NotificationManager::showInfo(this, tr("请先选择一个实例"));
+        showInstanceSelectPage();
+        return;
+    }
+
+    // 先把上下文切到目标实例（顶栏实例名 / 管理页标题全部跟着走）
+    applyInstanceContext(instancePath);
+    restoreSideBarWithSubNav(4, childIndex);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+    m_topBar->setAccountSelected(false);
+    m_topBar->setInstanceSelectSelected(false);
+    m_topBar->setInstanceSettingsSelected(true);
+    ensurePageInitialized(PageIndex::InstanceManagePage);
+
+    if (m_instanceManagePage) {
+        syncInstanceManagePageContext();
+        m_instanceManagePage->setCurrentTab(childIndex);
+        const QStringList instanceTitles = {
+            tr("实例管理>概览"), tr("实例管理>设置"), tr("实例管理>修改"),
+            tr("实例管理>导出整合包"), tr("实例管理>文件传输"), tr("实例管理>存档"),
+            tr("实例管理>服务器"), tr("实例管理>投影"), tr("实例管理>截图"),
+            tr("实例管理>录像"), tr("实例管理>模组"), tr("实例管理>资源包"),
+            tr("实例管理>光影包"), tr("实例管理>数据包"), tr("实例管理>日志")
+        };
+        if (childIndex >= 0 && childIndex < instanceTitles.size())
+            m_topBar->setTitle(instanceTitles[childIndex]);
+    }
+    m_subNavPanel->setSelectedChild(childIndex);
+    animatedSwitchToPage(PageIndex::InstanceManagePage);
 }
 
 void MainWindow::initModpackExportPage()
@@ -1761,6 +2077,9 @@ void MainWindow::initSettingsPage()
     // AI 助手设置里改了本地 MCP 服务器（开关 / 端口 / 令牌 / 写权限）：立即生效
     connect(settingsPage, &SettingsPage::mcpServerSettingsChanged,
             this, &MainWindow::applyMcpServerSettings);
+    // 浏览器扩展桥接改了开关 / 端口 / 连接码：立即重启监听
+    connect(settingsPage, &SettingsPage::browserBridgeSettingsChanged,
+            this, &MainWindow::applyBrowserBridgeSettings);
     // 界面设置里改了首页轮播图：立即刷新首页轮播（无需重启）
     connect(settingsPage, &SettingsPage::carouselImagesChanged, this, [this]() {
         if (m_homePage) {
@@ -1773,10 +2092,14 @@ void MainWindow::initSettingsPage()
                 settingsPage, &SettingsPage::refreshCarouselEditor);
     }
     m_pageInitialized[PageIndex::SettingsPage] = true;
+    // 设置页刚建好：把每条设置项同步给搜索页（搜索页还没建时这里直接跳过）
+    refreshSearchSettingsRows();
     PerformanceMonitor::instance()->endMeasurement("设置页初始化");
 
     // 设置页是懒创建的：把 MCP 服务器当前状态补显示到新卡片上
     syncMcpStatusToSettingsPage();
+    // 浏览器扩展桥接同样补一次状态
+    syncBrowserBridgeStatusToSettingsPage();
 }
 
 void MainWindow::initCommunityPage()
@@ -2602,10 +2925,10 @@ void MainWindow::initPublishResourcePage()
 
     connect(m_publishResourcePage, &PublishResourcePage::kindSelected, this,
             [this](PublishKit::ResourceKind kind) {
+                // 插件是站内独有的，直接进发布详情页；
+                // 其余资源（含投影）都先问一句发到哪个平台
                 if (kind == PublishKit::ResourceKind::Plugin)
                     showPublishPluginCompose();
-                else if (kind == PublishKit::ResourceKind::Schematic)
-                    showPublishSchematicCompose();
                 else
                     showPublishPlatformPage(kind);
             });
@@ -2637,6 +2960,14 @@ void MainWindow::initPublishPlatformPage()
                 NotificationManager::showInfo(
                     this, tr("已在浏览器打开平台发布页，发布完成后回到方块盒子即可"));
             });
+
+    // 投影选「方块盒子」：就在启动器里发帖上传；返回键回到平台选择页，还能改发到拾木空间
+    connect(m_publishPlatformPage, &PublishPlatformPage::composeRequested, this, [this]() {
+        showPublishSchematicCompose();
+        m_forumReturnAction = [this]() {
+            showPublishPlatformPage(PublishKit::ResourceKind::Schematic);
+        };
+    });
 
     m_pageInitialized[PageIndex::PublishPlatformPage] = true;
 }
@@ -2730,15 +3061,9 @@ void MainWindow::initMorePage()
                 }
             });
 
-    // 插件启停后入口跟着增减（位置在「更多」页与左侧子导航里同步隐藏/出现）
+    // 插件启停后入口跟着增减（「更多」页的「插件入口」卡片与侧边栏「更多」子项同步刷新）
     connect(PluginManager::instance(), &PluginManager::pluginEnabledChanged, this,
-            [this](const QString &, bool) {
-                const bool rebuilt = syncMorePluginEntries(false);
-                if (rebuilt && m_subNavPanel
-                    && m_subNavPanel->currentParentIndex() == MoreNavIndex) {
-                    m_subNavPanel->showForParent(MoreNavIndex, false);
-                }
-            });
+            [this](const QString &, bool) { syncMorePluginEntries(false); });
 
     // 页面刚建好：先把当前已启用插件的入口铺上
     m_morePage->setPluginEntries(PluginManager::instance()->enabledMoreEntries());
@@ -2759,9 +3084,11 @@ void MainWindow::showMorePage()
         m_sideBar->setSelectedIndex(MoreNavIndex);
         m_sideBar->setExpandButtonVisible(false);
     }
-    // 「更多」和其它一级入口一样带分类子导航：展开后右侧就是更多分类列表
+    // 「更多」页不再弹左侧子导航气泡：这一页本身就把全部入口铺成了卡片，
+    // 气泡里再列一遍既重复、又要占掉主内容区左侧一条宽度，所以直接收起。
+    // （侧边栏「更多」的子项数据仍保留，供索引对齐使用。）
     if (m_subNavPanel)
-        m_subNavPanel->showForParent(MoreNavIndex, false);
+        m_subNavPanel->hidePanel();
     m_lastSidebarIndex = MoreNavIndex;
 
     m_topBar->setTitle(tr("更多"));
@@ -2998,6 +3325,14 @@ void MainWindow::showProjectionEditorPage()
     if (file.isEmpty())
         return;
 
+    openProjectionEditorWithFile(file);
+}
+
+void MainWindow::openProjectionEditorWithFile(const QString &filePath)
+{
+    if (filePath.isEmpty())
+        return;
+
     ensurePageInitialized(PageIndex::ProjectionEditPageIndex);
 
     setSideBarVisible(true);
@@ -3022,7 +3357,7 @@ void MainWindow::showProjectionEditorPage()
     if (m_projectionEditPage)
     {
         m_projectionEditPage->setInstancePath(m_currentInstancePath);
-        m_projectionEditPage->setCurrentProjection(file);
+        m_projectionEditPage->setCurrentProjection(filePath);
     }
 
     animatedSwitchToPage(PageIndex::ProjectionEditPageIndex);
@@ -3164,6 +3499,18 @@ void MainWindow::showMultiThreadDownloadPage()
     // 保存目录可能被用户在系统里改过，每次进来按当前设置回填一次
     if (m_multiThreadDownloadPage)
         m_multiThreadDownloadPage->refresh();
+}
+
+// ── 拾木空间账号绑定回调：浏览器授权完回到「资源>投影」页收尾 ──
+
+void MainWindow::handleShimuOAuthCallback(const QString &url)
+{
+    // 回调可能把窗口收在托盘里：先把界面叫出来，再回「资源>投影」页把令牌换掉
+    // （那边的来源会自动切到拾木空间，绑定完立刻能看到拾木的投影）
+    showFromTray();
+    showForumSchematicListPage();
+    if (m_forumSchematicListPage)
+        m_forumSchematicListPage->handleOAuthCallback(url);
 }
 
 void MainWindow::showPublishResourcePage()

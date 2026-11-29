@@ -721,8 +721,22 @@ QWidget *StructureDetailDialog::createPreviewPage()
     m_previewLayerBar->hide();
     layout->addWidget(m_previewLayerBar);
 
-    connect(m_previewLayerSlider, &QSlider::valueChanged, this,
-            &StructureDetailDialog::applyPreviewLayer);
+    // 换一层要重建整份体素几何，逐格重建会让滑块拖不动：
+    // 拖动期间只攒到定时器里，停手（sliderReleased）再立刻补一次精确结果
+    m_previewLayerTimer = new QTimer(this);
+    m_previewLayerTimer->setSingleShot(true);
+    m_previewLayerTimer->setInterval(40);
+    connect(m_previewLayerTimer, &QTimer::timeout, this, [this]() {
+        if (m_previewLayerSlider)
+            applyPreviewLayer(m_previewLayerSlider->value());
+    });
+    connect(m_previewLayerSlider, &QSlider::valueChanged, this, [this](int) {
+        m_previewLayerTimer->start();
+    });
+    connect(m_previewLayerSlider, &QSlider::sliderReleased, this, [this]() {
+        m_previewLayerTimer->stop();
+        applyPreviewLayer(m_previewLayerSlider->value());
+    });
     connect(m_previewLayerDown, &QToolButton::clicked, this, [this]() {
         if (m_previewLayerSlider)
             m_previewLayerSlider->setValue(m_previewLayerSlider->value() - 1);

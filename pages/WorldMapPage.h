@@ -635,6 +635,8 @@ private:
     /** 居中内容弹窗（非模态，跟随页面生命周期） */
     QWidget *m_contentPopup = nullptr;
     QLineEdit *m_popupSearch = nullptr;
+    /** 弹窗搜索去抖：每敲一个字就重建整份列表太贵，攒一小会儿只重建一次 */
+    QTimer *m_popupSearchTimer = nullptr;
     QListWidget *m_structList = nullptr;
     QListWidget *m_biomeList = nullptr;
     /** 群系勾选状态（与 BiomeCatalog::allBiomes() 对齐，默认全不选） */

@@ -22,6 +22,8 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTimer>
+#include <QFutureWatcher>
+#include <QtConcurrent>
 #include <QUrl>
 
 #include "components/AppMessageBox.h"
@@ -648,6 +650,8 @@ bool RuntimeDependencyManager::remove(const QString &id)
 void RuntimeDependencyManager::cancelAll()
 {
     m_queue.clear();
+    // 解压/校验阶段没有可 abort 的回复，交给工作线程在阶段边界上看到这个标记后收手
+    m_cancelRequested.store(true);
     if (m_downloadReply)
         m_downloadReply->abort();
 }
@@ -682,6 +686,8 @@ void RuntimeDependencyManager::beginInstall(const QString &id)
 
     m_installing = true;
     m_currentId = id;
+    // 新的安装开始，清掉上一次留下的取消标记
+    m_cancelRequested.store(false);
 
     const QString downloadDir = installRoot() + QStringLiteral("/update/deps");
     QDir().mkpath(downloadDir);
@@ -800,58 +806,131 @@ void RuntimeDependencyManager::handleDownloadReply(const RuntimeDependency &depe
         finishInstall(dependency.id, false, tr("安装包大小校验失败，请重试"));
         return;
     }
-    if (!package.sha256.trimmed().isEmpty() && !fileMatchesSha256(m_downloadPath, package.sha256)) {
-        finishInstall(dependency.id, false, tr("安装包完整性校验失败，请重试"));
-        return;
-    }
 
-    emitInstallProgress(dependency.id, kDownloadStageEnd, tr("正在解压"));
+    startPostDownloadInstall(dependency, package);
+}
 
-    QString extractError;
+void RuntimeDependencyManager::startPostDownloadInstall(
+    const RuntimeDependency &dependency, const RuntimeDependencyPackage &package)
+{
+    emitInstallProgress(dependency.id, kDownloadStageEnd, tr("正在校验安装包"));
+
+    // 校验 + 解压 + 落盘都是重活（几十到几百 MB、上万个文件），以前全在界面线程
+    // 同步跑，只能靠 processEvents 硬撑——期间界面不能点、取消也不生效。
+    // 现在整段丢进线程池，进度通过队列信号回到界面线程。
+    struct InstallResult
+    {
+        bool ok = false;
+        bool cancelled = false;
+        QString error;
+        QString target;
+    };
+
     const QString id = dependency.id;
-    const bool extracted = RuntimeArchive::extract(
-        m_downloadPath, m_stagingDir, &extractError, [this, id](int percent, const QString &stage) {
-            const int overall = kDownloadStageEnd + percent * (100 - kDownloadStageEnd) / 100;
-            emitInstallProgress(id, overall, stage);
-            if (!m_taskId.isEmpty()) {
-                DownloadTaskManager::instance()->updateTaskProgress(m_taskId, overall, 0, 0);
-                DownloadTaskManager::instance()->updateTaskStep(m_taskId, stage);
-            }
-            // 解压是同步的，定期让界面刷新进度
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-        });
-
-    if (!extracted) {
-        finishInstall(dependency.id, false,
-                      extractError.isEmpty() ? tr("安装包解压失败") : extractError);
-        return;
-    }
-
-    // 压缩包通常多套一层目录，单顶层目录时下沉
-    QString contentRoot = m_stagingDir;
-    const QFileInfoList entries =
-        QDir(m_stagingDir).entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden);
-    if (entries.size() == 1 && entries.first().isDir())
-        contentRoot = entries.first().absoluteFilePath();
-
+    const QString downloadPath = m_downloadPath;
+    const QString stagingDir = m_stagingDir;
     const QString target = installDirFor(dependency);
-    QDir(target).removeRecursively();
-    QDir().mkpath(QFileInfo(target).absolutePath());
+    const QString expectedSha = package.sha256.trimmed();
+    const qint64 expectedSize = package.sizeBytes;
 
-    bool placed = QDir().rename(contentRoot, target);
-    if (!placed)
-        placed = copyDirectoryRecursively(contentRoot, target);
-    if (!placed) {
-        finishInstall(dependency.id, false, tr("无法写入运行目录，请检查存储空间"));
-        return;
-    }
+    auto *watcher = new QFutureWatcher<InstallResult>(this);
+    connect(watcher, &QFutureWatcher<InstallResult>::finished, this,
+            [this, watcher, dependency]() {
+        const InstallResult result = watcher->result();
+        watcher->deleteLater();
+        if (result.cancelled) {
+            finishInstall(dependency.id, false, tr("已取消安装"));
+            return;
+        }
+        if (!result.ok) {
+            finishInstall(dependency.id, false, result.error);
+            return;
+        }
+        writeMarker(dependency, result.target);
+        applyJavaPermissions(result.target);
 
-    writeMarker(dependency, target);
-    applyJavaPermissions(target);
+        refreshInstalledState();
+        emitInstallProgress(dependency.id, 100, tr("安装完成"));
+        finishInstall(dependency.id, true, tr("%1 已安装完成").arg(dependency.name));
+    });
 
-    refreshInstalledState();
-    emitInstallProgress(dependency.id, 100, tr("安装完成"));
-    finishInstall(dependency.id, true, tr("%1 已安装完成").arg(dependency.name));
+    watcher->setFuture(QtConcurrent::run(
+        [this, id, downloadPath, stagingDir, target, expectedSha, expectedSize]() {
+            InstallResult result;
+            result.target = target;
+
+            // 每个阶段边界都看一眼取消标记：解压本身没有中断点，但至少能保证
+            // 用户点了取消之后不会再把半成品装进运行目录
+            if (m_cancelRequested.load()) {
+                result.cancelled = true;
+                return result;
+            }
+
+            if (expectedSize > 0) {
+                const QFileInfo info(downloadPath);
+                if (!info.exists() || info.size() != expectedSize) {
+                    result.error = tr("安装包大小校验失败，请重试");
+                    return result;
+                }
+            }
+            if (!expectedSha.isEmpty() && !fileMatchesSha256(downloadPath, expectedSha)) {
+                result.error = tr("安装包完整性校验失败，请重试");
+                return result;
+            }
+            if (m_cancelRequested.load()) {
+                result.cancelled = true;
+                return result;
+            }
+
+            QString extractError;
+            const bool extracted = RuntimeArchive::extract(
+                downloadPath, stagingDir, &extractError,
+                [this, id](int percent, const QString &stage) {
+                    const int overall =
+                        kDownloadStageEnd + percent * (100 - kDownloadStageEnd) / 100;
+                    // 解压回调在工作线程：进度只投递信号，不在工作线程碰界面对象
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, id, overall, stage]() {
+                            emitInstallProgress(id, overall, stage);
+                            if (!m_taskId.isEmpty()) {
+                                DownloadTaskManager::instance()->updateTaskProgress(
+                                    m_taskId, overall, 0, 0);
+                                DownloadTaskManager::instance()->updateTaskStep(m_taskId, stage);
+                            }
+                        },
+                        Qt::QueuedConnection);
+                });
+            if (!extracted) {
+                result.error = extractError.isEmpty() ? tr("安装包解压失败") : extractError;
+                return result;
+            }
+            if (m_cancelRequested.load()) {
+                result.cancelled = true;
+                return result;
+            }
+
+            // 压缩包通常多套一层目录，单顶层目录时下沉
+            QString contentRoot = stagingDir;
+            const QFileInfoList entries = QDir(stagingDir).entryInfoList(
+                QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden);
+            if (entries.size() == 1 && entries.first().isDir())
+                contentRoot = entries.first().absoluteFilePath();
+
+            QDir(target).removeRecursively();
+            QDir().mkpath(QFileInfo(target).absolutePath());
+
+            bool placed = QDir().rename(contentRoot, target);
+            if (!placed)
+                placed = copyDirectoryRecursively(contentRoot, target);
+            if (!placed) {
+                result.error = tr("无法写入运行目录，请检查存储空间");
+                return result;
+            }
+
+            result.ok = true;
+            return result;
+        }));
 }
 
 void RuntimeDependencyManager::finishInstall(const QString &id, bool success, const QString &message)

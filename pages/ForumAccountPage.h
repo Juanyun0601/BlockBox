@@ -11,7 +11,8 @@
  *   资料卡：封面横幅 + 头像 + 名称（未登录时显示「未登录」）+ 简介 + 数据 + 右侧登录、注册
  * 简介按 Markdown 渲染（账号设置里可切到预览），和帖子正文同一套排版能力。
  *   内容卡：角色（游戏账户瀑布流）/ 我的主题 / 我的回复 / 我的收藏 / 账号设置
- *   登录卡：与论坛登录页同款的「登录 / 注册新账号 / 找回账号」表单
+ *   登录卡：与论坛登录页同款的两栏形态——左边扫码登录（手机端不显示），
+ *          右边「登录 / 注册」切换卡 + 底栏一排第三方图标；找回密码是独立整页
  *
  * 这是账户管理页的唯一界面：添加游戏账户走角色页右上角的「添加角色」整页，
  * 皮肤在「制作皮肤」里编辑，桌面端不再保留旧的经典账户管理页。
@@ -22,6 +23,7 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QList>
+#include <QMap>
 #include <QNetworkRequest>
 #include <QPixmap>
 #include <QSet>
@@ -52,6 +54,7 @@ class QHideEvent;
 class QShowEvent;
 class QStackedWidget;
 class QTimer;
+class QToolButton;
 class QVBoxLayout;
 
 class FlowLayout;
@@ -139,7 +142,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    enum ViewIndex { OverviewView = 0, AuthView = 1, DetailView = 2 };
+    enum ViewIndex { OverviewView = 0, AuthView = 1, DetailView = 2, RecoverView = 3 };
     enum TabIndex { CharactersTab = 0, ThreadsTab = 1, RepliesTab = 2, BookmarksTab = 3,
                     NotificationsTab = 4, FeedbackTab = 5, PointsTab = 6, MedalsTab = 7,
                     PlaytimeTab = 8, MemberTab = 9, WalletTab = 10, BillsTab = 11,
@@ -181,6 +184,8 @@ private:
     QWidget *buildProfileCard(QWidget *parent);
     QWidget *buildTabsCard(QWidget *parent);
     QWidget *buildAuthCard(QWidget *parent);
+    /** 找回密码整页：邮箱 + 验证码 + 新密码（对应网页版 /forgot.html） */
+    QWidget *buildRecoverCard(QWidget *parent);
     QWidget *buildLoggedOutContent(QWidget *parent);
     QWidget *buildSettingsContent(QWidget *parent);
     QWidget *buildListContent(QWidget *parent, QVBoxLayout **outLayout);
@@ -233,24 +238,74 @@ private:
     /** 按密码框里的内容刷新注册卡上的四段强度条和提示文字 */
     void updatePasswordStrengthUi();
 
-    // ── 第三方登录（GitHub / LittleSkin） ──
-    /** 按服务端返回的启用状态显示 / 隐藏登录卡上的第三方入口 */
+    // ── 第三方登录（GitHub / LittleSkin / 拾木空间 / 微信 / QQ） ──
+    /** 按服务端返回的启用状态显示 / 隐藏登录卡底栏的第三方入口 */
     void renderOAuthProviders(const QJsonArray &providers);
     /** 点第三方按钮：确认协议后向论坛申请设备码并打开浏览器 */
     void startOAuthLogin(const QString &provider);
+    /** 点「网页登录」：确认协议后打开论坛登录页，授权完成后这边自动登录 */
+    void startWebLogin();
     /** 进入 / 退出「等待浏览器授权」状态，按钮和提示跟着换 */
     void setOAuthWaiting(bool waiting);
 
-    // ── 手机扫码登录 ──
+    // ── 第三方账号绑定（账号设置页里管理绑定的 GitHub / LittleSkin / 微信 等） ──
+    /** 把「论坛开启的第三方方式 × 当前账号已绑的」画成一行一个的绑定列表 */
+    void renderOauthBindRows();
+    /** 开始绑定某个第三方账号：确认协议 → 申请带绑定意图的设备码 → 打开浏览器授权 */
+    void startBindForProvider(const QString &provider);
+    /** 解绑某个第三方账号：确认一次后交给服务端（唯一登录方式会被服务端拒绝） */
+    void unbindProvider(const QString &provider);
+    /** 等浏览器授权时收起列表换成提示，成功 / 失败 / 取消后恢复列表 */
+    void setOauthBindWaiting(bool waiting);
+
+    // ── 扫码登录（登录卡左栏，手机端整栏不建） ──
     /**
-     * @brief 点「手机扫码登录」：确认协议后弹出二维码弹窗
+     * @brief 申请一张新二维码贴到左栏（进登录卡、点「刷新二维码」都走这里）
      *
-     * 二维码的申请、轮询与作废都在弹窗里，本页只管把弹窗叫起来；
-     * 登录成功后由服务端的 userChanged 走本页原有刷新逻辑。
+     * 二维码的申请、轮询、作废都在 ForumAccountService 里，本页只负责画图和
+     * 按状态换文案；登录成功后由服务的 userChanged 走本页原有的刷新逻辑。
      */
-    void openQrLoginDialog();
+    void startInlineQrLogin();
+    /** 离开登录卡 / 登录成功：让服务端把没人扫的票作废、停掉本地倒计时 */
+    void stopInlineQrLogin();
+    /** 把服务端给的地址画成二维码贴上去；画不出来时摆失败态并返回 false */
+    bool applyInlineQrImage(const QString &scanUrl);
+    /** 扫码状态（pending / scanned / expired）→ 左栏上的文案 */
+    void renderInlineQrState(const QString &status, const QString &message);
+    /** 过期 / 失败：清掉可扫的码，只留「刷新二维码」入口 */
+    void showInlineQrFailure(const QString &detail);
+    /** 左栏倒计时每秒走一下，归零直接摆过期态 */
+    void tickInlineQrCountdown();
+
+    // 左栏两种码：通用码（方块盒子手机端扫）/ 微信专用码（微信扫）
+    /** 切换左栏摆哪张码；wechat=true 时去要一张微信专用码 */
+    void setAuthQrMode(bool wechat);
+    /** 把服务端给的 data URI 画到二维码框里 */
+    void applyWechatQrImage(const QString &dataUri);
+    /** 停掉微信码的轮询 */
+    void stopAuthQrWechatPolling();
+    /** 换回通用码（切页签 / 刷新 / 离开页面都走这里） */
+    void restoreAppQrCode();
+    /** 微信码的轮询节拍：问一次扫了没有，超时就提示刷新 */
+    void tickAuthQrWechatStatus();
+    /** 手机端（Android / 鸿蒙）没有左栏：整块不建，也不去申请二维码 */
+    void applyAuthQrVisibility();
+
+    // ── 找回密码（独立整页，不再占登录卡的页签） ──
+    /** 从登录卡「忘记密码？」或未登录内容页进来：切到独立的重设密码页 */
+    void openRecoverForm();
+    /** 提交重设密码：校验表单 → 确认协议 → 交给服务 */
+    void submitRecover();
+    /** 找回页的发码按钮（和注册卡共用一套倒计时状态） */
+    void sendRecoverEmailCode();
+    /** 按当前模式刷新发码按钮的文案与可点状态 */
+    void updateRecoverCodeUi();
     /** 更新账号设置里的「修改密码 / 设置密码」文案与旧密码栏 */
     void updatePasswordUi();
+    /** 第三方账号快速注册回来后：直接切到「账号设置」，提示补邮箱 / 密码 */
+    void openCredentialSetup();
+    /** 设置页顶部的提醒：第三方账号还没设置密码时才显示 */
+    void updateCredentialSetupHint();
     void setActiveTab(TabIndex tab);
     /** 登录 / 注册卡按内容高度收紧视图栈，窗口不够高时也不冒出竖向滚动条 */
     void syncAuthViewHeight();
@@ -392,6 +447,8 @@ private:
     void pickAvatarFile();
     void pickCoverFile();
     void confirmLogout();
+    /** 资料卡上的「编辑资料」：弹出居中的编辑资料弹窗 */
+    void openProfileEditDialog();
 
     // ── 邮箱验证 ──
     void sendEmailCode();
@@ -638,17 +695,33 @@ private:
     /** 设置页里的小封面预览 */
     ForumKit::CoverBanner *m_settingsCover = nullptr;
     QLabel *m_settingsAccountLine = nullptr;
+    /** 设置页顶部：第三方快速注册的账号还没设置密码时的提醒 */
+    QWidget *m_setupCredentialHost = nullptr;
+    QLabel *m_setupCredentialHint = nullptr;
     QLineEdit *m_currentPasswordEdit = nullptr;
     QLineEdit *m_newPasswordEdit = nullptr;
     QLineEdit *m_confirmPasswordEdit = nullptr;
     QLabel *m_passwordSectionTitle = nullptr;
     QWidget *m_currentPasswordField = nullptr;
     QPushButton *m_savePasswordBtn = nullptr;
+    // 账号设置 · 第三方账号绑定
+    QWidget *m_oauthBindHost = nullptr;      ///< 一行一个第三方方式的绑定列表
+    QVBoxLayout *m_oauthBindLayout = nullptr;
+    QWidget *m_oauthBindWaitHost = nullptr;  ///< 等浏览器授权时的提示行（平时隐藏）
+    QLabel *m_oauthBindNote = nullptr;
+    QPushButton *m_oauthBindCancelBtn = nullptr;
+    QJsonArray m_oauthBindProviders;         ///< 论坛开启的第三方登录方式
+    QJsonArray m_oauthBindLinks;             ///< 当前账号已绑定的第三方账号
+    QString m_oauthBindPending;              ///< 正在等浏览器授权的 provider（空 = 没有）
 
     // 登录卡 · 第三方登录
+    // 入口由服务端 /api/auth/oauth/providers 决定：谁配好了就动态建一个图标按钮，
+    // 这样新接一种登录方式（Gitee 之类）不用再改客户端。
     QWidget *m_oauthSection = nullptr;
-    QPushButton *m_oauthGithubBtn = nullptr;
-    QPushButton *m_oauthLittleSkinBtn = nullptr;
+    /** 底栏那一排图标按钮所在的行（renderOAuthProviders 往里加 / 清） */
+    QHBoxLayout *m_oauthRowLayout = nullptr;
+    QMap<QString, QToolButton *> m_oauthButtons; ///< provider id → 底栏图标按钮
+    QMap<QString, QString> m_oauthNames;         ///< provider id → 本地化显示名
     QWidget *m_oauthWaiting = nullptr;
     QLabel *m_oauthStatus = nullptr;
     QPushButton *m_oauthReopenBtn = nullptr;
@@ -656,15 +729,46 @@ private:
     QString m_oauthProviderName;
     QString m_oauthVerificationUrl;
     bool m_oauthHasProviders = false;
-    bool m_oauthGithubEnabled = false;
-    bool m_oauthLittleSkinEnabled = false;
     bool m_oauthWaitingActive = false;
+    /** 第三方登录刚建号（还没设密码）：回到总览后自动切到账号设置 */
+    bool m_pendingCredentialSetup = false;
 
-    // 登录卡 · 手机扫码登录（只在登录模式出现；扫码弹窗是独立弹窗，
-    // 与第三方登录的等待态互不干扰）
-    QWidget *m_qrLoginSection = nullptr;
-    QPushButton *m_qrLoginButton = nullptr;
-    QLabel *m_qrLoginHint = nullptr;
+    // 登录卡左栏 · 扫码登录（手机端整栏不建，见 applyAuthQrVisibility）
+    QFrame *m_authQrPanel = nullptr;
+    QLabel *m_authQrImage = nullptr;
+    QLabel *m_authQrStatus = nullptr;
+    QLabel *m_authQrDetail = nullptr;
+    QLabel *m_authQrCountdown = nullptr;
+    QPushButton *m_authQrRefresh = nullptr;
+    QTimer *m_authQrTimer = nullptr;
+    int m_authQrRemaining = 0;     ///< 二维码剩余有效秒数
+    bool m_authQrRunning = false;  ///< 正在等手机扫（离开登录卡就置 false）
+    // 左栏的两种码
+    QWidget *m_authQrModeRow = nullptr;      ///< 通用码 / 微信扫码 两个小按钮
+    QPushButton *m_authQrModeApp = nullptr;
+    QPushButton *m_authQrModeWechat = nullptr;
+    bool m_authQrWechatMode = false;         ///< 当前摆的是不是微信专用码
+    bool m_wechatLoginAvailable = false;     ///< 论坛是否配了微信登录
+    QString m_authQrWechatQid;               ///< 微信那张码的编号
+    QTimer *m_authQrWechatTimer = nullptr;   ///< 每 2 秒问一次扫了没有
+    qint64 m_authQrWechatAt = 0;             ///< 取到微信码的时间（它自己也有有效期）
+    QPixmap m_authQrAppPixmap;               ///< 通用码的图，切回来直接用
+    QLabel *m_authQrFoot = nullptr;          ///< 面板底部那句操作提示（两种码说法不同）
+
+    // 登录卡 · 「忘记密码？」：纯文字按钮，点了进独立的重设密码页
+    QPushButton *m_forgotButton = nullptr;
+
+    // 找回密码页（独立整页，对应网页版 /forgot.html）
+    QWidget *m_recoverPage = nullptr;
+    QLabel *m_recoverTitle = nullptr;
+    QLabel *m_recoverError = nullptr;
+    QLineEdit *m_recEmailEdit = nullptr;
+    QLineEdit *m_recCodeEdit = nullptr;
+    QPushButton *m_recSendCodeBtn = nullptr;
+    QLabel *m_recCodeNote = nullptr;
+    QLineEdit *m_recPasswordEdit = nullptr;
+    QLineEdit *m_recConfirmEdit = nullptr;
+    QPushButton *m_recSubmitBtn = nullptr;
 
     // 登录卡
     QLabel *m_authTitle = nullptr;
@@ -677,7 +781,6 @@ private:
     QLineEdit *m_authPasswordEdit = nullptr;
     QLabel *m_authPasswordLabel = nullptr;
     QLineEdit *m_authConfirmEdit = nullptr;
-    QLabel *m_recoverNote = nullptr;
     // 注册卡的密码强度显示（四段小条 + 等级文字 + 一句建议），登录时不显示
     QWidget *m_pwStrengthField = nullptr;
     QList<QFrame *> m_pwStrengthSegs;

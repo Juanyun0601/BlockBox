@@ -64,6 +64,7 @@
 #include "utils/ResourceVersionSyncer.h"
 #include "utils/Schematic/SchematicDownloadTarget.h"
 #include "utils/mcp/McpServer.h"
+#include "utils/browserbridge/BrowserBridgeServer.h"
 #include "utils/AiService.h"
 #include "utils/Lobby/LobbyInstanceMatcher.h"
 #include "utils/Lobby/LobbyShareLink.h"
@@ -102,8 +103,8 @@
 #include "components/BedrockInstanceAssistantWindow.h"
 #include "utils/BedrockLauncher.h"
 #include "utils/bedrock/BedrockInstanceManager.h"
+#include "pages/settings/BedrockInstanceSettingsPage.h"
 #include "utils/bedrock/BedrockContentInstaller.h"
-#include "utils/FileImportRouter.h"
 #include "pages/InstanceManagePage.h"
 #include "pages/InstanceLogPage.h"
 #include "pages/SearchPage.h"
@@ -473,6 +474,19 @@ MainWindow::MainWindow(QWidget *parent)
     });
     applyMcpServerSettings();
 
+    // ── 浏览器扩展本地桥接（Chrome / Edge 扩展把下载交回启动器）──
+    // 同样默认关闭：设置页里勾选并生成连接码后才监听，扩展那边填同一个连接码。
+    m_browserBridge = new BrowserBridgeServer(this);
+    m_browserBridge->setMainWindow(this);
+    connect(m_browserBridge, &BrowserBridgeServer::statusChanged, this,
+            [this](bool running, quint16 port, const QString &detail) {
+        m_browserBridgeRunning = running;
+        m_browserBridgeRunningPort = running ? port : 0;
+        m_browserBridgeStatusDetail = detail;
+        syncBrowserBridgeStatusToSettingsPage();
+    });
+    applyBrowserBridgeSettings();
+
     // 非官方构建：主窗口真正显示后提示一次风险（非阻塞，同一个进程只提示一次）。
     // 主窗口是在异步初始化结束后才 show() 的，固定延时可能早于显示，
     // 所以用短间隔定时器等 isVisible() 变真就停，提示条才会落在主窗口上。
@@ -696,6 +710,80 @@ void MainWindow::syncMcpStatusToSettingsPage()
     }
 }
 
+void MainWindow::applyBrowserBridgeSettings()
+{
+    if (!m_browserBridge)
+    {
+        return;
+    }
+
+    SettingsManager *settings = SettingsManager::instance();
+    const bool enabled =
+        settings->getProperty(QStringLiteral("browserBridge/enabled"), false).toBool();
+    const int portValue =
+        settings->getProperty(QStringLiteral("browserBridge/port"), 17892).toInt();
+
+    QString token =
+        settings->getProperty(QStringLiteral("browserBridge/token"), QString()).toString().trimmed();
+    if (token.isEmpty())
+    {
+        token = QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-');
+        settings->setProperty(QStringLiteral("browserBridge/token"), token);
+    }
+
+    m_browserBridge->setDefaultThreadCount(settings->getDownloadThreadCount());
+
+    if (!enabled)
+    {
+        m_browserBridge->stop();
+        m_browserBridgeRunning = false;
+        m_browserBridgeRunningPort = 0;
+        m_browserBridgeStatusDetail.clear();
+        syncBrowserBridgeStatusToSettingsPage();
+        return;
+    }
+
+    const quint16 port = static_cast<quint16>(qBound(1024, portValue, 65535));
+    m_browserBridge->setToken(token);
+    if (m_browserBridge->isRunning() && m_browserBridge->port() == port)
+    {
+        m_browserBridgeRunning = true;
+        m_browserBridgeRunningPort = port;
+        m_browserBridgeStatusDetail.clear();
+        syncBrowserBridgeStatusToSettingsPage();
+        return;
+    }
+
+    QString error;
+    if (!m_browserBridge->start(port, token, &error))
+    {
+        m_browserBridgeRunning = false;
+        m_browserBridgeRunningPort = 0;
+        m_browserBridgeStatusDetail = error;
+        syncBrowserBridgeStatusToSettingsPage();
+    }
+}
+
+void MainWindow::syncBrowserBridgeStatusToSettingsPage()
+{
+    if (!m_stackedWidget)
+    {
+        return;
+    }
+    QScrollArea *area = qobject_cast<QScrollArea *>(
+        m_stackedWidget->widget(static_cast<int>(PageIndex::SettingsPage)));
+    if (!area)
+    {
+        return;
+    }
+    SettingsPage *page = qobject_cast<SettingsPage *>(area->widget());
+    if (page)
+    {
+        page->setBrowserBridgeStatus(m_browserBridgeRunning, m_browserBridgeRunningPort,
+                                     m_browserBridgeStatusDetail);
+    }
+}
+
 void MainWindow::setupLinkRouter()
 {
     LinkRouter::Handlers handlers;
@@ -724,6 +812,14 @@ MainWindow::~MainWindow()
     {
         m_mcpServer->disconnect(this);
         m_mcpServer->stop();
+    }
+
+    // 浏览器扩展桥接：先摘掉主窗口，停任务时不会再往半析构的界面弹通知
+    if (m_browserBridge)
+    {
+        m_browserBridge->disconnect(this);
+        m_browserBridge->setMainWindow(nullptr);
+        m_browserBridge->stop();
     }
 
     // 关软件时把「正在游玩」的记录撤掉（尽力而为，断网时服务端 2 分钟后自动清）
@@ -1472,6 +1568,8 @@ void MainWindow::onChildNavClicked(int parentIndex, int childIndex)
         if (childIndex >= 0 && childIndex < instanceTitles.size()) {
             m_topBar->setTitle(instanceTitles[childIndex]);
         }
+        // 实例管理页是懒加载的：从侧边栏直接进来时先把它建出来
+        ensurePageInitialized(PageIndex::InstanceManagePage);
         if (m_instanceManagePage) {
             // 直连侧边栏进入时也要先把当前实例同步过去，否则子页拿到的是旧/空实例
             syncInstanceManagePageContext();
@@ -1495,59 +1593,7 @@ void MainWindow::onImportPluginRequested()
     if (files.isEmpty())
         return;
 
-    PluginManager *pm = PluginManager::instance();
-    int okCount = 0;
-    int refuseCount = 0;
-    QStringList errors;
-    for (const QString &file : files) {
-        // ===== 添加插件前信任确认：读取包内清单 + 扫描脚本，确认后才导入 =====
-        const PluginInfo info = pm->inspectPluginFile(file);
-        if (!info.loaded) {
-            errors << QFileInfo(file).fileName() + QStringLiteral(": ") +
-                      (info.loadError.isEmpty()
-                           ? tr("无法读取插件清单")
-                           : info.loadError);
-            continue;
-        }
-
-        const QString scriptsContent = pm->collectScriptsContent(file);
-        const bool trusted = PluginSafetyGuard::confirmBeforeInstall(
-            this, info.name, info.author, info.version, info.permissions,
-            PluginSafetyGuard::RiskMedium,
-            QString(),   // 顶层清单暂无风险说明字段，风险由扫描/权限综合判定
-            scriptsContent);
-        if (!trusted) {
-            ++refuseCount;
-            continue;
-        }
-
-        QString error;
-        if (pm->importPlugin(file, &error))
-            ++okCount;
-        else
-            errors << QFileInfo(file).fileName() + QStringLiteral(": ") + error;
-    }
-
-    if (okCount > 0) {
-        refreshPluginNav();
-        if (m_pluginPage) m_pluginPage->showOverview();
-    }
-
-    QString summary;
-    if (okCount > 0)
-        summary += tr("成功导入 %1 个插件。").arg(okCount);
-    if (refuseCount > 0)
-        summary += tr("\n已拒绝 %1 个插件。").arg(refuseCount);
-    if (!errors.isEmpty())
-        summary += tr("\n失败项:\n%1").arg(errors.join(QStringLiteral("\n")));
-
-    if (okCount == files.size() && refuseCount == 0) {
-        AppMessageBox::information(this, tr("导入成功"), summary);
-    } else if (okCount > 0 || refuseCount > 0) {
-        AppMessageBox::information(this, tr("导入完成"), summary);
-    } else {
-        AppMessageBox::warning(this, tr("导入完成"), summary);
-    }
+    importPluginsWithTrust(files);
     m_topBar->setTitle(tr("设置>插件管理"));
 }
 
@@ -1789,8 +1835,15 @@ void MainWindow::openInstanceAssistant()
             showBedrockDownloadPage();
             return;
         }
-        if (!m_bedrockInstanceAssistantWindow)
+        if (!m_bedrockInstanceAssistantWindow) {
             m_bedrockInstanceAssistantWindow = new BedrockInstanceAssistantWindow(this);
+            connect(m_bedrockInstanceAssistantWindow,
+                    &BedrockInstanceAssistantWindow::launchGameRequestedFor,
+                    this, [this](const QString &instanceId) {
+                // 助手窗口首页「启动游戏」：同样走统一基岩版启动入口
+                launchBedrockGame(instanceId);
+            });
+        }
         m_bedrockInstanceAssistantWindow->setInstanceId(mgr->activeInstanceId());
         m_bedrockInstanceAssistantWindow->show();
         m_bedrockInstanceAssistantWindow->raise();
@@ -1909,8 +1962,15 @@ void MainWindow::onInstanceSettingsClicked()
                 tr("还没有基岩版实例，请先在「资源>安装新实例」中安装基岩版并创建实例。"));
             return;
         }
-        if (!m_bedrockInstanceAssistantWindow)
+        if (!m_bedrockInstanceAssistantWindow) {
             m_bedrockInstanceAssistantWindow = new BedrockInstanceAssistantWindow(this);
+            connect(m_bedrockInstanceAssistantWindow,
+                    &BedrockInstanceAssistantWindow::launchGameRequestedFor,
+                    this, [this](const QString &instanceId) {
+                // 助手窗口首页「启动游戏」：同样走统一基岩版启动入口
+                launchBedrockGame(instanceId);
+            });
+        }
         m_bedrockInstanceAssistantWindow->setInstanceId(mgr->activeInstanceId());
         m_bedrockInstanceAssistantWindow->switchToTab(5);
         m_bedrockInstanceAssistantWindow->show();
@@ -2239,38 +2299,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
-QStringList MainWindow::extractUpdatePackages(const QMimeData *mime) const
-{
-    QStringList packages;
-    if (!mime || !mime->hasUrls())
-        return packages;
-    const QList<QUrl> urls = mime->urls();
-    for (const QUrl &url : urls) {
-        if (!url.isLocalFile())
-            continue;
-        const QString path = url.toLocalFile();
-        if (UpdateChecker::isUpdatePackageFile(path))
-            packages.append(path);
-    }
-    return packages;
-}
-
-QStringList MainWindow::extractBedrockPacks(const QMimeData *mime) const
-{
-    QStringList packs;
-    if (!mime || !mime->hasUrls())
-        return packs;
-    const QList<QUrl> urls = mime->urls();
-    for (const QUrl &url : urls) {
-        if (!url.isLocalFile())
-            continue;
-        const QString path = url.toLocalFile();
-        if (FileImportRouter::detectFileType(path) == ImportFileType::BedrockResource)
-            packs.append(path);
-    }
-    return packs;
-}
-
 void MainWindow::installDroppedBedrockPacks(const QStringList &files)
 {
     BedrockInstanceManager *mgr = BedrockInstanceManager::instance();
@@ -2314,138 +2342,24 @@ void MainWindow::installDroppedBedrockPacks(const QStringList &files)
     }
 }
 
-void MainWindow::dragEnterEvent(QDragEnterEvent *event)
+bool MainWindow::installBedrockPacksFromBridge(const QStringList &files)
 {
-    if (!event->mimeData() || !event->mimeData()->hasUrls()) {
-        QMainWindow::dragEnterEvent(event);
-        return;
-    }
+    BedrockInstanceManager *mgr = BedrockInstanceManager::instance();
+    mgr->ensureInitialized();
+    const BedrockInstance inst = mgr->activeInstance();
+    if (inst.dataDir.isEmpty())
+        return false;
 
-    m_pendingDropPackages = extractUpdatePackages(event->mimeData());
-    if (m_pendingDropPackages.isEmpty()) {
-        // 不是更新包：再看是不是基岩版资源包/地图，都不是则不接受，
-        // 避免干扰其他页面自身的拖放逻辑
-        m_pendingDropBedrockPacks = extractBedrockPacks(event->mimeData());
-        if (m_pendingDropBedrockPacks.isEmpty()) {
-            event->ignore();
-            return;
-        }
-
-        event->acceptProposedAction();
-        if (!m_dropOverlay) {
-            m_dropOverlay = new FileDropOverlay(this);
-            m_dropOverlay->setGeometry(rect());
-        }
-        m_dropOverlay->setGeometry(rect());
-        m_dropOverlay->activate(m_pendingDropBedrockPacks.size());
-        m_dropOverlay->updatePreview(tr("松开以安装到基岩版实例：%1")
-                                         .arg(QFileInfo(m_pendingDropBedrockPacks.first()).fileName()));
-        return;
+    const QString comMojangDir = inst.dataDir + QStringLiteral("/com.mojang");
+    for (const QString &file : files) {
+        QString error;
+        if (!BedrockContentInstaller::installPack(file, comMojangDir, &error))
+            return false;
     }
-    m_pendingDropBedrockPacks.clear();
-
-    event->acceptProposedAction();
-    if (!m_dropOverlay) {
-        m_dropOverlay = new FileDropOverlay(this);
-        m_dropOverlay->setGeometry(rect());
-    }
-    m_dropOverlay->setGeometry(rect());
-    m_dropOverlay->activate(m_pendingDropPackages.size());
-    m_dropOverlay->updatePreview(tr("松开以安装新版本：%1")
-                                     .arg(QFileInfo(m_pendingDropPackages.first()).fileName()));
+    return true;
 }
 
-void MainWindow::dragMoveEvent(QDragMoveEvent *event)
-{
-    if (!m_pendingDropPackages.isEmpty() && m_dropOverlay && m_dropOverlay->isActive()) {
-        event->acceptProposedAction();
-        return;
-    }
-    if (!m_pendingDropBedrockPacks.isEmpty() && m_dropOverlay && m_dropOverlay->isActive()) {
-        event->acceptProposedAction();
-        return;
-    }
-    if (event->mimeData() && event->mimeData()->hasUrls()) {
-        const QStringList packages = extractUpdatePackages(event->mimeData());
-        if (!packages.isEmpty()) {
-            m_pendingDropPackages = packages;
-            m_pendingDropBedrockPacks.clear();
-            event->acceptProposedAction();
-            if (!m_dropOverlay) {
-                m_dropOverlay = new FileDropOverlay(this);
-            }
-            m_dropOverlay->setGeometry(rect());
-            if (!m_dropOverlay->isActive()) {
-                m_dropOverlay->activate(packages.size());
-            }
-            m_dropOverlay->updatePreview(tr("松开以安装新版本：%1")
-                                             .arg(QFileInfo(packages.first()).fileName()));
-            return;
-        }
-        const QStringList bedrockPacks = extractBedrockPacks(event->mimeData());
-        if (!bedrockPacks.isEmpty()) {
-            m_pendingDropBedrockPacks = bedrockPacks;
-            m_pendingDropPackages.clear();
-            event->acceptProposedAction();
-            if (!m_dropOverlay) {
-                m_dropOverlay = new FileDropOverlay(this);
-            }
-            m_dropOverlay->setGeometry(rect());
-            if (!m_dropOverlay->isActive()) {
-                m_dropOverlay->activate(bedrockPacks.size());
-            }
-            m_dropOverlay->updatePreview(tr("松开以安装到基岩版实例：%1")
-                                             .arg(QFileInfo(bedrockPacks.first()).fileName()));
-            return;
-        }
-    }
-    m_pendingDropPackages.clear();
-    m_pendingDropBedrockPacks.clear();
-    if (m_dropOverlay && m_dropOverlay->isActive())
-        m_dropOverlay->deactivate();
-    event->ignore();
-}
-
-void MainWindow::dragLeaveEvent(QDragLeaveEvent *event)
-{
-    // 拖出窗口：收起覆盖层并丢弃待装列表（若已 drop，dropEvent 会先清空）
-    if (m_dropOverlay && m_dropOverlay->isActive())
-        m_dropOverlay->deactivate();
-    m_pendingDropPackages.clear();
-    m_pendingDropBedrockPacks.clear();
-    QMainWindow::dragLeaveEvent(event);
-}
-
-void MainWindow::dropEvent(QDropEvent *event)
-{
-    QStringList packages = extractUpdatePackages(event->mimeData());
-    if (packages.isEmpty())
-        packages = m_pendingDropPackages;
-    m_pendingDropPackages.clear();
-
-    QStringList bedrockPacks = extractBedrockPacks(event->mimeData());
-    if (bedrockPacks.isEmpty())
-        bedrockPacks = m_pendingDropBedrockPacks;
-    m_pendingDropBedrockPacks.clear();
-
-    if (m_dropOverlay && m_dropOverlay->isActive())
-        m_dropOverlay->deactivate();
-
-    if (!packages.isEmpty()) {
-        event->acceptProposedAction();
-        // 多文件时只安装第一个可识别更新包
-        UpdateChecker::instance()->installExternalPackage(this, packages.first());
-        return;
-    }
-
-    if (!bedrockPacks.isEmpty()) {
-        event->acceptProposedAction();
-        installDroppedBedrockPacks(bedrockPacks);
-        return;
-    }
-
-    event->ignore();
-}
+// 万能拖的 dragEnter / dragMove / dragLeave / drop 统一实现在 MainWindowDrop.cpp
 
 void MainWindow::onAccountManagePageOpened()
 {
@@ -3113,9 +3027,12 @@ void MainWindow::onSessionLaunchDetailAdded(const QString &instancePath, const Q
         m_launchDetailsPage->addDetail(detail);
     }
     // 实例日志页跟随当前实例
-    if (m_instanceManagePage && instancePath == m_currentInstancePath
-        && m_instanceManagePage->instanceLogPage()) {
-        m_instanceManagePage->instanceLogPage()->addLauncherLog(detail);
+    if (instancePath == m_currentInstancePath) {
+        if (m_instanceManagePage && m_instanceManagePage->instanceLogPage())
+            m_instanceManagePage->instanceLogPage()->addLauncherLog(detail);
+        else
+            // 页面还是懒加载状态、没建出来：先记下来，建好后一次性补进启动日志
+            InstanceManagePage::queuePendingLauncherLog(detail);
     }
     // 成就日志解析跟随最新启动的会话，多开时不把两个游戏的日志混在一起
     if (m_gameAchievements && instancePath == m_focusedLaunchSession) {
@@ -3550,6 +3467,12 @@ bool MainWindow::ensureLaunchPrerequisites()
 
 void MainWindow::onLaunchGameClicked()
 {
+    // 基岩版模式：走基岩版统一启动入口（不要求 Java 账户）
+    if (m_bedrockEdition) {
+        launchBedrockGame();
+        return;
+    }
+
     if (m_currentInstancePath.isEmpty()) {
         showInstanceSelectPage();
         return;
@@ -4003,6 +3926,13 @@ void MainWindow::openLobbyInstallFlow(const QString &gameVersion, const QString 
 
 void MainWindow::handleExternalJoinUrl(const QString &url)
 {
+    // blockbox://oauth/callback?code=…&state=… ：拾木空间账号绑定的浏览器回调
+    if (url.startsWith(QStringLiteral("blockbox://oauth/"), Qt::CaseInsensitive))
+    {
+        handleShimuOAuthCallback(url);
+        return;
+    }
+
     LobbyShareLink::LinkTarget target;
     QString error;
     if (!LobbyShareLink::parseLink(url, &target, &error))
@@ -4065,10 +3995,38 @@ void MainWindow::handleExternalQuickLaunchFile(const QString &filePath)
         return;
     }
 
+    launchValidatedQuickLaunchTarget(target);
+}
+
+void MainWindow::handleExternalQuickLaunchPayload(const QString &payloadJson)
+{
+    showFromTray();
+
+    // 冷启动 pending 与热启动 onNewIntent 极端情况下会先后送来同一份载荷：
+    // 10 秒内的重复载荷只处理一次，避免游戏被拉起两次
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (payloadJson == m_lastQuickLaunchPayload && now - m_lastQuickLaunchPayloadMs < 10000)
+        return;
+    m_lastQuickLaunchPayload = payloadJson;
+    m_lastQuickLaunchPayloadMs = now;
+
+    QuickLaunchManager::Target target;
+    QString error;
+    if (!QuickLaunchManager::parseQuickLaunchPayload(payloadJson, &target, &error))
+    {
+        NotificationManager::showError(this, error);
+        return;
+    }
+
+    launchValidatedQuickLaunchTarget(target);
+}
+
+void MainWindow::launchValidatedQuickLaunchTarget(const QuickLaunchManager::Target &target)
+{
     if (!QDir(target.instancePath).exists())
     {
         NotificationManager::showError(
-            this, tr("快捷启动文件指向的实例不存在：%1")
+            this, tr("快捷启动指向的实例不存在：%1")
                       .arg(QDir::toNativeSeparators(target.instancePath)));
         return;
     }
@@ -4913,11 +4871,28 @@ void MainWindow::applyBedrockEdition(bool bedrock)
     // SideBar 与 ResourcesPage 重建时读到的就是新版本的收藏夹列表
     FavoritesManager::instance()->setBedrockMode(bedrock);
     m_sideBar->setBedrockMode(bedrock);
-    if (m_homePage)
+    if (m_homePage) {
         m_homePage->setBedrockMode(bedrock);
+        // 首页启动卡片上的实例名跟随版本模式：基岩版显示激活的基岩实例，
+        // 切回 Java 版恢复当前 Java 实例名
+        if (bedrock) {
+            BedrockInstanceManager *mgr = BedrockInstanceManager::instance();
+            mgr->ensureInitialized();
+            const BedrockInstance inst = mgr->instanceById(mgr->activeInstanceId());
+            m_homePage->setCurrentInstanceName(inst.id.isEmpty()
+                ? tr("基岩版") : inst.name);
+        } else if (!m_currentInstancePath.isEmpty()) {
+            m_homePage->setCurrentInstanceName(instanceDisplayName(m_currentInstancePath));
+        }
+    }
     if (m_resourcesPage)
         m_resourcesPage->setBedrockMode(bedrock);
-    // 设置页在首次进入时才创建，这里跳过（initSettingsPage 时按当前模式初始化）
+    // 设置页已经建出来时要跟着换模式（子页顺序会重排），同时把新的设置项索引
+    // 重新交给搜索页，避免顶栏搜索把「内存分配」这类项定位到错误的设置子页
+    if (SettingsPage *settingsPage = settingsPageWidget()) {
+        settingsPage->setBedrockMode(bedrock);
+        refreshSearchSettingsRows();
+    }
 }
 
 void MainWindow::showBedrockContentPage(int classId)
@@ -5080,14 +5055,9 @@ void MainWindow::showBedrockInstanceSelectPage()
                 this, &MainWindow::onBackToMain);
         connect(m_bedrockInstanceSelectPage, &BedrockInstanceSelectPage::launchRequested,
                 this, [this](const QString &instanceId) {
-            QString err;
-            if (!BedrockInstanceManager::instance()->activateInstance(instanceId, &err)) {
-                NotificationManager::showError(this, tr("切换实例失败: %1").arg(err));
-                return;
-            }
+            // 统一启动入口：激活实例、按实例设置启动、成功后记录游玩时间
+            launchBedrockGame(instanceId);
             m_bedrockInstanceSelectPage->refresh();
-            if (!BedrockLauncher::instance()->launchGame())
-                NotificationManager::showError(this, tr("基岩版启动失败，请确认游戏已从商店安装。"));
         });
     }
     else if (m_stackedWidget->indexOf(m_bedrockInstanceSelectPage) < 0) {
@@ -5103,6 +5073,64 @@ void MainWindow::showBedrockInstanceSelectPage()
     else
         m_stackedWidget->setCurrentWidget(m_bedrockInstanceSelectPage);
     m_bedrockInstanceSelectPage->refresh();
+}
+
+bool MainWindow::launchBedrockGame(const QString &instanceId)
+{
+    // 基岩版统一启动入口：不要求 Java 账户（商店版游戏用系统 Xbox 身份）
+    BedrockInstanceManager *mgr = BedrockInstanceManager::instance();
+    mgr->ensureInitialized();
+
+    BedrockLauncher *bedrock = BedrockLauncher::instance();
+    if (!bedrock->isInstalled()) {
+        NotificationManager::showError(this,
+            bedrock->errorMessage().isEmpty()
+                ? tr("未检测到已安装的基岩版，请先在微软商店中安装 Minecraft")
+                : bedrock->errorMessage());
+        return false;
+    }
+
+    // 目标实例：显式指定 > 当前激活实例；还没有实例也允许直接启动（用游戏默认数据目录）
+    const QString targetId = instanceId.isEmpty() ? mgr->activeInstanceId() : instanceId;
+    if (!targetId.isEmpty()) {
+        QString err;
+        if (!mgr->activateInstance(targetId, &err)) {
+            NotificationManager::showError(this, tr("切换实例失败：%1").arg(err));
+            return false;
+        }
+    }
+
+    // 按实例设置启动（实例级「优先启动预览版」覆盖全局，未设置时回退全局值）
+    const bool preferPreview = BedrockInstanceSettingsPage::preferPreviewSetting(targetId);
+    if (!bedrock->launchGame(preferPreview, true)) {
+        NotificationManager::showError(this,
+            bedrock->errorMessage().isEmpty()
+                ? tr("基岩版启动失败，请确认游戏已从商店安装。")
+                : bedrock->errorMessage());
+        return false;
+    }
+
+    // 启动成功：刷新实例版本号与上次游玩时间；基岩模式下首页同步显示实例名
+    if (!targetId.isEmpty()) {
+        mgr->refreshVersionInfo(targetId, bedrock->info().version);
+        mgr->markLaunched(targetId);
+    }
+    if (m_bedrockEdition && m_homePage) {
+        const BedrockInstance inst = mgr->instanceById(targetId);
+        m_homePage->setCurrentInstanceName(inst.id.isEmpty()
+            ? tr("基岩版") : inst.name);
+    }
+
+    // 实例级「启动后自动关闭启动器」：启动成功才按设置退出（失败时上面已提示原因，保持打开）
+    if (!targetId.isEmpty() && BedrockInstanceSettingsPage::closeLauncherSetting(targetId)) {
+        QTimer::singleShot(0, qApp, &QApplication::quit);
+        return true;
+    }
+
+    NotificationManager::showSuccess(this,
+        bedrock->info().version.isEmpty()
+            ? tr("基岩版已启动") : tr("基岩版 %1 已启动").arg(bedrock->info().version));
+    return true;
 }
 
 void MainWindow::showContentDownloadPage(ContentType type)
