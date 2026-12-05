@@ -18,6 +18,7 @@
 #include <functional>
 
 #include "utils/DownloadTaskManager.h"
+#include "utils/GameEdition.h"
 #include "utils/GameLauncher.h"
 #include "utils/QuickLaunchManager.h"
 #include "utils/content/ContentData.h"
@@ -63,6 +64,7 @@ class BedrockDownloadPage;
 class BedrockVersionDetailPage;
 class BedrockInstanceSelectPage;
 class BedrockInstanceAssistantWindow;
+class RustEditionPage;
 class InstanceManagePage;
 class AiChatPage;
 class McpServer;
@@ -107,6 +109,8 @@ class MemoryOptimizePage;
 class MultiThreadDownloadPage;
 class AnnualReportPage;
 class QrScanPage;
+class ShimuPostDetailPage;
+struct ShimuPostInfo;
 class OnboardingWizard;
 struct ModInfo;
 struct ModVersionFile;
@@ -207,7 +211,9 @@ enum class PageIndex {
     /** 内存优化整页（「更多>内存优化」：内存概况 + 一键把闲置内存还给系统） */
     MemoryOptimizePageIndex = 56,
     /** 多线程下载整页（「更多>多线程下载」：贴直链分几段同时下，可暂停继续） */
-    MultiThreadDownloadPageIndex = 57
+    MultiThreadDownloadPageIndex = 57,
+    /** 拾木空间投影帖详情页（「资源>投影」来源=拾木空间点「查看详情」进入） */
+    ShimuPostDetailPage = 58
 };
 
 /** 侧边栏导航索引（SideBar::buildNavStructure 的顺序）：0首页 1资源 2设置 3AI助手 4实例管理(隐藏) 5社区 6发布 7更多 8反馈 */
@@ -249,8 +255,11 @@ public:
     /// 打开账号页并切到论坛登录表单（答题弹窗「去登录」等外部入口用）
     Q_INVOKABLE void openForumAccountLogin();
 
-    /** 当前是否为基岩版模式（顶栏「Java版/基岩版」切换驱动，导航/收藏夹/资源主页随版本重建） */
+    /** 当前是否为基岩版模式（顶栏版本入口驱动，导航/收藏夹/资源主页随版本重建） */
     bool isBedrockEdition() const { return m_bedrockEdition; }
+
+    /** 当前游戏版本（Java版 / 基岩版 / Rust版） */
+    GameEdition currentEdition() const { return m_edition; }
 
     /**
      * @brief 打开新手引导页（整页，隐藏侧边栏）
@@ -538,6 +547,8 @@ private:
     BedrockInstanceSelectPage *m_bedrockInstanceSelectPage = nullptr;
     /** 基岩版社区资源下载目标实例 ID（空 = 跟随当前激活实例） */
     QString m_bedrockDownloadTargetInstanceId;
+    /** Rust 版实验性预览页（首次切到 Rust 版时创建，之后复用） */
+    RustEditionPage *m_rustEditionPage = nullptr;
     AiChatPage *m_aiChatPage = nullptr;
     /** 本地 MCP 服务器（外部 AI 客户端接入，默认关闭） */
     McpServer *m_mcpServer = nullptr;
@@ -581,6 +592,8 @@ private:
     ForumPluginListPage *m_forumPluginListPage = nullptr;
     /** 资源页「投影」子页：论坛投影分享板块的投影列表（一键下载到当前实例） */
     ForumSchematicListPage *m_forumSchematicListPage = nullptr;
+    /** 拾木空间投影帖详情页（按需创建，创建后常驻） */
+    ShimuPostDetailPage *m_shimuPostDetailPage = nullptr;
     /** 资源页「皮肤」子页：方块皮肤站皮肤库（穿上 / 离线皮肤 / 导出 PNG） */
     CommunitySkinPage *m_communitySkinPage = nullptr;
     /** 皮肤库作品详情页（资源>皮肤点卡片进入，整页展示 3D 预览与动作） */
@@ -708,8 +721,10 @@ private:
     bool m_hasPreviousPage;
     int m_lastSidebarIndex;
     int m_lastChildSidebarIndex[10];
-    /** 当前版本模式（true=基岩版），由顶栏「Java版/基岩版」切换驱动 */
+    /** 当前版本模式（true=基岩版），由顶栏版本入口切换驱动 */
     bool m_bedrockEdition = false;
+    /** 当前游戏版本（Java版 / 基岩版 / Rust版），Rust 版为实验性预览 */
+    GameEdition m_edition = GameEdition::Java;
 
     void initUI();
     void initPages();
@@ -837,6 +852,8 @@ private:
     void initForumFriendsPage();
     void initForumPluginListPage();
     void initForumSchematicListPage();
+    /** 拾木空间投影帖详情页（按需创建，创建后常驻） */
+    void initShimuPostDetailPage();
     void initCommunitySkinPage();
     /** 皮肤库作品详情页（资源>皮肤点卡片进入，按需创建，创建后常驻） */
     void initCommunitySkinDetailPage();
@@ -947,6 +964,8 @@ private:
     void showForumPluginListPage();
     /** 打开资源页「投影」子页（论坛投影分享板块的投影列表） */
     void showForumSchematicListPage();
+    /** 打开拾木空间投影帖详情页（「资源>投影」列表点「查看详情」进入） */
+    void showShimuPostDetail(const ShimuPostInfo &post);
     /** 打开资源页「皮肤」子页（方块皮肤站皮肤库） */
     void showCommunitySkinPage();
     /** 打开皮肤库作品详情页（资源>皮肤点卡片进入，返回落点是皮肤库列表页） */
@@ -981,6 +1000,7 @@ private:
     /** 内层页的纯展示（不重新加载数据），互跳返回时用 */
     void presentForumThreadDetail();
     void presentForumThreadList();
+    void presentShimuPostDetail();
     void presentForumComposer();
     void presentForumUserProfile();
     void presentFeedbackPage();
@@ -1151,7 +1171,7 @@ private:
     /**
      * @brief 应用版本模式（Java/基岩）并同步到侧边栏/首页/收藏夹/资源主页
      *
-     * 顶栏「Java版/基岩版」切换与启动时初始化共用；只在模式真正变化时重建。
+     * 基岩版模式变化时重建导航与收藏夹；Rust 版预览不走这里。
      */
     void applyBedrockEdition(bool bedrock);
     /** 打开基岩版社区资源浏览页（childIndex 按基岩子导航：1=资源包 2=材质包 3=地图 4=脚本 10=附加包） */
@@ -1166,6 +1186,16 @@ private:
     void showBedrockVersionDetailPage(const struct BedrockVersionEntry &entry);
     /** 基岩版实例管理页（设置→基岩版游戏→管理实例 进入；选择/新建/导入/启动实例） */
     Q_INVOKABLE void showBedrockInstanceSelectPage();
+
+    // ===== 版本入口（Java版 / 基岩版 / Rust版） =====
+    /** 弹出居中的版本选择窗口，选完切换版本 */
+    void openEditionSwitchDialog();
+    /** 切换游戏版本：同步实验开关、顶栏、侧边栏、实例卡与页面 */
+    void switchEdition(GameEdition edition);
+    /** 应用版本模式（含 Rust 版预览页与侧边栏显隐） */
+    void applyEdition(GameEdition edition);
+    /** 展示 Rust 版实验性预览页（按需创建，不占用 PageIndex） */
+    void showRustEditionPage();
 
     static constexpr int kMaxCardDownloadDepth = 3; ///< 一键下载递归前置的最大深度，防止循环依赖
     QSet<QString> m_cardDownloadVisited;            ///< 一次"一键下载"流程中已处理的资源 ID（source:id）

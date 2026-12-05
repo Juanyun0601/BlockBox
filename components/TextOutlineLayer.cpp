@@ -133,6 +133,9 @@ QImage renderTextEdit(const QTextEdit *edit, const QSize &viewportSize)
     const qreal dpr = edit->devicePixelRatioF();
     const QSize pxSize = QSize(viewportSize) * dpr;
 
+    const int scrollX = edit->horizontalScrollBar()->value();
+    const int scrollY = edit->verticalScrollBar()->value();
+
     QImage textImg(pxSize, QImage::Format_ARGB32_Premultiplied);
     textImg.fill(Qt::transparent);
     {
@@ -140,9 +143,11 @@ QImage renderTextEdit(const QTextEdit *edit, const QSize &viewportSize)
         p.setRenderHint(QPainter::Antialiasing, true);
         p.scale(dpr, dpr);
         // 补偿滚动偏移，使描边层与 viewport 坐标系下的正文重合
-        p.translate(-edit->horizontalScrollBar()->value(),
-                    -edit->verticalScrollBar()->value());
-        edit->document()->drawContents(&p);
+        p.translate(-scrollX, -scrollY);
+        // 只画视口这一块（文档坐标系）：不给裁剪框时整篇文档都要过一遍绘制，
+        // 上千行的启动日志每滚一下就要几百毫秒，滚动直接卡死。
+        edit->document()->drawContents(
+            &p, QRectF(scrollX, scrollY, viewportSize.width(), viewportSize.height()));
         p.end();
     }
     return textImg;
@@ -153,6 +158,7 @@ QDebug operator<<(QDebug dbg, const CacheKey &key)
     QDebugStateSaver saver(dbg);
     dbg.nospace() << "CacheKey(size=" << key.size
                   << " width=" << key.outlineWidth
+                  << " scroll=" << key.scrollX << ',' << key.scrollY
                   << " color=" << key.color.name()
                   << " dpr=" << key.dpr
                   << " rev=" << key.docRevision

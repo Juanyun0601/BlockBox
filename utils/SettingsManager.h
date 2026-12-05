@@ -353,6 +353,18 @@ public:
     void setExperimentalMap3dEnabled(bool enabled);
 
     /**
+     * @brief 是否开启「Rust 版」实验性功能
+     * @return 开启时顶栏版本入口可切到 Rust 版（当前为实验性预览）
+     */
+    bool isExperimentalRustEnabled() const;
+
+    /**
+     * @brief 开启或关闭「Rust 版」实验性功能
+     * @param enabled 是否开启
+     */
+    void setExperimentalRustEnabled(bool enabled);
+
+    /**
      * @brief 方块盒子论坛的访问地址（默认官方站点，可改成本地服务方便测试）
      * @return 规范化后的地址，例如 https://forum.mcblockbox.top
      */
@@ -382,6 +394,8 @@ signals:
     void experimentalBedrockChanged(bool enabled);
     /** 实验性功能「存档地图立体视图」开关状态变化 */
     void experimentalMap3dChanged(bool enabled);
+    /** 实验性功能「Rust 版」开关状态变化 */
+    void experimentalRustChanged(bool enabled);
     /** 论坛地址被修改 */
     void forumBaseUrlChanged(const QString &url);
     /** 「启动游戏前先优化内存」开关状态变化（设置页与内存优化页两处控件靠它同步） */

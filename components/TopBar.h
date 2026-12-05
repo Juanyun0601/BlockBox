@@ -13,6 +13,8 @@
 #include <QSequentialAnimationGroup>
 #include <QPointer>
 
+#include "utils/GameEdition.h"
+
 class TopBar : public QWidget
 {
     Q_OBJECT
@@ -53,13 +55,22 @@ public:
     void setInstanceSelectSelected(bool selected);
     void setAccountSelected(bool selected);
 
-    /** 当前游戏版本（true=Java版，false=基岩版） */
-    bool isJavaEdition() const { return m_isJavaEdition; }
+    /** 当前游戏版本（Java版 / 基岩版 / Rust版） */
+    GameEdition edition() const { return m_edition; }
+    /** 兼容旧接口：Java 版返回 true，基岩版 / Rust 版返回 false */
+    bool isJavaEdition() const { return m_edition == GameEdition::Java; }
+    /** 切换顶栏显示的版本（主窗口在版本选择弹窗里选完后调用） */
+    void setEdition(GameEdition edition, bool animate = true);
+    /** 兼容旧接口：true=Java版，false=基岩版 */
     void setJavaEdition(bool java);
-    /** 切换 Java 版/基岩版（等同点击顶栏版本切换卡片） */
+    /** 打开版本选择弹窗（等同点击顶栏版本卡片） */
     void toggleEdition();
-    /** 显示/隐藏顶栏版本切换入口（基岩版为实验性功能，默认隐藏） */
+    /** 显示/隐藏顶栏版本切换入口 */
     void setEditionSwitchVisible(bool visible);
+    /** 显示/隐藏顶栏实例卡（Rust 版预览下没有可管理的实例） */
+    void setGameCardVisible(bool visible);
+    /** 单独控制返回键（Rust 版预览页里返回没有去处，直接藏起来） */
+    void setBackButtonVisible(bool visible);
 
     const QString &instanceName() const { return m_instanceName; }
     QString accountName() const;
@@ -82,8 +93,8 @@ signals:
     /** 顶栏「聊天」：打开论坛好友与私信 */
     void forumChatClicked();
 
-    /** 游戏版本切换（true=Java版，false=基岩版），参数为新版本 */
-    void editionSwitched(bool javaEdition);
+    /** 点击顶栏版本卡片：主窗口据此弹出居中的版本选择窗口 */
+    void editionSwitchRequested();
 
     void minimizeWindowRequested();
     void maximizeWindowRequested();
@@ -100,7 +111,9 @@ private:
     QWidget* createEditionCard();
     QWidget* createForumCard();
     void updateEditionCard();
-    void animateEditionSwitch();
+    /** 按当前版本同步图标/文字/光晕/圆点（无动画终态） */
+    void applyEditionVisual(GameEdition edition);
+    void animateEditionSwitch(GameEdition from, GameEdition to);
     void stopEditionAnimation();
     void updateTitleElision();
     void updateInstanceNameElision();
@@ -126,24 +139,21 @@ private:
     /** 扫码按钮：只有手机端（且构建带相机能力）才创建，桌面端恒为 nullptr */
     QPushButton *m_scanBtn = nullptr;
 
-    // Left section - edition switcher card (Java版/基岩版)
+    // Left section - edition switcher card (Java版 / 基岩版 / Rust版)
     QWidget *m_editionCard = nullptr;
-    QLabel *m_editionGlowJava = nullptr;     // 翠绿光晕（Java 态）
-    QLabel *m_editionGlowBedrock = nullptr;  // 青色光晕（基岩态）
-    QLabel *m_editionJavaIcon = nullptr;     // 草方块图标
-    QLabel *m_editionBedrockIcon = nullptr;  // 石块图标
-    QLabel *m_editionJavaText = nullptr;     // "Java版" 文字
-    QLabel *m_editionBedrockText = nullptr;  // "基岩版" 文字
+    /** 三种版本的光晕层（翠绿 / 青 / 锈橙），切换时交叉淡入淡出 */
+    QLabel *m_editionGlows[3] = {nullptr, nullptr, nullptr};
+    QPointer<QGraphicsOpacityEffect> m_editionGlowOpacities[3];
+    /** 三种版本的图标（草方块 / 石块 / 锈铁块）叠放 */
+    QLabel *m_editionIcons[3] = {nullptr, nullptr, nullptr};
+    QPointer<QGraphicsOpacityEffect> m_editionIconOpacities[3];
+    /** 三种版本的文字纵向排列，切换时整体上下翻动 */
+    QLabel *m_editionTexts[3] = {nullptr, nullptr, nullptr};
+    QWidget *m_editionTextWrap = nullptr;
     QLabel *m_editionDot = nullptr;          // 状态圆点
-    bool m_isJavaEdition = true;
+    GameEdition m_edition = GameEdition::Java;
     bool m_editionAnimating = false;
     QPointer<QParallelAnimationGroup> m_editionAnimGroup;
-    QPointer<QGraphicsOpacityEffect> m_glowJavaOpacity;
-    QPointer<QGraphicsOpacityEffect> m_glowBedrockOpacity;
-    QPointer<QGraphicsOpacityEffect> m_javaIconOpacity;
-    QPointer<QGraphicsOpacityEffect> m_bedrockIconOpacity;
-    QPointer<QGraphicsOpacityEffect> m_javaTextOpacity;
-    QPointer<QGraphicsOpacityEffect> m_bedrockTextOpacity;
     QPointer<QGraphicsOpacityEffect> m_dotOpacity;
 
     // Middle section - page title with search icon inside

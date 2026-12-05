@@ -34,15 +34,30 @@ public:
   void setInstanceName(const QString& name) { m_instanceName = name; }
   void setInstancePath(const QString& path) { m_instancePath = path; }
 
+  /**
+   * 任务栏里那条「安装整合包」任务的 id（在线安装时由主窗口建好再交进来）。
+   * 有它时整段流程只更新这一条任务：版本下载不再自己建任务，
+   * 任务栏里不会出现同一次安装的第二条记录。
+   */
+  void setDownloadTaskId(const QString& taskId) { m_downloadTaskId = taskId; }
+  /// 这条任务里安装阶段的起始百分比（前面已经用掉「下载整合包」的那一段）
+  void setTaskProgressBase(int percent) { m_taskProgressBase = qBound(0, percent, 100); }
+
   signals:
   void installProgressChanged(int progress, const QString& message);
   void installFinished(bool success, const QString& instancePath);
   void stageChanged(const QString& stage);
 
+  /// 取消（Task::abort 本来就是公开槽，这里不能收窄成 protected，
+  /// 否则任务栏的取消回调调不到）
+public slots:
+  bool abort() override;
+
+public:
+  bool canAbort() const override;
+
 protected:
   void executeTask() override;
-  bool abort() override;
-  bool canAbort() const override;
 
 private:
   void installVersion();
@@ -72,6 +87,8 @@ private:
   /// Task 进度/状态对外展示（安装页对话框直接绑定）
   void emitStage(const QString& stage);
   void emitProgress(int percent, const QString& message);
+  /// 把安装进度换算到整条任务上（含前面已经走过的下载部分）
+  void reportTaskProgress(int percent, const QString& message);
   /// 模组下载计数刷新（NetJob 并发回调与串行路径共用）
   void reportModProgress();
   /// 加载器装完后定位其版本目录（新装出的目录优先，其次按 JSON id 匹配已存在目录）
@@ -107,6 +124,10 @@ private:
   QString m_zipPath;
   QString m_instanceName;
   QString m_instancePath;
+  /// 任务栏里那条「安装整合包」任务（空 = 没人要，进度只走 Task 信号）
+  QString m_downloadTaskId;
+  /// 该任务里安装阶段从百分之几开始（下载整合包已经用掉前面一段）
+  int m_taskProgressBase = 0;
   /// 游戏根目录（<root>/versions 是实例列表唯一扫描处）
   QString m_gameRoot;
   /// 加载器安装前 versions/ 目录快照，用于定位本次新装出的加载器版本目录

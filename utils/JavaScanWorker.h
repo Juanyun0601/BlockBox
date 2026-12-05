@@ -85,6 +85,13 @@ private:
     // 扫描一个 Java 库目录（HMCL/方块盒子布局）：<根>/<a>/bin 与 <根>/<a>/<b>/bin
     void scanJavaLibraryDir(const QString& javaDir, QList<QPair<QString, QString>>& outResults);
 
+    // 安卓：扫描其他启动器（FCL / Zalith）放在公共目录里的 Java 运行时
+    void scanOtherAndroidLaunchers(QList<QPair<QString, QString>>& outResults);
+
+    // 按给定深度递归找任意层的 <...>/bin/java（其他启动器目录层级不统一时用）
+    void scanJavaTree(const QString& root, QList<QPair<QString, QString>>& outResults,
+                      int depth, int maxDepth);
+
     // 尝试验证并加入一个 java.exe / javaw.exe 路径
     void tryAddJava(const QString& dirPath, QList<QPair<QString, QString>>& outResults);
 

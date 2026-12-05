@@ -54,6 +54,8 @@ struct CacheKey
 {
     QSize size;
     int outlineWidth = 0;
+    int scrollX = 0;   ///< QTextEdit 水平滚动偏移（描边按 viewport 坐标渲染，滚动必须进指纹）
+    int scrollY = 0;   ///< QTextEdit 垂直滚动偏移
     QColor color;
     qreal dpr = 1.0;
     quint64 docRevision = 0;
@@ -65,6 +67,8 @@ struct CacheKey
     {
         return size == other.size
             && outlineWidth == other.outlineWidth
+            && scrollX == other.scrollX
+            && scrollY == other.scrollY
             && color == other.color
             && qFuzzyCompare(dpr, other.dpr)
             && docRevision == other.docRevision

@@ -90,6 +90,7 @@ SOURCES += \
     layouts/FlowLayout.cpp \
     layouts/MasonryLayout.cpp \
     components/TopBar.cpp \
+    components/EditionSwitchDialog.cpp \
     components/UpdateProgressButton.cpp \
     components/CardActionBar.cpp \
     components/TaskBar.cpp \
@@ -195,6 +196,15 @@ components/ProjectionBuildGuideDialog.cpp \
      components/AnnualReportCard.cpp \
      components/FileDropOverlay.cpp \
      components/InstanceSelectDialog.cpp \
+     pages/RustEditionPage.cpp \
+     utils/GameEdition.cpp \
+     utils/horizon/HorizonPaths.cpp \
+     utils/horizon/HorizonDownload.cpp \
+     utils/horizon/HorizonCatalog.cpp \
+     utils/horizon/HorizonRuntimeService.cpp \
+     utils/horizon/HorizonGameInstaller.cpp \
+     utils/horizon/HorizonInstanceManager.cpp \
+     utils/horizon/HorizonSession.cpp \
      components/UniversalDropDialog.cpp \
      pages/ShaderPackSettingsPage.cpp \
      utils/shader/ShaderPackParser.cpp \
@@ -449,6 +459,8 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/Schematic/EntityModelLoader.cpp \
     utils/Schematic/InstanceEntityTextures.cpp \
     utils/Schematic/ChestModel.cpp \
+    utils/Schematic/RedenSchematicApi.cpp \
+    utils/Schematic/BuildSchematicsApi.cpp \
     utils/CommandAssistant/CommandDatabase.cpp \
     utils/CommandAssistant/CommandTranslator.cpp \
     utils/CommandAssistant/CommandCompleter.cpp \
@@ -494,6 +506,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     pages/ForumFriendsPage.cpp \
     pages/ForumPluginListPage.cpp \
     pages/ForumSchematicListPage.cpp \
+    pages/ShimuPostDetailPage.cpp \
     pages/CommunitySkinPage.cpp \
     pages/CommunitySkinDetailPage.cpp \
     pages/MultiplayerLobbyPage.cpp \
@@ -546,6 +559,7 @@ HEADERS += \
     layouts/FlowLayout.h \
     layouts/MasonryLayout.h \
     components/TopBar.h \
+    components/EditionSwitchDialog.h \
     components/UpdateProgressButton.h \
     components/CardActionBar.h \
     components/TaskBar.h \
@@ -651,6 +665,15 @@ components/ProjectionBuildGuideDialog.h \
          components/HomeDataVisuals.h \
          components/FileDropOverlay.h \
          components/InstanceSelectDialog.h \
+         pages/RustEditionPage.h \
+         utils/GameEdition.h \
+         utils/horizon/HorizonPaths.h \
+         utils/horizon/HorizonDownload.h \
+         utils/horizon/HorizonCatalog.h \
+         utils/horizon/HorizonRuntimeService.h \
+         utils/horizon/HorizonGameInstaller.h \
+         utils/horizon/HorizonInstanceManager.h \
+         utils/horizon/HorizonSession.h \
          components/UniversalDropDialog.h \
         pages/ShaderPackSettingsPage.h \
        utils/shader/ShaderPackParser.h \
@@ -712,6 +735,7 @@ components/ProjectionBuildGuideDialog.h \
     utils/harmony/HarmonyJarTool.h \
     utils/harmony/HarmonyBootstrap.h \
     utils/harmony/HarmonyJvmSession.h \
+    utils/harmony/HarmonyJavaProbe.h \
     utils/LanguageManager.h \
     utils/LanTransfer.h \
     utils/ChatP2P.h \
@@ -896,6 +920,8 @@ pages/ProjectionManagePage.h \
     utils/Schematic/EntityModelLoader.h \
     utils/Schematic/InstanceEntityTextures.h \
     utils/Schematic/ChestModel.h \
+    utils/Schematic/RedenSchematicApi.h \
+    utils/Schematic/BuildSchematicsApi.h \
     utils/Saves/LevelDatEditor.h \
     utils/ServersDatIO.h \
     utils/McServerPinger.h \
@@ -954,6 +980,7 @@ pages/ProjectionManagePage.h \
     pages/ForumFriendsPage.h \
     pages/ForumPluginListPage.h \
     pages/ForumSchematicListPage.h \
+    pages/ShimuPostDetailPage.h \
     pages/CommunitySkinPage.h \
     pages/CommunitySkinDetailPage.h \
     pages/SkinLibraryItem.h \
@@ -1092,7 +1119,8 @@ win32: {
         utils/harmony/HarmonyGameSurface.h \
         utils/harmony/HarmonyJarTool.h \
         utils/harmony/HarmonyBootstrap.h \
-        utils/harmony/HarmonyJvmSession.h
+        utils/harmony/HarmonyJvmSession.h \
+        utils/harmony/HarmonyJavaProbe.h
 }
 
 # macOS specific configurations
@@ -1125,6 +1153,17 @@ android: {
     # Android ABIs（打包脚本按 ABI 单独构建时经命令行传入，此处仅给缺省值）
     isEmpty(ANDROID_ABIS) {
         ANDROID_ABIS = armeabi-v7a arm64-v8a x86 x86_64
+    }
+
+    # ── Boat 桥（libboat.so）──
+    # 安卓上的 GLFW 移植（glfw-boat）不建窗口，而是 dlopen("libboat.so") 向宿主
+    # 要一块 ANativeWindow 和键鼠事件。这个桥由本工程自己实现（android/native/
+    # boat_shim.c，用 NDK 编成 libboat.so），放在 APK 的 lib/<abi>/ 里才能被加载。
+    BOAT_SHIM_SO = $$PWD/android/native/libboat.so
+    exists($$BOAT_SHIM_SO) {
+        ANDROID_EXTRA_LIBS += $$BOAT_SHIM_SO
+    } else {
+        warning("android/native/libboat.so 缺失：游戏画面注入会失败（请按 运维手册 里的命令重新编译）")
     }
 
     # Android permissions (added via AndroidManifest.xml)

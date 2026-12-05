@@ -1,6 +1,6 @@
 /**
  * @file   ForumSchematicListPage.cpp
- * @brief  资源>投影 实现：方块盒子论坛与拾木空间两个来源
+ * @brief  资源>投影 实现：方块盒子论坛、拾木空间、Reden、BuildSchematics 四个来源
  * @author BlockBox Team
  * @date   2026-11-28
  */
@@ -10,6 +10,7 @@
 #include <QAction>
 #include <QComboBox>
 #include <QCursor>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -23,6 +24,9 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStringList>
@@ -36,6 +40,7 @@
 #include "components/ResourceFilterDialog.h"
 #include "../layouts/FlowLayout.h"
 #include "utils/DownloadTaskManager.h"
+#include "utils/ForumImageStore.h"
 #include "utils/IconHelper.h"
 #include "utils/Schematic/SchematicDownloadTarget.h"
 #include "utils/Shimu/ShimuAuth.h"
@@ -48,6 +53,18 @@ const QString kSchematicBoardSlug = QStringLiteral("schematic-share");
 
 /** 拾木空间每页条数（与方块盒子那半一样的密度） */
 constexpr int kShimuPageSize = 20;
+
+/** Reden 每页条数（站点接口上限 24，18 与方块盒子那半的密度相当） */
+constexpr int kRedenPageSize = 18;
+
+/** Reden 的更新时间戳（毫秒）转成年月日 */
+QString dateOfMillis(qint64 millis)
+{
+    if (millis <= 0)
+        return QString();
+    const QDateTime dt = QDateTime::fromMSecsSinceEpoch(millis);
+    return dt.isValid() ? dt.toString(QStringLiteral("yyyy-MM-dd")) : QString();
+}
 
 /** 投影卡标题：用帖子标题（发布时玩家自己填的那个），没填标题才退回投影名 / 文件名 */
 QString schematicCardTitle(const ForumThreadInfo &thread)
@@ -95,6 +112,52 @@ QString shimuPriceText(const ShimuPostInfo &post)
     return QObject::tr("¥%1").arg(QString::number(post.payAmount, 'f', 2));
 }
 
+/** 圆角方形预览图：等比铺满后居中裁方，按圆角路径裁剪（与插件图标同一套裁法） */
+QPixmap roundedPreviewPixmap(const QImage &image, int size, qreal radius)
+{
+    if (image.isNull())
+        return QPixmap();
+
+    const QPixmap scaled = QPixmap::fromImage(
+        image.scaled(size, size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+    const int cropX = qMax(0, (scaled.width() - size) / 2);
+    const int cropY = qMax(0, (scaled.height() - size) / 2);
+
+    QPixmap canvas(size, size);
+    canvas.fill(Qt::transparent);
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(0, 0, size, size), radius, radius);
+    painter.setClipPath(clip);
+    painter.drawPixmap(0, 0, scaled, cropX, cropY, size, size);
+    painter.end();
+    return canvas;
+}
+
+/** 圆形头像：等比铺满后居中裁出正圆（拾木账号卡用） */
+QPixmap circularAvatarPixmap(const QImage &image, int size)
+{
+    if (image.isNull())
+        return QPixmap();
+
+    const QPixmap scaled = QPixmap::fromImage(
+        image.scaled(size, size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+    const int cropX = qMax(0, (scaled.width() - size) / 2);
+    const int cropY = qMax(0, (scaled.height() - size) / 2);
+
+    QPixmap canvas(size, size);
+    canvas.fill(Qt::transparent);
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPainterPath clip;
+    clip.addEllipse(QRectF(0, 0, size, size));
+    painter.setClipPath(clip);
+    painter.drawPixmap(0, 0, scaled, cropX, cropY, size, size);
+    painter.end();
+    return canvas;
+}
+
 } // namespace
 
 ForumSchematicListPage::ForumSchematicListPage(QWidget *parent)
@@ -137,7 +200,7 @@ void ForumSchematicListPage::buildUi()
     searchLayout->setContentsMargins(0, 0, 0, 0);
     m_searchEdit = new QLineEdit(filterCard);
     m_searchEdit->setObjectName(QStringLiteral("modSearchEdit"));
-    m_searchEdit->setPlaceholderText(tr("搜索投影标题（两个来源一起搜）"));
+    m_searchEdit->setPlaceholderText(tr("搜索投影标题（各来源一起搜）"));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setFixedHeight(36);
     m_searchEdit->addAction(IconHelper::loadColoredIcon(
@@ -146,8 +209,9 @@ void ForumSchematicListPage::buildUi()
                             QLineEdit::LeadingPosition);
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
         m_keyword = text.trimmed();
-        // 两边都已在手：就地重渲染；拾木那半还要走服务端，由「搜索」按钮触发
-        if (!m_threads.isEmpty() || !m_shimuPosts.isEmpty())
+        // 各来源都已在手：就地重渲染；服务端搜索由「搜索」按钮触发
+        if (!m_threads.isEmpty() || !m_shimuPosts.isEmpty() || !m_redenItems.isEmpty()
+            || !m_bsItems.isEmpty())
             renderLoaded();
     });
     connect(m_searchEdit, &QLineEdit::returnPressed, this, [this]() {
@@ -178,6 +242,8 @@ void ForumSchematicListPage::buildUi()
     m_sourceCombo->addItem(tr("全部来源"), QStringLiteral("all"));
     m_sourceCombo->addItem(tr("方块盒子"), QStringLiteral("blockbox"));
     m_sourceCombo->addItem(tr("拾木空间"), QStringLiteral("shimu"));
+    m_sourceCombo->addItem(tr("Reden"), QStringLiteral("reden"));
+    m_sourceCombo->addItem(tr("BuildSchematics"), QStringLiteral("buildschematics"));
     filterLayout->addWidget(sourceLabel);
     filterLayout->addWidget(m_sourceCombo);
     connect(m_sourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -203,6 +269,21 @@ void ForumSchematicListPage::buildUi()
                 loadPage(1);
             });
 
+    // ── 分类（拾木空间的板块分类，来源含拾木时才出现） ──
+    m_categoryLabel = new QLabel(tr("分类:"), filterCard);
+    m_categoryLabel->setObjectName(QStringLiteral("filterLabel"));
+    m_categoryCombo = new QComboBox(filterCard);
+    m_categoryCombo->setObjectName(QStringLiteral("sortCombo"));
+    m_categoryCombo->setFixedHeight(32);
+    m_categoryCombo->setMinimumWidth(120);
+    m_categoryCombo->addItem(tr("全部分类"), 0);
+    filterLayout->addWidget(m_categoryLabel);
+    filterLayout->addWidget(m_categoryCombo);
+    m_categoryCombo->hide();
+    m_categoryLabel->hide();
+    connect(m_categoryCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &ForumSchematicListPage::onCategoryChanged);
+
     m_filterBtn = new QPushButton(tr("筛选"), filterCard);
     m_filterBtn->setObjectName(QStringLiteral("contentFilterBtn"));
     m_filterBtn->setFixedHeight(32);
@@ -222,6 +303,13 @@ void ForumSchematicListPage::buildUi()
     auto *shimuLayout = new QHBoxLayout(m_shimuCard);
     shimuLayout->setContentsMargins(14, 10, 14, 10);
     shimuLayout->setSpacing(12);
+
+    // 绑定后显示拾木空间的头像（圆形），没绑定就不占位
+    m_shimuAvatar = new QLabel(m_shimuCard);
+    m_shimuAvatar->setFixedSize(32, 32);
+    m_shimuAvatar->setAlignment(Qt::AlignCenter);
+    m_shimuAvatar->hide();
+    shimuLayout->addWidget(m_shimuAvatar, 0, Qt::AlignVCenter);
 
     auto *shimuText = new QVBoxLayout();
     shimuText->setContentsMargins(0, 0, 0, 0);
@@ -338,7 +426,8 @@ void ForumSchematicListPage::applyPageFilter(const QString &query)
         m_searchEdit->blockSignals(false);
     }
     m_keyword = keyword;
-    if (!m_threads.isEmpty() || !m_shimuPosts.isEmpty())
+    if (!m_threads.isEmpty() || !m_shimuPosts.isEmpty() || !m_redenItems.isEmpty()
+        || !m_bsItems.isEmpty())
         renderLoaded();
 }
 
@@ -359,6 +448,16 @@ bool ForumSchematicListPage::sourceIncludesBlockBox() const
 bool ForumSchematicListPage::sourceIncludesShimu() const
 {
     return m_source == QLatin1String("all") || m_source == QLatin1String("shimu");
+}
+
+bool ForumSchematicListPage::sourceIncludesReden() const
+{
+    return m_source == QLatin1String("all") || m_source == QLatin1String("reden");
+}
+
+bool ForumSchematicListPage::sourceIncludesBuildSchematics() const
+{
+    return m_source == QLatin1String("all") || m_source == QLatin1String("buildschematics");
 }
 
 void ForumSchematicListPage::onSourceChanged(int index)
@@ -404,8 +503,17 @@ void ForumSchematicListPage::refreshSourceUi()
 
     const bool includeShimu = sourceIncludesShimu();
     m_shimuCard->setVisible(includeShimu);
+    // 分类筛选只在拾木那半有意义（方块盒子那半按板块取数，用不上它）
+    if (m_categoryCombo)
+    {
+        m_categoryCombo->setVisible(includeShimu);
+        if (m_categoryLabel)
+            m_categoryLabel->setVisible(includeShimu);
+    }
     if (!includeShimu)
         return;
+
+    ensureCategoriesLoaded();
 
     ShimuAuth *auth = ShimuAuth::instance();
     if (auth->isLoggedIn())
@@ -432,6 +540,75 @@ void ForumSchematicListPage::refreshSourceUi()
         m_shimuHint->setText(tr("等拾木空间把应用编号（client_id）发下来，填一次就能绑定账号。"));
         m_shimuButton->setText(tr("填入 client_id"));
     }
+    refreshShimuAvatar();
+}
+
+void ForumSchematicListPage::refreshShimuAvatar()
+{
+    if (!m_shimuAvatar)
+        return;
+
+    ShimuAuth *auth = ShimuAuth::instance();
+    const QString avatarUrl = auth->isLoggedIn() ? auth->avatarUrl() : QString();
+    if (avatarUrl.isEmpty())
+    {
+        m_shimuAvatar->hide();
+        return;
+    }
+
+    QPointer<QLabel> guard(m_shimuAvatar);
+    ForumImageStore::instance()->requestImage(avatarUrl, [guard](const QImage &image) {
+        if (guard.isNull())
+            return;
+        const QPixmap rounded = circularAvatarPixmap(image, 32);
+        if (rounded.isNull())
+        {
+            guard->hide();
+            return;
+        }
+        guard->setPixmap(rounded);
+        guard->show();
+    });
+    m_shimuAvatar->show();
+}
+
+void ForumSchematicListPage::ensureCategoriesLoaded()
+{
+    if (!m_categoryCombo || !m_categories.isEmpty())
+        return;
+
+    ShimuProjectionApi::instance()->fetchCategories(
+        [this](const QList<ShimuCategoryInfo> &categories) {
+            m_categories = categories;
+            if (!m_categoryCombo || categories.isEmpty())
+                return;
+
+            // 重灌会触发 currentIndexChanged：先屏蔽，灌完再恢复选中
+            QSignalBlocker blocker(m_categoryCombo);
+            m_categoryCombo->clear();
+            m_categoryCombo->addItem(tr("全部分类"), 0);
+            // 有人气空壳的分类也摆上去没意义：只留真的挂了帖子的
+            for (const ShimuCategoryInfo &category : categories)
+            {
+                if (category.postCount > 0)
+                    m_categoryCombo->addItem(
+                        tr("%1（%2）").arg(category.name).arg(category.postCount),
+                        category.categoryId);
+            }
+            const int index = m_categoryCombo->findData(m_shimuCategory);
+            m_categoryCombo->setCurrentIndex(index >= 0 ? index : 0);
+        });
+}
+
+void ForumSchematicListPage::onCategoryChanged(int index)
+{
+    if (!m_categoryCombo || index < 0)
+        return;
+    const int categoryId = m_categoryCombo->itemData(index).toInt();
+    if (categoryId == m_shimuCategory)
+        return;
+    m_shimuCategory = categoryId;
+    loadPage(1);
 }
 
 void ForumSchematicListPage::onShimuBindClicked()
@@ -502,8 +679,12 @@ void ForumSchematicListPage::loadPage(int page)
     m_page = page;
     m_threads.clear();
     m_shimuPosts.clear();
+    m_redenItems.clear();
+    m_bsItems.clear();
     m_blockBoxError.clear();
     m_shimuError.clear();
+    m_redenError.clear();
+    m_bsError.clear();
     clearList();
     m_paginationBar->hide();
     // 换页 / 换来源 / 换排序都会重新进来：旧请求回来时按代号丢掉，避免半截数据混进来
@@ -513,7 +694,10 @@ void ForumSchematicListPage::loadPage(int page)
 
     const bool wantBlockBox = sourceIncludesBlockBox();
     const bool wantShimu = sourceIncludesShimu() && ShimuAuth::instance()->isLoggedIn();
-    m_pendingRequests = (wantBlockBox ? 1 : 0) + (wantShimu ? 1 : 0);
+    const bool wantReden = sourceIncludesReden();
+    const bool wantBs = sourceIncludesBuildSchematics();
+    m_pendingRequests = (wantBlockBox ? 1 : 0) + (wantShimu ? 1 : 0) + (wantReden ? 1 : 0)
+                        + (wantBs ? 1 : 0);
 
     if (m_pendingRequests == 0)
     {
@@ -531,6 +715,10 @@ void ForumSchematicListPage::loadPage(int page)
         loadBlockBoxPage(page, generation);
     if (wantShimu)
         loadShimuPage(page, generation);
+    if (wantReden)
+        loadRedenPage(page, generation);
+    if (wantBs)
+        loadBuildSchematicsPage(page, generation);
 }
 
 void ForumSchematicListPage::loadBlockBoxPage(int page, int generation)
@@ -571,7 +759,7 @@ void ForumSchematicListPage::loadShimuPage(int page, int generation)
                                                         : QStringLiteral("new");
 
     ShimuProjectionApi::instance()->fetchPosts(
-        page, kShimuPageSize, 0, m_keyword, sort,
+        page, kShimuPageSize, m_shimuCategory, m_keyword, sort,
         [this, generation](const QList<ShimuPostInfo> &posts, int total, int, int pageSize) {
             if (generation != m_loadGeneration)
                 return;
@@ -589,9 +777,53 @@ void ForumSchematicListPage::loadShimuPage(int page, int generation)
         });
 }
 
-void ForumSchematicListPage::finishRequest()
+void ForumSchematicListPage::loadRedenPage(int page, int generation)
 {
-    if (m_pendingRequests > 0)
+    // Reden 只认「最热（下载量）」和「最新（创建时间）」两种排序
+    const QString order = m_sort == QLatin1String("hot") ? QStringLiteral("downloads")
+                                                          : QStringLiteral("createdAt");
+
+    RedenSchematicApi::instance()->fetchItems(
+        page, kRedenPageSize, m_keyword, order,
+        [this, generation](const QList<RedenSchematicInfo> &items, int total, int, int pageSize) {
+            if (generation != m_loadGeneration)
+                return;
+            m_redenItems = items;
+            const int size = qMax(1, pageSize);
+            m_redenPages = qMax(1, (qMax(0, total) + size - 1) / size);
+            finishRequest();
+        },
+        [this, generation](const QString &message, int) {
+            if (generation != m_loadGeneration)
+                return;
+            m_redenItems.clear();
+            m_redenError = message;
+            finishRequest();
+        });
+}
+
+void ForumSchematicListPage::loadBuildSchematicsPage(int page, int generation)
+{
+    BuildSchematicsApi::instance()->fetchItems(
+        page, m_keyword,
+        [this, generation](const QList<BuildSchematicInfo> &items, int totalPages, int, int) {
+            if (generation != m_loadGeneration)
+                return;
+            m_bsItems = items;
+            m_bsPages = qMax(1, totalPages);
+            finishRequest();
+        },
+        [this, generation](const QString &message, int) {
+            if (generation != m_loadGeneration)
+                return;
+            m_bsItems.clear();
+            m_bsError = message;
+            finishRequest();
+        });
+}
+
+void ForumSchematicListPage::finishRequest()
+{    if (m_pendingRequests > 0)
         --m_pendingRequests;
     if (m_pendingRequests > 0)
         return;
@@ -649,13 +881,48 @@ void ForumSchematicListPage::renderLoaded()
         visibleShimu.append(post);
     }
 
-    if (visibleThreads.isEmpty() && visibleShimu.isEmpty())
+    // Reden 那半：接口已经按关键字筛过，这里再本地筛一次（打字即时过滤）
+    // Reden 只发 .litematic，筛别的格式时直接不显示
+    QList<RedenSchematicInfo> visibleReden;
+    if (m_format.isEmpty() || m_format == QLatin1String("litematic"))
+    {
+        for (const RedenSchematicInfo &item : m_redenItems)
+        {
+            if (!keyword.isEmpty()
+                && !item.name.contains(keyword, Qt::CaseInsensitive)
+                && !item.authorName.contains(keyword, Qt::CaseInsensitive)
+                && !item.summary.contains(keyword, Qt::CaseInsensitive))
+                continue;
+            visibleReden.append(item);
+        }
+    }
+
+    // BuildSchematics 那半：卡片上看不出文件格式，选了格式筛选就先不显示它
+    QList<BuildSchematicInfo> visibleBs;
+    if (m_format.isEmpty())
+    {
+        for (const BuildSchematicInfo &item : m_bsItems)
+        {
+            if (!keyword.isEmpty()
+                && !item.title.contains(keyword, Qt::CaseInsensitive)
+                && !item.category.contains(keyword, Qt::CaseInsensitive))
+                continue;
+            visibleBs.append(item);
+        }
+    }
+
+    if (visibleThreads.isEmpty() && visibleShimu.isEmpty() && visibleReden.isEmpty()
+        && visibleBs.isEmpty())
     {
         QStringList errors;
         if (!m_blockBoxError.isEmpty())
             errors << m_blockBoxError;
         if (!m_shimuError.isEmpty())
             errors << m_shimuError;
+        if (!m_redenError.isEmpty())
+            errors << m_redenError;
+        if (!m_bsError.isEmpty())
+            errors << m_bsError;
 
         if (!errors.isEmpty())
         {
@@ -665,7 +932,8 @@ void ForumSchematicListPage::renderLoaded()
             return;
         }
 
-        if (!m_threads.isEmpty() || !m_shimuPosts.isEmpty())
+        if (!m_threads.isEmpty() || !m_shimuPosts.isEmpty() || !m_redenItems.isEmpty()
+            || !m_bsItems.isEmpty())
         {
             // 本页被筛空：分页留着，方便直接翻下一页继续找
             m_statusLabel->setText(keyword.isEmpty()
@@ -681,10 +949,14 @@ void ForumSchematicListPage::renderLoaded()
             m_statusLabel->setText(tr("绑定拾木空间账号之后，这里就会列出拾木空间的投影"));
         else if (!keyword.isEmpty())
             m_statusLabel->setText(tr("没有搜到匹配「%1」的投影").arg(keyword));
-        else if (sourceIncludesBlockBox() && sourceIncludesShimu())
-            m_statusLabel->setText(tr("两个来源里都还没有投影，去「发布」页发一个试试"));
+        else if (m_source == QLatin1String("all"))
+            m_statusLabel->setText(tr("各个来源里都还没有投影，去「发布」页发一个试试"));
         else if (sourceIncludesShimu())
             m_statusLabel->setText(tr("拾木空间里还没有可下载的投影"));
+        else if (sourceIncludesReden())
+            m_statusLabel->setText(tr("Reden 里没有找到投影"));
+        else if (sourceIncludesBuildSchematics())
+            m_statusLabel->setText(tr("BuildSchematics 里没有找到投影"));
         else
             m_statusLabel->setText(tr("投影分享里还没有投影帖，去「发布」页发一个试试"));
         m_statusLabel->show();
@@ -698,6 +970,10 @@ void ForumSchematicListPage::renderLoaded()
         renderBlockBoxCard(thread);
     for (const ShimuPostInfo &post : visibleShimu)
         renderShimuCard(post);
+    for (const RedenSchematicInfo &item : visibleReden)
+        renderRedenCard(item);
+    for (const BuildSchematicInfo &item : visibleBs)
+        renderBuildSchematicCard(item);
 
     updatePager();
 }
@@ -828,6 +1104,20 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
     icon->setText(initialOf(displayName));
     rowLayout->addWidget(icon);
 
+    // 帖子带预览图（正视图 / 侧视图…）就异步换掉首字占位，一眼看出是什么建筑
+    const QString previewUrl = post.previewImageUrl();
+    if (!previewUrl.isEmpty())
+    {
+        QPointer<QLabel> iconGuard(icon);
+        ForumImageStore::instance()->requestImage(previewUrl, [iconGuard](const QImage &image) {
+            if (iconGuard.isNull())
+                return;
+            const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
+            if (!rounded.isNull())
+                iconGuard->setPixmap(rounded);
+        });
+    }
+
     auto *infoLayout = new QVBoxLayout();
     infoLayout->setSpacing(6);
     infoLayout->setContentsMargins(0, 0, 0, 0);
@@ -852,12 +1142,19 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
 
     addChip(tr("拾木空间"));
     addChip(post.categoryName);
+    if (post.isFeatured)
+        addChip(tr("精华"));
     if (post.files.size() > 1)
         addChip(tr("%1 个文件").arg(post.files.size()));
     if (post.totalSize() > 0)
         addChip(ForumKit::humanFileSize(post.totalSize()));
     addChip(shimuPriceText(post));
     addChip(post.authorName.isEmpty() ? tr("作者未知") : post.authorName);
+    // 发布日期（只取年月日，时间太长放不下）
+    if (post.createTime.size() >= 10)
+        addChip(post.createTime.left(10));
+    if (post.commentCount > 0)
+        addChip(tr("%1 评论").arg(post.commentCount));
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);
     rowLayout->addLayout(infoLayout, 1);
@@ -920,10 +1217,226 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
     });
     btnLayout->addWidget(downloadButton);
 
-    QPushButton *openButton = createBtn(QStringLiteral(":/Images/Icons/external_link.svg"),
-                                        tr("在浏览器里看原帖"));
-    connect(openButton, &QPushButton::clicked, this, [postCopy]() {
-        QDesktopServices::openUrl(QUrl(ShimuProjectionApi::webUrlFor(postCopy)));
+    QPushButton *openButton = createBtn(QStringLiteral(":/Images/Icons/overview.svg"),
+                                        tr("查看详情"));
+    connect(openButton, &QPushButton::clicked, this,
+            [this, postCopy]() { emit shimuPostOpenRequested(postCopy); });
+    btnLayout->addWidget(openButton);
+    rowLayout->addLayout(btnLayout);
+
+    m_listLayout->addWidget(card);
+}
+
+void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
+{
+    const QString displayName = item.name.trimmed().isEmpty() ? tr("未命名投影") : item.name.trimmed();
+    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
+
+    auto *card = new QWidget(m_listHost);
+    card->setObjectName(QStringLiteral("modCardListItem"));
+    card->setProperty("cardRole", "container");
+    card->setFixedHeight(76);
+    QStringList tipBits;
+    tipBits << displayName;
+    if (!item.summary.isEmpty())
+        tipBits << item.summary;
+    if (!item.sourceLink.isEmpty())
+        tipBits << tr("原作者链接：%1").arg(item.sourceLink);
+    card->setToolTip(tipBits.join(QStringLiteral("\n")));
+
+    auto *rowLayout = new QHBoxLayout(card);
+    rowLayout->setContentsMargins(14, 12, 14, 12);
+    rowLayout->setSpacing(14);
+
+    auto *icon = new QLabel(card);
+    icon->setObjectName(QStringLiteral("modCardIcon"));
+    icon->setProperty("cardRole", "icon");
+    icon->setFixedSize(48, 48);
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setText(initialOf(displayName));
+    rowLayout->addWidget(icon);
+
+    if (!item.imageUrl.isEmpty())
+    {
+        QPointer<QLabel> iconGuard(icon);
+        ForumImageStore::instance()->requestImage(item.imageUrl, [iconGuard](const QImage &image) {
+            if (iconGuard.isNull())
+                return;
+            const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
+            if (!rounded.isNull())
+                iconGuard->setPixmap(rounded);
+        });
+    }
+
+    auto *infoLayout = new QVBoxLayout();
+    infoLayout->setSpacing(6);
+    infoLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto *name = ForumKit::makeElided(card, displayName);
+    name->setObjectName(QStringLiteral("modCardName"));
+    name->setProperty("cardRole", "name");
+    infoLayout->addWidget(name);
+
+    auto *chipsWidget = new QWidget(card);
+    auto *chipsLayout = new QHBoxLayout(chipsWidget);
+    chipsLayout->setContentsMargins(0, 0, 0, 0);
+    chipsLayout->setSpacing(6);
+    auto addChip = [&](const QString &text) {
+        if (text.isEmpty())
+            return;
+        auto *chip = new QLabel(text, chipsWidget);
+        chip->setObjectName(QStringLiteral("modChip"));
+        chip->setProperty("cardRole", "chip");
+        chipsLayout->addWidget(chip);
+    };
+
+    addChip(tr("Reden"));
+    addChip(item.isGenerator() ? tr("参数生成") : tr("文件分享"));
+    if (!item.tags.isEmpty())
+        addChip(item.tags.first());
+    addChip(item.newestVersion());
+    if (item.downloads > 0)
+        addChip(tr("%1 次下载").arg(item.downloads));
+    addChip(item.authorName.isEmpty() ? tr("作者未知") : item.authorName);
+    addChip(dateOfMillis(item.updatedAt));
+    chipsLayout->addStretch();
+    infoLayout->addWidget(chipsWidget);
+    rowLayout->addLayout(infoLayout, 1);
+
+    auto createBtn = [&](const QString &iconPath, const QString &tip) -> QPushButton * {
+        auto *btn = new QPushButton(card);
+        btn->setObjectName(QStringLiteral("modCardActionBtn"));
+        btn->setProperty("cardRole", "actionBtn");
+        btn->setFixedSize(32, 32);
+        btn->setToolTip(tip);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setIcon(IconHelper::loadColoredIcon(iconPath, themeColor, 18));
+        btn->setIconSize(QSize(18, 18));
+        return btn;
+    };
+
+    auto *btnLayout = new QHBoxLayout();
+    btnLayout->setSpacing(4);
+    btnLayout->setContentsMargins(0, 0, 0, 0);
+
+    const RedenSchematicInfo itemCopy = item;
+    if (item.isGenerator())
+    {
+        // 参数生成型要在网站上按尺寸现生成，启动器里下不到文件
+        QPushButton *generateButton = createBtn(
+            QStringLiteral(":/Images/Icons/globe.svg"),
+            tr("参数生成型投影，点这里去 Reden 网站生成并下载"));
+        connect(generateButton, &QPushButton::clicked, this, [this, itemCopy]() {
+            m_statusLabel->setText(tr("参数生成型投影要在 Reden 网站上按尺寸生成，已用浏览器打开原帖"));
+            m_statusLabel->show();
+            QDesktopServices::openUrl(QUrl(RedenSchematicApi::webUrlFor(itemCopy)));
+        });
+        btnLayout->addWidget(generateButton);
+    }
+    else
+    {
+        QPushButton *downloadButton =
+            createBtn(QStringLiteral(":/Images/Icons/download.svg"), tr("下载到实例"));
+        connect(downloadButton, &QPushButton::clicked, this,
+                [this, itemCopy]() { downloadRedenItem(itemCopy); });
+        btnLayout->addWidget(downloadButton);
+
+        QPushButton *openButton = createBtn(QStringLiteral(":/Images/Icons/external_link.svg"),
+                                            tr("去 Reden 看原帖"));
+        connect(openButton, &QPushButton::clicked, this, [itemCopy]() {
+            QDesktopServices::openUrl(QUrl(RedenSchematicApi::webUrlFor(itemCopy)));
+        });
+        btnLayout->addWidget(openButton);
+    }
+    rowLayout->addLayout(btnLayout);
+
+    m_listLayout->addWidget(card);
+}
+
+void ForumSchematicListPage::renderBuildSchematicCard(const BuildSchematicInfo &item)
+{
+    const QString displayName = item.title.trimmed();
+    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
+
+    auto *card = new QWidget(m_listHost);
+    card->setObjectName(QStringLiteral("modCardListItem"));
+    card->setProperty("cardRole", "container");
+    card->setFixedHeight(76);
+    card->setToolTip(tr("%1\n下载要经过 BuildSchematics 官网页面，点右边的按钮用浏览器打开")
+                         .arg(displayName));
+
+    auto *rowLayout = new QHBoxLayout(card);
+    rowLayout->setContentsMargins(14, 12, 14, 12);
+    rowLayout->setSpacing(14);
+
+    auto *icon = new QLabel(card);
+    icon->setObjectName(QStringLiteral("modCardIcon"));
+    icon->setProperty("cardRole", "icon");
+    icon->setFixedSize(48, 48);
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setText(initialOf(displayName));
+    rowLayout->addWidget(icon);
+
+    if (!item.previewUrl.isEmpty())
+    {
+        QPointer<QLabel> iconGuard(icon);
+        ForumImageStore::instance()->requestImage(item.previewUrl, [iconGuard](const QImage &image) {
+            if (iconGuard.isNull())
+                return;
+            const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
+            if (!rounded.isNull())
+                iconGuard->setPixmap(rounded);
+        });
+    }
+
+    auto *infoLayout = new QVBoxLayout();
+    infoLayout->setSpacing(6);
+    infoLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto *name = ForumKit::makeElided(card, displayName);
+    name->setObjectName(QStringLiteral("modCardName"));
+    name->setProperty("cardRole", "name");
+    infoLayout->addWidget(name);
+
+    auto *chipsWidget = new QWidget(card);
+    auto *chipsLayout = new QHBoxLayout(chipsWidget);
+    chipsLayout->setContentsMargins(0, 0, 0, 0);
+    chipsLayout->setSpacing(6);
+    auto addChip = [&](const QString &text) {
+        if (text.isEmpty())
+            return;
+        auto *chip = new QLabel(text, chipsWidget);
+        chip->setObjectName(QStringLiteral("modChip"));
+        chip->setProperty("cardRole", "chip");
+        chipsLayout->addWidget(chip);
+    };
+
+    addChip(tr("BuildSchematics"));
+    addChip(item.category);
+    addChip(item.version);
+    addChip(item.dimension);
+    chipsLayout->addStretch();
+    infoLayout->addWidget(chipsWidget);
+    rowLayout->addLayout(infoLayout, 1);
+
+    auto *btnLayout = new QHBoxLayout();
+    btnLayout->setSpacing(4);
+    btnLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto *openButton = new QPushButton(card);
+    openButton->setObjectName(QStringLiteral("modCardActionBtn"));
+    openButton->setProperty("cardRole", "actionBtn");
+    openButton->setFixedSize(32, 32);
+    openButton->setToolTip(tr("去官网下载（浏览器里点一次下载）"));
+    openButton->setCursor(Qt::PointingHandCursor);
+    openButton->setIcon(
+        IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/globe.svg"), themeColor, 18));
+    openButton->setIconSize(QSize(18, 18));
+    const BuildSchematicInfo itemCopy = item;
+    connect(openButton, &QPushButton::clicked, this, [this, itemCopy]() {
+        m_statusLabel->setText(tr("已用浏览器打开 BuildSchematics 的下载页，在那边点一次下载就行"));
+        m_statusLabel->show();
+        QDesktopServices::openUrl(QUrl(BuildSchematicsApi::webUrlFor(itemCopy)));
     });
     btnLayout->addWidget(openButton);
     rowLayout->addLayout(btnLayout);
@@ -933,12 +1446,16 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
 
 void ForumSchematicListPage::updatePager()
 {
-    // 两个来源各有自己的总页数，取大的那个：少的那个翻到头就只显示另一半
+    // 各来源各有自己的总页数，取大的那个：少的那个翻到头就只显示其它来源
     m_totalPages = 1;
     if (sourceIncludesBlockBox())
         m_totalPages = qMax(m_totalPages, m_bbPages);
     if (sourceIncludesShimu() && ShimuAuth::instance()->isLoggedIn())
         m_totalPages = qMax(m_totalPages, m_shimuPages);
+    if (sourceIncludesReden())
+        m_totalPages = qMax(m_totalPages, m_redenPages);
+    if (sourceIncludesBuildSchematics())
+        m_totalPages = qMax(m_totalPages, m_bsPages);
 
     m_pageLabel->setText(tr("第 %1/%2 页").arg(m_page).arg(m_totalPages));
     // 与其他在线资源列表页一致：只有一页时不占底部位置
@@ -964,7 +1481,8 @@ void ForumSchematicListPage::onFilterClicked()
 {
     ResourceFilterDialog dialog(
         tr("投影筛选"),
-        tr("按投影文件格式筛选：选出想看的格式后，列表只留下这一种；选「全部格式」恢复。"),
+        tr("按投影文件格式筛选：选出想看的格式后，列表只留下这一种；选「全部格式」恢复。\n"
+           "Reden 只发 Litematica（.litematic），BuildSchematics 的格式要看官网详情页。"),
         tr("文件格式"), this);
 
     QVector<QPair<QString, QString>> options;
@@ -1094,7 +1612,12 @@ void ForumSchematicListPage::downloadSchematic(int threadId, const QString &disp
 
 QString ForumSchematicListPage::targetPathForShimuFile(const ShimuFileInfo &file)
 {
-    QString targetName = QFileInfo(file.name).fileName().trimmed();
+    return resolveTargetPath(file.name);
+}
+
+QString ForumSchematicListPage::resolveTargetPath(const QString &fileName)
+{
+    QString targetName = QFileInfo(fileName).fileName().trimmed();
     if (targetName.isEmpty())
         targetName = QStringLiteral("projection.litematic");
 
@@ -1175,6 +1698,124 @@ void ForumSchematicListPage::downloadShimuFile(const ShimuPostInfo &post,
             if (action != TaskControlAction::Cancel)
                 return false;
             ShimuProjectionApi::instance()->cancelDownload(downloadId);
+            return true;
+        });
+}
+
+void ForumSchematicListPage::downloadRedenItem(const RedenSchematicInfo &item)
+{
+    if (item.isGenerator())
+    {
+        m_statusLabel->setText(tr("参数生成型投影要在 Reden 网站上按尺寸生成，已用浏览器打开原帖"));
+        m_statusLabel->show();
+        QDesktopServices::openUrl(QUrl(RedenSchematicApi::webUrlFor(item)));
+        return;
+    }
+
+    // 列表接口不带文件清单：点下载时再要一次详情
+    m_statusLabel->setText(tr("正在获取「%1」的文件清单…").arg(item.name));
+    m_statusLabel->show();
+
+    const RedenSchematicInfo itemCopy = item;
+    RedenSchematicApi::instance()->fetchAttachments(
+        itemCopy,
+        [this, itemCopy](const QList<RedenAttachmentInfo> &attachments) {
+            if (attachments.isEmpty())
+            {
+                m_statusLabel->setText(tr("Reden 这边没有给出可下载的投影文件，去网页看看"));
+                m_statusLabel->show();
+                QDesktopServices::openUrl(QUrl(RedenSchematicApi::webUrlFor(itemCopy)));
+                return;
+            }
+            if (attachments.size() == 1)
+            {
+                downloadRedenAttachment(itemCopy, attachments.first());
+                return;
+            }
+            // 一份投影挂了好几份文件（主世界 / 下界…）：让用户自己挑
+            QMenu menu(this);
+            for (const RedenAttachmentInfo &attachment : attachments)
+            {
+                const QString label =
+                    attachment.size > 0
+                        ? tr("%1（%2）").arg(attachment.name,
+                                            ForumKit::humanFileSize(attachment.size))
+                        : attachment.name;
+                QAction *action = menu.addAction(label);
+                connect(action, &QAction::triggered, this,
+                        [this, itemCopy, attachment]() {
+                            downloadRedenAttachment(itemCopy, attachment);
+                        });
+            }
+            menu.exec(QCursor::pos());
+        },
+        [this](const QString &message, int) {
+            m_statusLabel->setText(message);
+            m_statusLabel->show();
+        });
+}
+
+void ForumSchematicListPage::downloadRedenAttachment(const RedenSchematicInfo &item,
+                                                     const RedenAttachmentInfo &attachment)
+{
+    const QString targetPath = resolveTargetPath(attachment.name);
+    if (targetPath.isEmpty())
+    {
+        m_statusLabel->setText(tr("已取消保存"));
+        m_statusLabel->show();
+        return;
+    }
+
+    const bool intoInstance = !m_instancePath.isEmpty();
+    const QString taskId = DownloadTaskManager::instance()->addTaskWithType(
+        intoInstance ? QFileInfo(m_instancePath).fileName() : QString(),
+        intoInstance ? m_instancePath : QString(),
+        QString(), QStringList(),
+        intoInstance ? TaskType::ContentDownload : TaskType::DirectDownload);
+    DownloadTaskManager::instance()->updateTaskStatus(
+        taskId, DownloadTaskStatus::Downloading, tr("正在下载「%1」").arg(attachment.name));
+    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, attachment.name);
+
+    const QString displayName = attachment.name;
+    const QString downloadId = RedenSchematicApi::instance()->downloadAttachment(
+        item, attachment.index, targetPath,
+        [taskId, displayName](qint64 received, qint64 total) {
+            if (total <= 0)
+                return;
+            DownloadTaskManager::instance()->updateTaskFileProgress(
+                taskId, displayName, received, total);
+            DownloadTaskManager::instance()->updateTaskProgressPercent(
+                taskId, static_cast<int>(received * 100 / total));
+        },
+        [this, taskId, targetPath]() {
+            DownloadTaskManager::instance()->updateTaskStatus(
+                taskId, DownloadTaskStatus::Completed, tr("已保存"));
+            m_statusLabel->hide();
+            NotificationManager::showSuccess(
+                this, tr("「%1」已保存").arg(QFileInfo(targetPath).fileName()));
+            emit projectionSaved();
+        },
+        [this, taskId, item](const QString &message, int httpStatus) {
+            DownloadTaskManager::instance()->updateTaskStatus(
+                taskId, DownloadTaskStatus::Failed, message);
+            m_statusLabel->setText(message);
+            m_statusLabel->show();
+            // 文件在网盘 / 要网站上现生成：直接把人送到原帖
+            if (httpStatus == RedenSchematicApi::kNeedsBrowserStatus)
+                QDesktopServices::openUrl(QUrl(RedenSchematicApi::webUrlFor(item)));
+        },
+        [this, taskId]() {
+            DownloadTaskManager::instance()->updateTaskStatus(taskId, DownloadTaskStatus::Cancelled);
+            m_statusLabel->hide();
+        });
+    if (downloadId.isEmpty())
+        return; // 同步就失败了：fail 回调已经把任务标成失败并给出原因
+
+    DownloadTaskManager::instance()->bindTaskController(
+        taskId, this, [downloadId](TaskControlAction action) {
+            if (action != TaskControlAction::Cancel)
+                return false;
+            RedenSchematicApi::instance()->cancelDownload(downloadId);
             return true;
         });
 }

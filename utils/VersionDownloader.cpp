@@ -119,7 +119,8 @@ void VersionDownloader::downloadVanilla(const QString &versionId, const QString 
 }
 
 void VersionDownloader::downloadVanillaTo(const QString &versionId, const QString &targetInstancePath,
-                                           const QString &instanceName, const QStringList &loaders)
+                                           const QString &instanceName, const QStringList &loaders,
+                                           bool attachTask)
 {
     if (m_isDownloading)
     {
@@ -150,13 +151,22 @@ void VersionDownloader::downloadVanillaTo(const QString &versionId, const QStrin
         }
     }
 
-    QString taskId = DownloadTaskManager::instance()->addTaskWithType(
-        taskName, m_currentInstancePath, versionId, loaders, TaskType::InstanceInstall);
+    // attachTask=false：调用方（整合包安装）已经把这次安装挂在一条任务上，
+    // 这里不另建任务，任务栏里就不会出现第二条同一次安装的记录
+    QString taskId;
+    if (attachTask)
+    {
+        taskId = DownloadTaskManager::instance()->addTaskWithType(
+            taskName, m_currentInstancePath, versionId, loaders, TaskType::InstanceInstall);
+    }
     m_currentTaskId = taskId;
 
     emit downloadStarted(taskId);
-    DownloadTaskManager::instance()->updateTaskStatus(taskId, DownloadTaskStatus::Downloading, tr("开始下载"));
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ManifestFetch);
+    if (!taskId.isEmpty())
+    {
+        DownloadTaskManager::instance()->updateTaskStatus(taskId, DownloadTaskStatus::Downloading, tr("开始下载"));
+        DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ManifestFetch);
+    }
     emit statusChanged(QString("开始下载 Minecraft %1...").arg(versionId));
     updateTaskStatus(tr("开始下载"));
 

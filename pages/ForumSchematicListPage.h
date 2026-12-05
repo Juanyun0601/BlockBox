@@ -1,13 +1,15 @@
 /**
  * @file   ForumSchematicListPage.h
- * @brief  资源>投影：投影下载列表（方块盒子论坛 + 拾木空间两个来源）
+ * @brief  资源>投影：投影下载列表（方块盒子论坛 + 拾木空间 + Reden + BuildSchematics）
  * @author BlockBox Team
  * @date   2026-11-28
  *
  * 顶部「来源」下拉决定列表从哪儿取：
- *   - 全部来源：两边一起列（拾木空间要登录后才带上，没登录时只有方块盒子）；
+ *   - 全部来源：几边一起列（拾木空间要登录后才带上，没登录时只有方块盒子）；
  *   - 方块盒子：论坛「投影分享」（schematic-share）板块的主题列表；
- *   - 拾木空间：拾木空间（mcimg.com）挂了投影文件的帖子，必须绑定拾木空间账号才能用。
+ *   - 拾木空间：拾木空间（mcimg.com）挂了投影文件的帖子，必须绑定拾木空间账号才能用；
+ *   - Reden：redenmc.com 的投影（作者上传的能直接下，参数生成型要去网站生成）；
+ *   - BuildSchematics：buildschematics.com 的投影（只列卡片，下载走官网页面）。
  *
  * 卡片外观与「下载模组」「插件」等列表页一致；点「下载」直接把投影存进当前实例的
  * schematics 目录，点「看原帖」跳到对应网站看介绍与评论。
@@ -19,6 +21,8 @@
 #include <QWidget>
 
 #include "utils/ForumContentService.h"
+#include "utils/Schematic/BuildSchematicsApi.h"
+#include "utils/Schematic/RedenSchematicApi.h"
 #include "utils/Shimu/ShimuProjectionApi.h"
 
 class QComboBox;
@@ -55,6 +59,9 @@ signals:
     /** 点了某张投影卡：跳到该投影的原帖 */
     void threadOpenRequested(int threadId);
 
+    /** 点了拾木空间投影帖的「查看详情」：进应用内详情页 */
+    void shimuPostOpenRequested(const ShimuPostInfo &post);
+
     /** 网络失败需要登录/人机验证时提示跳账户页 */
     void loginRequested();
 
@@ -74,12 +81,18 @@ private:
     void loadBlockBoxPage(int page, int generation);
     /** 拉拾木空间那一半（要登录，失败只影响这一半） */
     void loadShimuPage(int page, int generation);
-    /** 两半都回来之后才渲染：谁先到都不半截显示 */
+    /** 拉 Reden 那一半（公开接口，不用登录） */
+    void loadRedenPage(int page, int generation);
+    /** 拉 BuildSchematics 那一半（读列表页，公开） */
+    void loadBuildSchematicsPage(int page, int generation);
+    /** 各半都回来之后才渲染：谁先到都不半截显示 */
     void finishRequest();
     void clearList();
     void renderLoaded();
     void renderBlockBoxCard(const ForumThreadInfo &thread);
     void renderShimuCard(const ShimuPostInfo &post);
+    void renderRedenCard(const RedenSchematicInfo &item);
+    void renderBuildSchematicCard(const BuildSchematicInfo &item);
 
     /** 按来源 + 登录态决定：拾木登录卡显示什么、底部文案怎么写 */
     void refreshSourceUi();
@@ -89,12 +102,28 @@ private:
     /** 还没有 client_id 时，让维护者先把它填进来 */
     void promptForClientId();
 
+    /** 拉一次拾木空间的板块分类喂给「分类」下拉（成功一次就不再拉） */
+    void ensureCategoriesLoaded();
+    /** 换了分类：拾木那一半按新分类重来 */
+    void onCategoryChanged(int index);
+    /** 账号卡头像：绑定了就按拾木空间的头像异步加载，圆形裁切 */
+    void refreshShimuAvatar();
+
     /** 下载方块盒子论坛的投影并直接存进当前实例的 schematics 目录 */
     void downloadSchematic(int threadId, const QString &displayName, const QString &fileName);
     /** 下载拾木空间的投影（一份文件） */
     void downloadShimuFile(const ShimuPostInfo &post, const ShimuFileInfo &file);
     /** 拾木投影的下载落点：有实例进 schematics，没实例弹保存框 */
     QString targetPathForShimuFile(const ShimuFileInfo &file);
+
+    /** 点 Reden 投影的下载：先补齐文件清单，再挑一份下（生成型直接去网站） */
+    void downloadRedenItem(const RedenSchematicInfo &item);
+    /** 真正下一份 Reden 附件（生成型不走这里） */
+    void downloadRedenAttachment(const RedenSchematicInfo &item,
+                                 const RedenAttachmentInfo &attachment);
+
+    /** 任意投影的下载落点：有实例进 schematics，没实例弹保存框；建不出目录返回空 */
+    QString resolveTargetPath(const QString &fileName);
 
     /** 筛选按钮：按文件格式筛选当前页的投影 */
     void onFilterClicked();
@@ -105,6 +134,8 @@ private:
 
     bool sourceIncludesBlockBox() const;
     bool sourceIncludesShimu() const;
+    bool sourceIncludesReden() const;
+    bool sourceIncludesBuildSchematics() const;
 
     QScrollArea *m_scroll = nullptr;
     QWidget *m_listHost = nullptr;
@@ -113,10 +144,14 @@ private:
     QLineEdit *m_searchEdit = nullptr;
     QComboBox *m_sourceCombo = nullptr;
     QComboBox *m_sortCombo = nullptr;
+    /** 拾木空间的板块分类（来源含拾木时才出现） */
+    QLabel *m_categoryLabel = nullptr;
+    QComboBox *m_categoryCombo = nullptr;
     QPushButton *m_filterBtn = nullptr;
 
     // 拾木空间登录卡（来源含拾木时才出现）
     QWidget *m_shimuCard = nullptr;
+    QLabel *m_shimuAvatar = nullptr;
     QLabel *m_shimuLabel = nullptr;
     QLabel *m_shimuHint = nullptr;
     QPushButton *m_shimuButton = nullptr;
@@ -130,17 +165,25 @@ private:
 
     int m_page = 1;
     int m_totalPages = 1;
-    QString m_source = QStringLiteral("all");  ///< all / blockbox / shimu
+    QString m_source = QStringLiteral("all");  ///< all / blockbox / shimu / reden / buildschematics
     QString m_keyword;                         ///< 客户端过滤关键字（方块盒子那一半）
     QString m_sort = QStringLiteral("new");    ///< 服务端排序：new / latest / hot
+    int m_shimuCategory = 0;                   ///< 拾木空间的分类筛选（0 = 全部分类）
+    QList<ShimuCategoryInfo> m_categories;     ///< 拾木空间分类缓存（进页面拉一次）
     QString m_format;                          ///< 客户端格式筛选（空 = 全部格式）
     QString m_instancePath;                    ///< 当前实例路径（下载落点）
     QVector<ForumThreadInfo> m_threads;        ///< 方块盒子那一半（只留挂了投影的帖子）
     QList<ShimuPostInfo> m_shimuPosts;         ///< 拾木空间那一半
+    QList<RedenSchematicInfo> m_redenItems;    ///< Reden 那一半
+    QList<BuildSchematicInfo> m_bsItems;       ///< BuildSchematics 那一半
     int m_bbPages = 1;                         ///< 方块盒子的总页数
     int m_shimuPages = 1;                      ///< 拾木空间的总页数
+    int m_redenPages = 1;                      ///< Reden 的总页数
+    int m_bsPages = 1;                         ///< BuildSchematics 的总页数
     int m_pendingRequests = 0;                 ///< 还没回来的请求数
     int m_loadGeneration = 0;                  ///< 第几次加载：旧请求回来时直接丢掉
     QString m_blockBoxError;                   ///< 方块盒子那半的失败原因
     QString m_shimuError;                      ///< 拾木空间那半的失败原因
+    QString m_redenError;                      ///< Reden 那半的失败原因
+    QString m_bsError;                         ///< BuildSchematics 那半的失败原因
 };

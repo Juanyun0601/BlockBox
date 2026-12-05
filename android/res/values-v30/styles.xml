@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 11（API 30）起才认识 always(3)：横屏时连挖孔所在的长边也铺满，
+         比 shortEdges 更彻底。低版本走 values/styles.xml 里的 shortEdges 版本。 -->
+    <style name="AppTheme" parent="AppTheme.Base">
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+    </style>
+</resources>

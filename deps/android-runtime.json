@@ -2,8 +2,24 @@
   "_comment": "BlockBox 安卓端运行依赖清单（客户端默认从 https://raw.githubusercontent.com/Juanyun0601/BlockBox/main/deps/android-runtime.json 拉取，所以这份文件必须待在仓库的 deps/ 目录里）。字段说明见同目录 README.md。",
   "_publishHint": "发布某个运行时：把包传到 GitHub Releases（tag 例：deps-jre21），把下面该项的 available 改成 true、note 删掉，并在 packages 里按架构填 url / size / sha256，例如 \"arm64-v8a\": {\"url\": \"https://github.com/Juanyun0601/BlockBox/releases/download/deps-jre21/jre21-android-arm64-v8a.tar.gz\", \"size\": 0, \"sha256\": \"\"}。改完跑一遍 软件发布/packaging/check_runtime_deps.ps1 自检。",
   "schema": 1,
-  "updatedAt": "2026-11-27",
+  "updatedAt": "2026-12-05",
   "dependencies": [
+    {
+      "id": "jre25",
+      "name": "Java 25 运行环境",
+      "kind": "java",
+      "version": "25.0.4.1.1",
+      "required": true,
+      "description": "Minecraft 1.21.9 及更新版本（含 26.x）需要 Java 25。",
+      "available": true,
+      "packages": {
+        "arm64-v8a": {
+          "url": "https://github.com/lily-builds/qcp-jre25/releases/download/jre25-android-arm64/JRE25-arm64-runtime.zip",
+          "size": 48955276,
+          "sha256": "221acb8ef910d17435f9539db454a7a293f548430f289eb81446b58004f2a4f1"
+        }
+      }
+    },
     {
       "id": "jre21",
       "name": "Java 21 运行环境",

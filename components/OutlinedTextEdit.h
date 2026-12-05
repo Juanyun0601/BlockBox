@@ -20,8 +20,8 @@
  * 供 AI 助手页流式回答使用，使流式纯文本阶段与收尾后的 Markdown 标签
  * 描边观感一致；描边颜色默认跟随 ThemeManager 文字边框颜色。
  *
- * 仅设计用于只读、无滚动条、随内容增高（fixedHeight）的场景；
- * 滚动偏移已在渲染时补偿，普通滚动场景同样成立。
+ * 仅设计用于只读场景；描边层按 viewport 坐标渲染，滚动偏移同时参与缓存指纹，
+ * 滚到任何位置都会在重绘时按当前偏移重建，描边与正文始终重合。
  */
 class OutlinedTextEdit : public QTextEdit
 {
@@ -48,6 +48,8 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    /// 当前描边层指纹（视口尺寸 / 描边参数 / 文档修订号 / 滚动偏移）
+    TextOutlineLayer::CacheKey currentCacheKey() const;
     bool outlineDirty() const;
     void renderOutlineLayer();
 

@@ -75,10 +75,13 @@ public:
                          const QString &instanceName = QString(),
                          const QStringList &loaders = QStringList());
     /** 将指定版本下载到一个既有的实例目录（用于修改现有实例），
-     *  文件直接写入 targetInstancePath，实例名与目录保持不变。 */
+     *  文件直接写入 targetInstancePath，实例名与目录保持不变。
+     *  attachTask=false 表示不另建下载任务（整合包安装用它：整段流程只留一条
+     *  任务，进度由发起方统一上报），版本文件照常下载。 */
     void downloadVanillaTo(const QString &versionId, const QString &targetInstancePath,
                            const QString &instanceName = QString(),
-                           const QStringList &loaders = QStringList());
+                           const QStringList &loaders = QStringList(),
+                           bool attachTask = true);
     void cancelDownload();
     void pauseDownload();
     void resumeDownload();

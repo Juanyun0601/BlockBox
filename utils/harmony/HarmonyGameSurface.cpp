@@ -410,6 +410,5 @@ void HarmonyGameSurface::forwardKey(QEvent*) {}
 void HarmonyGameSurface::forwardMouse(QEvent*) {}
 void HarmonyGameSurface::forwardWheel(QEvent*) {}
 void HarmonyGameSurface::forwardTouch(QEvent*) {}
-void HarmonyGameSurface::forwardChar(QEvent*) {}
 
 #endif  // HARMONY_OS

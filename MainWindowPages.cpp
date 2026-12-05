@@ -56,6 +56,7 @@
 #include "pages/ContentDownloadPage.h"
 #include "pages/ForumPluginListPage.h"
 #include "pages/ForumSchematicListPage.h"
+#include "pages/ShimuPostDetailPage.h"
 #include "pages/CommunitySkinPage.h"
 #include "pages/CommunitySkinDetailPage.h"
 #include "pages/SkinStationPage.h"
@@ -521,6 +522,10 @@ void MainWindow::initEssentialPages()
     QWidget *placeholderMultiThreadDownload = new QWidget(this);
     m_stackedWidget->addWidget(placeholderMultiThreadDownload);
 
+    // 拾木空间投影帖详情页占位（资源>投影列表点「查看详情」进入，按需创建）
+    QWidget *placeholderShimuPostDetail = new QWidget(this);
+    m_stackedWidget->addWidget(placeholderShimuPostDetail);
+
     // 手机端：把启动时就存在的各页面内容滚动区统一开启手指拖动滚动
     // （懒加载页面在切换到时由页面切换钩子补挂，见 mainwindow.cpp）
     for (int i = 0; i < m_stackedWidget->count(); ++i)
@@ -662,6 +667,9 @@ void MainWindow::ensurePageInitialized(PageIndex pageIndex)
         break;
     case PageIndex::MultiThreadDownloadPageIndex:
         initMultiThreadDownloadPage();
+        break;
+    case PageIndex::ShimuPostDetailPage:
+        initShimuPostDetailPage();
         break;
     case PageIndex::QrScanPage:
         initQrScanPage();
@@ -2582,6 +2590,12 @@ void MainWindow::initForumSchematicListPage()
                 m_forumReturnAction = [this]() { showForumSchematicListPage(); };
                 showForumThread(threadId);
             });
+    // 拾木空间投影帖「查看详情」：进应用内详情页（返回键回到投影列表）
+    connect(m_forumSchematicListPage, &ForumSchematicListPage::shimuPostOpenRequested, this,
+            [this](const ShimuPostInfo &post) {
+                m_forumReturnAction = [this]() { showForumSchematicListPage(); };
+                showShimuPostDetail(post);
+            });
     // 「去发布」：直接进投影发布页
     connect(m_forumSchematicListPage, &ForumSchematicListPage::composeRequested, this,
             &MainWindow::showPublishSchematicCompose);
@@ -2605,6 +2619,40 @@ void MainWindow::initForumSchematicListPage()
     m_pageInitialized[PageIndex::ForumSchematicListPage] = true;
 }
 
+void MainWindow::initShimuPostDetailPage()
+{
+    QMutexLocker locker(&m_initMutex);
+    if (m_pageInitialized[PageIndex::ShimuPostDetailPage]) { return; }
+
+    QWidget *placeholder = m_stackedWidget->widget(static_cast<int>(PageIndex::ShimuPostDetailPage));
+    m_shimuPostDetailPage = new ShimuPostDetailPage(this);
+    // 下载直接存进当前实例的 schematics
+    m_shimuPostDetailPage->setInstancePath(m_currentInstancePath);
+    m_stackedWidget->removeWidget(placeholder);
+    m_stackedWidget->insertWidget(static_cast<int>(PageIndex::ShimuPostDetailPage),
+                                  m_shimuPostDetailPage);
+    delete placeholder;
+
+    // 投影存进了当前实例：实例管理里的投影列表跟着刷新
+    connect(m_shimuPostDetailPage, &ShimuPostDetailPage::projectionSaved, this, [this]() {
+        if (m_instanceManagePage
+            && m_instanceManagePage->currentInstancePath() == m_currentInstancePath)
+            m_instanceManagePage->refreshProjectionPage();
+    });
+    // 实例还没有投影目录：自动装投影模组（Litematica）
+    connect(m_shimuPostDetailPage, &ShimuPostDetailPage::projectionModMissing, this,
+            &MainWindow::ensureProjectionModForDownload);
+    // 要绑定 / 重新绑定才能下的：跳账户页登录（返回落点是详情页）
+    connect(m_shimuPostDetailPage, &ShimuPostDetailPage::loginRequested, this, [this]() {
+        m_forumReturnAction = [this]() { presentShimuPostDetail(); };
+        showAccountManagePage();
+        if (m_forumAccountPage)
+            m_forumAccountPage->openLoginForm();
+    });
+
+    m_pageInitialized[PageIndex::ShimuPostDetailPage] = true;
+}
+
 void MainWindow::showForumSchematicListPage()
 {
     ensurePageInitialized(PageIndex::ForumSchematicListPage);
@@ -2619,6 +2667,29 @@ void MainWindow::showForumSchematicListPage()
         m_forumSchematicListPage->setInstancePath(m_currentInstancePath);
         m_forumSchematicListPage->openPage();
     }
+}
+
+void MainWindow::showShimuPostDetail(const ShimuPostInfo &post)
+{
+    ensurePageInitialized(PageIndex::ShimuPostDetailPage);
+    presentShimuPostDetail();
+    if (m_shimuPostDetailPage)
+    {
+        m_shimuPostDetailPage->setInstancePath(m_currentInstancePath);
+        m_shimuPostDetailPage->openPost(post);
+    }
+}
+
+void MainWindow::presentShimuPostDetail()
+{
+    setSideBarVisible(false);
+    m_topBar->setTitle(tr("资源 > 投影详情"));
+    m_topBar->setAccountSelected(false);
+    m_topBar->setInstanceSelectSelected(false);
+    m_topBar->setInstanceSettingsSelected(false);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onForumPageBack);
+    m_pageAnimator->animateToIndex(static_cast<int>(PageIndex::ShimuPostDetailPage));
 }
 
 void MainWindow::initCommunitySkinPage()

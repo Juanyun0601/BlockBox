@@ -47,6 +47,7 @@
 
 #include "components/BackgroundWidget.h"
 #include "components/AppDialogBase.h"
+#include "components/EditionSwitchDialog.h"
 #include "components/NotificationManager.h"
 #include "components/SideBar.h"
 #include "components/SubNavPanel.h"
@@ -86,6 +87,7 @@
 #include "pages/LaunchDetailsPage.h"
 #include "pages/LoaderDetailPage.h"
 #include "pages/ResourcesPage.h"
+#include "pages/RustEditionPage.h"
 #include "pages/SettingsPage.h"
 #include "pages/TaskDetailPage.h"
 #include "pages/ModDownloadPage.h"
@@ -139,7 +141,6 @@
 #include "utils/content/ContentDownloader.h"
 #include "utils/modpack/ModpackDetector.h"
 #include "utils/modpack/ModpackImporter.h"
-#include "components/ProgressDialog.h"
 #include "utils/ClipboardMonitor.h"
 #include "utils/links/LinkRouter.h"
 #include "utils/PageTransitionAnimator.h"
@@ -155,6 +156,9 @@
 #include <QDragLeaveEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QPointer>
+
+#include <memory>
 
 namespace {
 // MultiMC net 层：单文件资源下载（镜像回退 + SHA1 校验 + .part 原子落盘）
@@ -187,6 +191,14 @@ void startResourceDownload(QObject *context, const QStringList &candidateUrls,
     }, Qt::SingleShotConnection);
     job->start();
 }
+
+/**
+ * @brief 在线整合包里「下载压缩包」在整条任务进度上占多少
+ *
+ * 一次安装只挂一条任务，压缩包只是前段，后面还要装游戏版本、加载器与模组，
+ * 剩下的百分比留给安装阶段接着走。
+ */
+constexpr int kModpackDownloadPercent = 15;
 
 /**
  * @brief 为在线整合包挑一个没被占用的实例名
@@ -344,23 +356,20 @@ MainWindow::MainWindow(QWidget *parent)
     m_topBar->setForumCardVisible(true);
     connect(m_topBar, &TopBar::forumNotificationsClicked, this, &MainWindow::onForumNotificationsClicked);
     connect(m_topBar, &TopBar::forumChatClicked, this, &MainWindow::onForumChatClicked);
-    // Connect game edition switch (Java版 / 基岩版)
-    // 基岩版属于实验性内容：未在设置中开启时，顶栏不显示版本切换入口
-    m_topBar->setEditionSwitchVisible(SettingsManager::instance()->isExperimentalBedrockEnabled());
-    connect(m_topBar, &TopBar::editionSwitched, this, [this](bool javaEdition) {
-        if (!SettingsManager::instance()->isExperimentalBedrockEnabled())
-            return;
-        m_topBar->setJavaEdition(javaEdition);
-        // 版本模式同步到侧边栏子导航/首页快捷入口/收藏夹存储/资源主页
-        applyBedrockEdition(!javaEdition);
-        NotificationManager::showInfo(this, javaEdition ? tr("已切换到 Java 版") : tr("已切换到基岩版"));
-    });
+    // Connect game edition switch (Java版 / 基岩版 / Rust版)
+    // 顶栏版本入口常驻：点一下弹出居中的版本选择窗口，三版都在里面选
+    connect(m_topBar, &TopBar::editionSwitchRequested, this, &MainWindow::openEditionSwitchDialog);
+    // 实验性版本在设置里被关掉时，若正停在该版本就切回 Java 版
     connect(SettingsManager::instance(), &SettingsManager::experimentalBedrockChanged, this, [this](bool enabled) {
-        m_topBar->setEditionSwitchVisible(enabled);
-        if (!enabled && !m_topBar->isJavaEdition()) {
-            m_topBar->setJavaEdition(true);
-            applyBedrockEdition(false);
+        if (!enabled && m_edition == GameEdition::Bedrock) {
             NotificationManager::showInfo(this, tr("已关闭基岩版实验性功能，已切回 Java 版"));
+            switchEdition(GameEdition::Java);
+        }
+    });
+    connect(SettingsManager::instance(), &SettingsManager::experimentalRustChanged, this, [this](bool enabled) {
+        if (!enabled && m_edition == GameEdition::Rust) {
+            NotificationManager::showInfo(this, tr("已关闭 Rust 版实验性功能，已切回 Java 版"));
+            switchEdition(GameEdition::Java);
         }
     });
 
@@ -1313,6 +1322,12 @@ void MainWindow::openInterfaceSettings()
 
 void MainWindow::onParentNavClicked(int parentIndex)
 {
+    // Rust 版预览里侧边栏是收起的，快捷键（Ctrl+1..）误触时仍停留在预览页
+    if (m_edition == GameEdition::Rust) {
+        showRustEditionPage();
+        return;
+    }
+
     // Reset back button to main
     disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
     connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
@@ -1748,6 +1763,12 @@ void MainWindow::onResourcesNavItemClicked(int index)
 
 void MainWindow::onBackToMain()
 {
+    // Rust 版预览：返回键停在本页，不把用户丢回 Java 版首页（要离开请点版本入口）
+    if (m_edition == GameEdition::Rust) {
+        showRustEditionPage();
+        return;
+    }
+
     // 社区页里还开着联机大厅子页面：顶栏返回先退回房间列表 / 社区，而不是直接回主页
     if (m_communityPage && m_stackedWidget
         && m_stackedWidget->currentWidget() == m_communityPage)
@@ -1812,6 +1833,12 @@ void MainWindow::onGameLaunchPageBackRequested()
 
 void MainWindow::onInstanceSelectClicked()
 {
+    // Rust 版预览下没有实例可选：停在预览页
+    if (m_edition == GameEdition::Rust) {
+        showRustEditionPage();
+        return;
+    }
+
     m_topBar->setAccountSelected(false);
     m_topBar->setInstanceSettingsSelected(false);
     m_topBar->setInstanceSelectSelected(true);
@@ -1825,6 +1852,12 @@ void MainWindow::onInstanceSelectClicked()
 
 void MainWindow::openInstanceAssistant()
 {
+    // Rust 版预览下没有实例助手：停在预览页
+    if (m_edition == GameEdition::Rust) {
+        showRustEditionPage();
+        return;
+    }
+
     // 基岩版模式：打开基岩版实例助手（首页/AI/快捷指令/联机/资源管理/设置）
     if (m_bedrockEdition) {
         BedrockInstanceManager *mgr = BedrockInstanceManager::instance();
@@ -3467,6 +3500,13 @@ bool MainWindow::ensureLaunchPrerequisites()
 
 void MainWindow::onLaunchGameClicked()
 {
+    // Rust 版：启动入口在版本页里（选实例后启动），这里只把页面带回来
+    if (m_edition == GameEdition::Rust) {
+        showRustEditionPage();
+        NotificationManager::showInfo(this, tr("在 Rust 版页面里选好实例后点「启动游戏」。"));
+        return;
+    }
+
     // 基岩版模式：走基岩版统一启动入口（不要求 Java 账户）
     if (m_bedrockEdition) {
         launchBedrockGame();
@@ -4895,6 +4935,100 @@ void MainWindow::applyBedrockEdition(bool bedrock)
     }
 }
 
+void MainWindow::openEditionSwitchDialog()
+{
+    // 已有一个弹窗时不叠第二个：安卓返回键只认最上层那一个
+    if (AppDialogBase::topMostVisibleDialog())
+        return;
+
+    GameEdition selected = m_edition;
+    if (!EditionSwitchDialog::choose(this, m_edition, &selected))
+        return;
+    switchEdition(selected);
+}
+
+void MainWindow::switchEdition(GameEdition edition)
+{
+    if (edition == m_edition)
+        return;
+
+    // 选中实验性版本即视为开启对应开关：省得用户再去设置里单独打开；
+    // 反过来在设置里关掉开关时，若正停在该版本会切回 Java 版
+    SettingsManager *settings = SettingsManager::instance();
+    if (edition == GameEdition::Bedrock && !settings->isExperimentalBedrockEnabled())
+        settings->setExperimentalBedrockEnabled(true);
+    if (edition == GameEdition::Rust && !settings->isExperimentalRustEnabled())
+        settings->setExperimentalRustEnabled(true);
+
+    applyEdition(edition);
+
+    switch (edition) {
+    case GameEdition::Java:
+        NotificationManager::showInfo(this, tr("已切换到 Java 版"));
+        break;
+    case GameEdition::Bedrock:
+        NotificationManager::showInfo(this, tr("已切换到基岩版（实验性功能）"));
+        break;
+    case GameEdition::Rust:
+        NotificationManager::showInfo(this, tr("已切换到 Rust 版（实验性预览）"));
+        break;
+    }
+}
+
+void MainWindow::applyEdition(GameEdition edition)
+{
+    const GameEdition previous = m_edition;
+    if (previous == edition)
+        return;
+
+    m_edition = edition;
+    // Rust 版暂无启动链路，其余逻辑按 Java 版兜底；基岩版沿用原来的布尔开关
+    m_bedrockEdition = (edition == GameEdition::Bedrock);
+    m_topBar->setEdition(edition);
+
+    if (edition == GameEdition::Rust) {
+        // 实验性预览：收起侧边栏与实例卡，主区域只留玩法说明和「切回 Java 版」
+        setSideBarVisible(false);
+        m_topBar->setGameCardVisible(false);
+        showRustEditionPage();
+        return;
+    }
+
+    // Java / 基岩版：沿用原来的导航、收藏夹、资源主页与设置页重建
+    applyBedrockEdition(m_bedrockEdition);
+
+    m_topBar->setGameCardVisible(true);
+    m_topBar->updateGameCardForEdition();
+
+    // 从 Rust 预览回来：把侧边栏放回，并从首页重新开始
+    if (previous == GameEdition::Rust) {
+        setSideBarVisible(true);
+        onParentNavClicked(0);
+    }
+}
+
+void MainWindow::showRustEditionPage()
+{
+    if (!m_rustEditionPage) {
+        m_rustEditionPage = new RustEditionPage(this);
+        m_stackedWidget->addWidget(m_rustEditionPage);
+        connect(m_rustEditionPage, &RustEditionPage::backToJavaRequested, this, [this]() {
+            switchEdition(GameEdition::Java);
+        });
+    }
+
+    m_rustEditionPage->refresh();
+
+    if (m_pageAnimator)
+        m_pageAnimator->animateToWidget(m_rustEditionPage);
+    else
+        m_stackedWidget->setCurrentWidget(m_rustEditionPage);
+
+    m_topBar->setTitle(tr("Rust 版"));
+    // 预览页没有上一层可回：返回键藏起来，离开版本靠顶栏版本入口
+    m_topBar->setBackButtonVisible(false);
+}
+
 void MainWindow::showBedrockContentPage(int classId)
 {
     if (!m_bedrockContentPage)
@@ -5577,6 +5711,31 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
     taskManager->updateTaskCurrentFile(taskId, fileName);
     taskManager->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
 
+    // 一次安装只占任务栏里的一条任务：下载压缩包、装游戏版本、装加载器、下模组
+    // 全部记在这一条上（版本下载不再自己建任务），所以也不再另弹一个进度窗。
+    // 取消统一走任务栏：压缩包还没下完就先记下，下载回来直接收尾；
+    // 已经进入安装阶段则交给导入器自己中止
+    auto cancelled = std::make_shared<bool>(false);
+    auto importerRef = std::make_shared<QPointer<modpack::ModpackImporter>>();
+    taskManager->bindTaskController(
+        taskId, this, [cancelled, importerRef, taskId](TaskControlAction action)
+    {
+        if (action != TaskControlAction::Cancel)
+            return false;
+
+        *cancelled = true;
+        if (modpack::ModpackImporter *importer = importerRef->data())
+        {
+            importer->abort();
+        }
+        else
+        {
+            // 压缩包还在下载：先把任务标成已取消，下载回来后不再往下装
+            DownloadTaskManager::instance()->cancelTask(taskId);
+        }
+        return true;
+    });
+
     // 镜像优先、官方兜底（大文件镜像能明显提速，镜像坏了自动回官方）
     QStringList candidates;
     const QString mirrored = McimHelper::rewriteFileUrl(versionFile.downloadUrl);
@@ -5585,14 +5744,24 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
     candidates << versionFile.downloadUrl;
 
     startResourceDownload(this, candidates, zipPath, versionFile.sha1,
-        [this, taskId, zipPath, fileName, modInfo, gameRoot](bool success)
+        [this, taskId, zipPath, fileName, modInfo, gameRoot, cancelled, importerRef](bool success)
         {
             auto *manager = DownloadTaskManager::instance();
+
+            // 用户在下压缩包的时候就点了取消：文件丢掉，任务保持「已取消」
+            if (*cancelled)
+            {
+                manager->cancelTask(taskId);
+                manager->unbindTaskController(taskId);
+                QFile::remove(zipPath);
+                return;
+            }
 
             if (!success)
             {
                 manager->updateTaskStatus(taskId, DownloadTaskStatus::Failed,
                                           tr("整合包下载失败"));
+                manager->unbindTaskController(taskId);
                 NotificationManager::showError(this,
                     tr("整合包 \"%1\" 下载失败，请检查网络后重试").arg(modInfo.name));
                 QFile::remove(zipPath);
@@ -5600,7 +5769,7 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
             }
 
             manager->updateTaskFileProgress(taskId, fileName, 1, 1);
-            manager->updateTaskProgressPercent(taskId, 100);
+            manager->updateTaskProgressPercent(taskId, kModpackDownloadPercent);
 
             // 下载回来的是压缩包，先认格式并读出游戏版本 / 加载器 / 模组清单
             const modpack::ModpackInfo info = modpack::ModpackDetector::parse(zipPath);
@@ -5608,6 +5777,7 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
             {
                 manager->updateTaskStatus(taskId, DownloadTaskStatus::Failed,
                                           tr("无法识别整合包"));
+                manager->unbindTaskController(taskId);
                 NotificationManager::showError(this,
                     tr("下载回来的文件不是可识别的整合包（缺少游戏版本等信息），无法安装"));
                 QFile::remove(zipPath);
@@ -5622,25 +5792,20 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
             importer->setModpackInfo(info);
             importer->setZipFilePath(zipPath);
             importer->setInstanceName(instanceName);
+            // 整段安装沿用任务栏里的这一条任务：进度接着下载那 15% 往后走
+            importer->setDownloadTaskId(taskId);
+            importer->setTaskProgressBase(kModpackDownloadPercent);
+            *importerRef = importer;
 
             manager->updateTaskStatus(taskId, DownloadTaskStatus::Downloading,
                                       tr("正在安装整合包: ") + instanceName);
-
-            // 安装各阶段（下载版本 / 装加载器 / 下模组 / 解压）同步到任务栏。
-            // 只同步阶段文案：安装进度由弹出的进度窗按 0~100 展示，
-            // 若也写回任务进度条，会把已经走完的下载进度拉回 0。
-            connect(importer, &modpack::ModpackImporter::installProgressChanged, this,
-                    [taskId](int percent, const QString &message)
-            {
-                Q_UNUSED(percent);
-                if (!message.isEmpty())
-                    DownloadTaskManager::instance()->updateTaskStep(taskId, message);
-            });
+            manager->updateTaskStep(taskId, tr("正在安装整合包: ") + instanceName);
 
             connect(importer, &Task::finished, this,
                     [this, importer, taskId, zipPath, instanceName]()
             {
                 auto *tasks = DownloadTaskManager::instance();
+                tasks->unbindTaskController(taskId);
                 if (importer->wasSuccessful())
                 {
                     tasks->updateTaskStage(taskId, DownloadStage::Completed, 100);
@@ -5670,18 +5835,20 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
                 importer->deleteLater();
             });
 
-            auto *progressDlg = new ProgressDialog(this);
-            progressDlg->setAttribute(Qt::WA_DeleteOnClose);
-            progressDlg->setSkipButton(true, tr("取消"));
-            progressDlg->showWithTask(importer);
+            importer->start();
         },
         [taskId, fileName](qint64 received, qint64 total)
         {
             auto *manager = DownloadTaskManager::instance();
+            // 已经取消 / 结束的任务不再挪进度条（压缩包可能还在后台把它下完）
+            if (manager->getTaskCopy(taskId).status != DownloadTaskStatus::Downloading)
+                return;
             manager->updateTaskFileProgress(taskId, fileName, received, total);
             if (total > 0)
             {
-                const int percent = qBound(0, static_cast<int>(received * 100 / total), 100);
+                // 压缩包只是整段安装的前 15%：后面还要装游戏版本、加载器与模组
+                const int percent = qBound(0, static_cast<int>(received * kModpackDownloadPercent / total),
+                                           kModpackDownloadPercent);
                 manager->updateTaskProgressPercent(taskId, percent);
             }
         });
@@ -6445,6 +6612,7 @@ void MainWindow::reloadShortcuts()
     {"search",          "Ctrl+F"},
     {"tasks",           "Ctrl+T"},
     {"instance_select", "Ctrl+E"},
+    {"edition_switch",  "Ctrl+Shift+E"},
     {"back",            "Esc"},
     {"home",            "Home"},
     {"toggle_maximize", "F11"},
@@ -6511,6 +6679,10 @@ void MainWindow::reloadShortcuts()
     else if (d.id == "instance_select")
     {
       connect(sc, &QShortcut::activated, this, &MainWindow::onInstanceSelectClicked);
+    }
+    else if (d.id == "edition_switch")
+    {
+      connect(sc, &QShortcut::activated, this, &MainWindow::openEditionSwitchDialog);
     }
     else if (d.id == "back")
     {

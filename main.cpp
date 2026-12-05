@@ -18,6 +18,7 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QDir>
+#include <QDirIterator>
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QInputMethod>
@@ -56,6 +57,8 @@
 #include "utils/CrashReporter.h"
 #include "utils/ForumAccountService.h"
 #include "utils/GameLauncher.h"
+#include "utils/JavaScanWorker.h"
+#include "utils/harmony/HarmonyJvmHost.h"
 #include "utils/LanguageManager.h"
 #include "utils/LauncherLogger.h"
 #include "utils/LowConfigMode.h"
@@ -410,6 +413,7 @@ void bbStartupTrace(const QString &line, bool truncate = false)
         << QStringLiteral("  ") << line << QLatin1Char('\n');
 }
 
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -456,6 +460,7 @@ int main(int argc, char *argv[])
 
     QApplication a(argc, argv);
     bbStartupTrace(QStringLiteral("QApplication 已创建"));
+
 
     // 设置应用程序图标
     a.setWindowIcon(QIcon(":/Images/icon.ico"));
@@ -666,6 +671,9 @@ int main(int argc, char *argv[])
     qDebug() << "[App]" << "资源路径：" << QDir::searchPaths(":");
     QDir resourceDir(":/translations");
     qDebug() << "[App]" << "资源中的翻译文件：" << resourceDir.entryList();
+
+    // 注意：这里曾经有个「进程内 JVM 自检」调试钩子，会先建一个虚拟机再销毁。
+    // 一个进程只能建一次 JVM，它会把真正的游戏启动顶掉（实测返回 -1），已经删掉。
     
     // 创建主窗口（但不显示，等待异步初始化完成）
     startupWidget->updateProgress(20, QCoreApplication::translate("MainWindow", "正在创建主窗口..."));
@@ -772,6 +780,17 @@ int main(int argc, char *argv[])
             PerformanceMonitor::instance()->endMeasurement("应用启动");
             CrashReporter::instance()->setAppPhase(QCoreApplication::translate("MainWindow", "运行中"));
             bbStartupTrace(QStringLiteral("主窗口已显示"));
+
+#if defined(Q_OS_ANDROID)
+            // 调试钩子：数据目录里放 auto_launch_game.flag 时，主窗口出来后自动点一次
+            // 「启动游戏」。没有人在场也能反复验证启动链路（真机自动化点击不可靠）。
+            if (QFileInfo::exists(Platform::getDataDirectory()
+                                  + QStringLiteral("/auto_launch_game.flag"))) {
+                QTimer::singleShot(6000, &w, [&w]() {
+                    QMetaObject::invokeMethod(&w, "onLaunchGameClicked", Qt::DirectConnection);
+                });
+            }
+#endif
 
             // 首次使用（以及本次更新后第一次打开）先确认使用协议与隐私政策。
             // 只有用户明确点「不同意并退出」才退出软件：安卓上点图标启动的那一下

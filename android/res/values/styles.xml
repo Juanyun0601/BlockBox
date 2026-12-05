@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+    <!-- 主题公共部分：全屏、无标题栏、白底。挖孔模式不写在这里，
+         因为不同 Android 版本认的值不一样（见下面两个 AppTheme）。 -->
+    <style name="AppTheme.Base" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:windowNoTitle">true</item>
         <!-- 启动即全屏：主界面是沉浸式的，这里让状态栏在第一帧就不出现，
@@ -9,8 +11,14 @@
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowContentOverlay">@null</item>
         <item name="android:backgroundDimEnabled">true</item>
-        <!-- 横屏下延伸进刘海/挖孔区：默认模式会在挖孔一侧留一条黑边
-             （1080p 屏上约 136px 宽），主界面本身是全屏沉浸式，直接铺满 -->
-        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+    </style>
+
+    <!-- Android 10 及以下：只能用 shortEdges(1)。
+         这里绝不能写 always(3)：那个值 Android 11 才认识，Android 10 的
+         PhoneWindow.generateLayout() 拿到 3 会直接抛
+         UnsupportedOperationException: Unknown windowLayoutInDisplayCutoutMode: 3，
+         表现就是点开应用瞬间闪退回桌面。 -->
+    <style name="AppTheme" parent="AppTheme.Base">
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

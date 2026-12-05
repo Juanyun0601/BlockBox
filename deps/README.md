@@ -41,9 +41,14 @@
 
 ## 安装位置
 
-- `kind: "java"` → `<应用数据目录>/BlockBox/java/<id>`，启动器扫描 Java 时会把这里每个
+- `kind: "java"` → `<应用内部目录>/BlockBox/java/<id>`，启动器扫描 Java 时会把这里每个
   子目录都当作候选运行时（要求存在 `bin/java`）。
-- `kind: "runtime"` → `<应用数据目录>/BlockBox/runtime/<id>`。
+- `kind: "runtime"` → `<应用内部目录>/BlockBox/runtime/<id>`。
+
+> **安卓必须装内部目录**（`/data/user/0/<包名>/files`）：放 `/storage/emulated/0`
+> （包括应用专属外部目录）时，`libjvm.so` 会被 linker 的 namespace 拦住，
+> dlopen 直接报 `is not accessible for namespace "classloader-namespace"`。
+> 真机（HONOR X10 / Android 10）实测过：同一份 JRE 在外部目录起不来、搬到内部目录立刻成功。
 
 安装完成后会在目录里写入 `.blockbox-dependency.json` 记录版本，卸载或更新都以它为准。
 安装时会自动给 `bin/` 下的文件补上可执行权限。
@@ -57,15 +62,18 @@
    大小与清单一致（发布前检查里也会自动跑）。
 4. 提交到 `main` 分支，用户下次检查更新时就会看到这一项可安装/可更新。
 
-## 已知限制（为什么现在 `available` 全是 false）
+打包工具：鸿蒙用 `deps/pack_harmony_jdk.ps1`，安卓用 `deps/pack_android_jre.ps1`
+（都只认 `.tar.gz` / `.zip`，启动器自带的解压没有 xz 支持）。
 
-Java 版 Minecraft 需要真正的 JVM 才能运行，而手机端现在还没有可用的运行环境：
+## 已知限制
 
-- **安卓 10 及以上禁止从应用数据目录执行二进制**，所以「下载一个 `bin/java` 再 `exec`」这条路
-  在真机上走不通，需要配套的 JNI 方案（用 `JNI_CreateJavaVM` 加载 `libjvm.so`，
-  参考 PojavLauncher / Fold Craft Launcher 的做法），启动器目前还没有这部分代码。
+- **安卓**：不能 exec 应用数据目录里的二进制（Android 10+ 的 W^X 限制），所以走的是
+  **进程内 JVM**——dlopen `lib/jvm` 的 `libjvm.so` + `JNI_CreateJavaVM`，实现在
+  `utils/harmony/HarmonyJvmHost.cpp`（鸿蒙与安卓共用）。这条路已在 HONOR X10
+  （Android 10 / arm64-v8a）真机上验证：`java.version = 1.8.0_272`、`os.arch = aarch64`。
+- **还差的一块：图形层**。MC 需要 GLFW 窗口 + 桌面 OpenGL 3.x，安卓只有 GLES；
+  要把画布从启动器窗口交给游戏，还需要一套 EGL 版 GLFW（glfw-boat）、GL 翻译层
+  （gl4es / MobileGlues）和 LWJGL3 的安卓原生库。所以清单里运行时可以先放出来，
+  但「点启动真进游戏」还要等这一层接通。
 - **鸿蒙**是 OpenHarmony 的 musl 环境，必须使用专门构建的 ohos JDK，不能直接用安卓或桌面 Linux 的 JDK。
 
-也就是说，清单、下载、解压、扫描这条链路已经就绪，缺的是「能在手机上真正跑起来的运行时
-+ JNI 加载」。在补齐之前，清单里一律写 `available: false` 并给出说明，客户端会如实告诉用户
-「官方包尚未发布」，不再让用户点了安装按钮只看到一句失败提示。

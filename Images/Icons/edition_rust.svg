@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <!-- Rust 版：锈铁块（与 Java 草方块、基岩石块同一套斜二测方块造型，锈橙配色 + 铆钉） -->
+  <path d="M4 9.2L12 4.4l8 4.8-8 4.8-8-4.8z" fill="#FB923C"/>
+  <path d="M4 9.2l8 4.8v5.6L4 14.8V9.2z" fill="#C2410C"/>
+  <path d="M20 9.2l-8 4.8v5.6l8-4.8V9.2z" fill="#9A3412"/>
+  <path d="M4 9.2l8 4.8 8-4.8" stroke="#7C2D12" stroke-width="0.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+  <circle cx="8" cy="12.6" r="0.85" fill="#7C2D12" opacity="0.5"/>
+  <circle cx="16" cy="12.6" r="0.85" fill="#7C2D12" opacity="0.5"/>
+  <circle cx="12" cy="15.4" r="0.85" fill="#7C2D12" opacity="0.45"/>
+</svg>

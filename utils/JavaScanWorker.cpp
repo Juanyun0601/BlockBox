@@ -19,12 +19,18 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QSysInfo>
 
 #ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#endif
+
+#if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+// 鸿蒙 / 安卓都不能 exec 应用私有目录里的 java，验证改走文件级校验
+#include "utils/harmony/HarmonyJavaProbe.h"
 #endif
 
 // 全盘深扫的最大目录深度（防止病态嵌套拖垮扫描）
@@ -135,6 +141,11 @@ QList<QPair<QString, QString>> JavaScanWorker::runQuickScan()
     scanVendorDirectories(results);
     if (isCancelled()) return results;
     scanLauncherRuntimes(results);
+#if defined(Q_OS_ANDROID)
+    if (isCancelled()) return results;
+    // 其他安卓启动器（FCL / Zalith）里已经装好的 Java 也一并认出来
+    scanOtherAndroidLaunchers(results);
+#endif
     return results;
 }
 
@@ -226,6 +237,16 @@ void JavaScanWorker::tryAddJavaDetailed(const QString& dirPath, QList<JavaInstal
 
 QString JavaScanWorker::detectJavaArch(const QString& javaPath)
 {
+#if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+    // 移动端不能 exec java；按本机 CPU 给结论（鸿蒙生态里的 ohos JDK 只有 aarch64）
+    Q_UNUSED(javaPath);
+#if defined(HARMONY_OS)
+    return QStringLiteral("aarch64");
+#else
+    return QSysInfo::currentCpuArchitecture();
+#endif
+#endif
+
     QString lower = javaPath.toLower();
 
     // 从路径中推断架构
@@ -877,8 +898,60 @@ void JavaScanWorker::scanLauncherRuntimes(QList<QPair<QString, QString>>& outRes
     if (!appDataLoc.isEmpty())
         scanJavaLibraryDir(appDataLoc + "/java", outResults);
 
+#if defined(Q_OS_ANDROID)
+    // ── 4. 安卓：运行环境装在应用内部目录的 BlockBox/java/<id> 下 ──
+    // 外部存储（/storage/emulated/0）里的 .so 会被 linker 的 namespace 拒绝，
+    // 进程内 JVM 根本 dlopen 不了，所以一键安装与扫描都只认内部目录这一份。
+    if (!appDataLoc.isEmpty())
+        scanJavaLibraryDir(appDataLoc + "/BlockBox/java", outResults);
+#endif
+
     qDebug() << "[JavaScanWorker] 启动器运行时扫描完成，累计发现" << outResults.size() << "个 Java";
 }
+
+#if defined(Q_OS_ANDROID)
+// 其他安卓启动器的 Java 目录（公共存储 / 外部数据目录里的那份）：
+// 用户往往已经在 FCL、Zalith（ZL2）里装过一次运行环境，能复用就不用重复下几百 MB。
+// 各家版本目录层级不统一，所以按深度递归找 <...>/bin/java，而不是写死某一种布局。
+void JavaScanWorker::scanOtherAndroidLaunchers(QList<QPair<QString, QString>>& outResults)
+{
+    const QString storageRoot =
+        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (storageRoot.isEmpty()) return;
+
+    const QStringList roots = {
+        storageRoot + "/FCL",
+        storageRoot + "/ZalithLauncher",
+        storageRoot + "/ZL2",
+        storageRoot + "/Android/data/com.tungsten.fcl/files",
+        storageRoot + "/Android/data/com.movtery.zalithlauncher/files",
+        storageRoot + "/Android/data/com.movtery.zalithlauncher2/files",
+        storageRoot + "/Android/data/com.movtery.zalithlauncher.v2/files",
+    };
+    for (const QString& root : roots) {
+        if (isCancelled()) return;
+        scanJavaTree(root, outResults, 0, 4);
+    }
+}
+
+void JavaScanWorker::scanJavaTree(const QString& root, QList<QPair<QString, QString>>& outResults,
+                                  int depth, int maxDepth)
+{
+    if (isCancelled() || depth > maxDepth) return;
+
+    QDir dir(root);
+    if (!dir.exists()) return;
+
+    // 当前目录本身可能就是一套 Java（根目录下直接有 bin/java）
+    tryAddJava(root + "/bin", outResults);
+
+    const QFileInfoList subs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo& sub : subs) {
+        if (isCancelled()) return;
+        scanJavaTree(sub.absoluteFilePath(), outResults, depth + 1, maxDepth);
+    }
+}
+#endif  // Q_OS_ANDROID
 
 // ────────────────────────────────────────────────────────────
 // 主入口：快速检测 → 全盘深扫（总是执行并合并，保证自定义路径也能找到）
@@ -930,6 +1003,9 @@ void JavaScanWorker::doScan()
     if (!isCancelled()) scanRegistry(allResults);
     if (!isCancelled()) scanVendorDirectories(allResults);
     if (!isCancelled()) scanLauncherRuntimes(allResults);
+#if defined(Q_OS_ANDROID)
+    if (!isCancelled()) scanOtherAndroidLaunchers(allResults);
+#endif
 
     int totalFound = allResults.size();
 
@@ -1254,6 +1330,17 @@ bool JavaScanWorker::isVersionLikeDirectory(const QString& dirName) const
 
 bool JavaScanWorker::validateJavaPath(const QString& path, QString& outVersion)
 {
+#if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+    // 鸿蒙 / 安卓不允许 exec 应用数据目录里的二进制：`java -version` 跑不通，
+    // 改用和进程内 JVM 宿主一致的文件级判据，否则扫到的 JDK 会被全部误判为无效
+    QString version;
+    if (bb::harmony::ValidateJavaOnHarmony(path, &version)) {
+        outVersion = version;
+        return true;
+    }
+    return false;
+#endif
+
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
     process.start(path, {"-version"});
@@ -1301,6 +1388,22 @@ bool JavaScanWorker::validateJavaPathDetailed(const QString& path, JavaInstallIn
 {
     outInfo.path = path;
     outInfo.valid = false;
+
+#if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+    // 同 validateJavaPath：移动端不 exec，只做文件级校验；架构按本机 CPU 给结论
+    QString version;
+    if (bb::harmony::ValidateJavaOnHarmony(path, &version)) {
+        outInfo.version = version;
+#if defined(HARMONY_OS)
+        outInfo.arch = QStringLiteral("aarch64");
+#else
+        outInfo.arch = QSysInfo::currentCpuArchitecture();
+#endif
+        outInfo.valid = true;
+        return true;
+    }
+    return false;
+#endif
 
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);

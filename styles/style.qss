@@ -253,15 +253,23 @@ QWidget#editionCard:hover {
     border-color: rgba(16, 185, 129, 0.55);
 }
 
-QWidget#editionCard[javaEdition="false"] {
+QWidget#editionCard[edition="bedrock"] {
     border-color: rgba(6, 182, 212, 0.4);
 }
 
-QWidget#editionCard[javaEdition="false"]:hover {
+QWidget#editionCard[edition="bedrock"]:hover {
     border-color: rgba(6, 182, 212, 0.55);
 }
 
-/* 版本切换卡片 �?光晕层（Java 翠绿渐变�?*/
+QWidget#editionCard[edition="rust"] {
+    border-color: rgba(234, 88, 12, 0.42);
+}
+
+QWidget#editionCard[edition="rust"]:hover {
+    border-color: rgba(234, 88, 12, 0.6);
+}
+
+/* 版本入口光晕层（Java 翠绿 / 基岩青 / Rust 锈橙） */
 QLabel#editionGlowJava {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 rgba(16, 185, 129, 0.16),
@@ -269,7 +277,6 @@ QLabel#editionGlowJava {
     border-radius: 12px;
 }
 
-/* 版本切换卡片 �?光晕层（基岩青色渐变�?*/
 QLabel#editionGlowBedrock {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 rgba(6, 182, 212, 0.16),
@@ -277,7 +284,13 @@ QLabel#editionGlowBedrock {
     border-radius: 12px;
 }
 
-/* 版本切换卡片 �?Java 版文字（深绿�?*/
+QLabel#editionGlowRust {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(234, 88, 12, 0.16),
+        stop:1 rgba(234, 88, 12, 0.02));
+    border-radius: 12px;
+}
+
 QLabel#editionJavaText {
     background-color: transparent;
     font-size: 13px;
@@ -285,7 +298,6 @@ QLabel#editionJavaText {
     color: #047857;
 }
 
-/* 版本切换卡片 �?基岩版文字（深青�?*/
 QLabel#editionBedrockText {
     background-color: transparent;
     font-size: 13px;
@@ -293,23 +305,32 @@ QLabel#editionBedrockText {
     color: #0E7490;
 }
 
-/* 版本切换卡片 �?文字裁剪容器 */
-QScrollArea#editionTextWrap {
+QLabel#editionRustText {
+    background-color: transparent;
+    font-size: 13px;
+    font-weight: 600;
+    color: #C2410C;
+}
+
+QWidget#editionTextWrap {
     background-color: transparent;
     border: none;
 }
 
-/* 版本切换卡片 �?状态圆点（Java 翠绿�?*/
 QLabel#editionDot {
     background-color: #10B981;
     border: 2px solid rgba(16, 185, 129, 0.22);
     border-radius: 4px;
 }
 
-/* 版本切换卡片 �?状态圆点（基岩青） */
-QLabel#editionDot[javaEdition="false"] {
+QLabel#editionDot[edition="bedrock"] {
     background-color: #06B6D4;
     border: 2px solid rgba(6, 182, 212, 0.22);
+}
+
+QLabel#editionDot[edition="rust"] {
+    background-color: #EA580C;
+    border: 2px solid rgba(234, 88, 12, 0.24);
 }
 
 /* 顶栏游戏卡片 �?玻璃态近�?*/
@@ -19285,4 +19306,120 @@ QLabel#memoryOptimizeResult {
     color: @SUCCESS@;
     font-size: 12px;
     font-weight: 600;
+}
+/* ============================================================
+ * 版本选择弹窗（EditionSwitchDialog）与 Rust 版预览页
+ * ============================================================ */
+/* 弹窗里的版本卡：整张卡可点，悬停/当前用途各一套描边 */
+QPushButton#editionOptionCard {
+    background-color: @BG_MUTED@;
+    border: 1px solid @BORDER@;
+    border-radius: 14px;
+    text-align: left;
+    padding: 0;
+}
+
+QPushButton#editionOptionCard:hover {
+    background-color: @BG_HOVER@;
+    border: 1px solid @BORDER_STRONG@;
+}
+
+QPushButton#editionOptionCard:focus {
+    outline: none;
+    border: 1px solid @BORDER_STRONG@;
+}
+
+QPushButton#editionOptionCard[current="true"] {
+    background-color: @PRIMARY_RGBA_12@;
+    border: 1px solid @PRIMARY@;
+}
+
+QPushButton#editionOptionCard[current="true"]:hover {
+    background-color: @PRIMARY_RGBA_18@;
+    border: 1px solid @PRIMARY@;
+}
+
+QLabel#editionOptionName {
+    background: transparent;
+    border: none;
+    color: @TEXT_PRIMARY@;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QLabel#editionOptionDesc {
+    background: transparent;
+    border: none;
+    color: @TEXT_TERTIARY@;
+    font-size: 12px;
+}
+
+QLabel#editionOptionAction {
+    background: transparent;
+    border: none;
+    color: @ACCENT_TEXT@;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/* 版本卡右侧状态徽标 */
+QLabel#editionBadgeCurrent {
+    background-color: @PRIMARY_RGBA_16@;
+    color: @PRIMARY_TEXT@;
+    border-radius: 8px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#editionBadgeWarn {
+    background-color: @WARNING_BG@;
+    color: @WARNING_TEXT@;
+    border-radius: 8px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#editionBadgeMuted {
+    background-color: @BG_MUTED@;
+    color: @TEXT_SECONDARY@;
+    border: 1px solid @BORDER@;
+    border-radius: 8px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#editionDialogHint {
+    background: transparent;
+    border: none;
+    color: @TEXT_TERTIARY@;
+    font-size: 12px;
+}
+
+/* Rust 版预览页 */
+QLabel#editionInfoTitle {
+    background: transparent;
+    border: none;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#editionInfoText {
+    background: transparent;
+    border: none;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+QLabel#editionPlatformHint {
+    background-color: @INFO_BG_SOFT@;
+    border: 1px solid @INFO_BORDER_LIGHT@;
+    border-radius: 10px;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+    padding: 10px 12px;
 }

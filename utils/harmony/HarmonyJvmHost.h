@@ -8,7 +8,8 @@
  * 本文件只依赖 C++ 标准库与 libdl，不依赖 Qt，方便单独交叉编译和单元测试；
  * 与启动器界面的接线放在 Qt 侧完成。
  *
- * 编译期只在 HARMONY_OS 下参与构建（BlockBox.pro 控制），其它平台编译成空实现。
+ * 鸿蒙与安卓都禁止从应用数据目录 exec 二进制，所以两端共用这套「进程内 JVM」实现；
+ * 其它平台编译成空实现（IsSupported() 返回 false）。
  */
 #ifndef BB_HARMONY_JVM_HOST_H
 #define BB_HARMONY_JVM_HOST_H
@@ -29,6 +30,9 @@ struct JvmLaunchSpec {
     std::vector<std::string> vmOptions;  // 额外 JVM 参数（-D / -X 开头）
     int maxHeapMb = 1024;                // 默认堆上限，实际由实例设置覆盖
     std::string nativesDir;              // -Djava.library.path
+    // 安卓上启动行里混着不少「启动器级」参数（-p / --module-path 之类），
+    // JNI 建虚拟机时不认识它们，严格模式会直接返回 -1。置 true 让 JVM 忽略不认识的选项。
+    bool ignoreUnrecognizedOptions = false;
     // JVM 建好、主类还没跑之前回调一次：界面可以在这里把状态切成「运行中」
     std::function<void()> onJvmCreated;
 };
@@ -57,6 +61,10 @@ public:
 
     // 检查一个 JDK 目录是否完整（不建 VM，只做文件级校验），返回空串表示通过
     static std::string ValidateJdkTree(const std::string& jdkRoot);
+
+    // 一次性自检：建 VM、读几条版本属性、销毁 VM，不跑任何主类。
+    // 手机端「检测运行环境」用它确认 libjvm 能不能在本进程里起来。
+    JvmHostReport Probe(const std::string& jdkRoot);
 
     // 建 VM 并同步执行 main；返回后 VM 仍在运行（游戏自己的线程还在跑时不要 Stop）
     JvmHostReport Start(const JvmLaunchSpec& spec);

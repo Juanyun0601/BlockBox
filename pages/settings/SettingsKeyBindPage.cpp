@@ -174,7 +174,7 @@ QVector<KeyBindItem> SettingsKeyBindPage::defaultBindings()
     {"install_instance",tr("安装新实例"),    "Ctrl+I", "Ctrl+I"},
     {"instance_manage",tr("实例管理"),       "Ctrl+M", "Ctrl+M"},
     {"refresh",        tr("刷新"),           "F5",     "F5"},
-    {"edition_switch", tr("切换Java/基岩版"), "Ctrl+Shift+E", "Ctrl+Shift+E"},
+    {"edition_switch", tr("切换游戏版本"), "Ctrl+Shift+E", "Ctrl+Shift+E"},
   };
 }
 

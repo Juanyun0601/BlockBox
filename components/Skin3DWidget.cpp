@@ -144,10 +144,18 @@ Skin3DWidget::Skin3DWidget(QWidget* parent)
   // 避免放在滚动区里时拖动旋转被当作滚动内容吞掉
   setProperty("flickScrollExempt", true);
 
-  // 请求 OpenGL 3.3 Core Profile
+  // 请求 OpenGL 3.3 Core Profile（桌面）；移动端只有 OpenGL ES，请求 3.3 Core
+  // 会让 EGL 直接失败（EGL_BAD_MATCH），表现为 3D 预览空白 + 日志刷爆
+  // "QOpenGLWidget: Failed to create context"，所以手机上改要 GLES 3.0。
   QSurfaceFormat fmt;
+#if defined(BLOCKBOX_GLES)
+  fmt.setRenderableType(QSurfaceFormat::OpenGLES);
+  fmt.setVersion(3, 0);
+  fmt.setProfile(QSurfaceFormat::NoProfile);
+#else
   fmt.setVersion(3, 3);
   fmt.setProfile(QSurfaceFormat::CoreProfile);
+#endif
   fmt.setDepthBufferSize(24);
   fmt.setSamples(4); // 4x MSAA 抗锯齿
   setFormat(fmt);
@@ -1785,6 +1793,15 @@ void Skin3DWidget::wheelEvent(QWheelEvent* e)
 // ============================================================
 void Skin3DWidget::onAnimTick()
 {
+  // 拿不到 GL 上下文（手机端初始化失败、窗口还没就绪等）时不要再驱动重绘：
+  // 每次 update() 都会让 Qt 重试创建上下文，失败一次刷一行日志，UI 线程也会被拖住，
+  // 表现出来就是整个界面点不动。这里直接停掉动画定时器。
+  if (!context() || !context()->isValid())
+  {
+    m_animTimer.stop();
+    return;
+  }
+
   // 模型动作/姿势动画：非待机（且非 Paint 编辑模式）时驱动关节旋转
   if (m_pose != SkinPose::Idle && !(m_interactionMode == InteractionMode::Paint && m_document))
   {

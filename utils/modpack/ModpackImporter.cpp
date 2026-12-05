@@ -8,6 +8,7 @@
 #include "ModpackImporter.h"
 #include "../SettingsManager.h"
 #include "../VersionDownloader.h"
+#include "../DownloadTaskManager.h"
 #include "../download/DownloadMirrors.h"
 #include "../net/Download.h"
 #include "../net/ChecksumValidator.h"
@@ -421,6 +422,23 @@ void ModpackImporter::installVersion()
       failInstall(tr("已取消"));
     });
 
+  // 版本下载期间任务栏那条「安装整合包」任务也要动起来：把版本文档/依赖库/
+  // 资源文件的字节进度换算进这条任务的安装区间（安装刻度 0~30% 那一段）
+  if (!m_downloadTaskId.isEmpty())
+  {
+    connect(vd, &VersionDownloader::downloadProgressUpdated, this,
+      [this](qint64 received, qint64 total)
+      {
+        if (total <= 0 || m_downloadTaskId.isEmpty())
+          return;
+        const int bandEnd = m_taskProgressBase + (100 - m_taskProgressBase) * 30 / 100;
+        const int span = bandEnd - m_taskProgressBase;
+        const int percent = m_taskProgressBase
+                            + static_cast<int>(span * qBound<qint64>(0, received, total) / total);
+        DownloadTaskManager::instance()->updateTaskProgressPercent(m_downloadTaskId, percent);
+      });
+  }
+
   if (m_useLoader)
   {
     // 有加载器：原版基准必须落到 <游戏根>/versions/<mcVer>（加载器安装器在此基础上
@@ -430,12 +448,13 @@ void ModpackImporter::installVersion()
                            .entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     vd->downloadVanillaTo(m_info.gameVersion,
                           m_gameRoot + "/versions/" + m_info.gameVersion,
-                          m_instanceName);
+                          m_instanceName, QStringList(), m_downloadTaskId.isEmpty());
   }
   else
   {
     // 无加载器：原版直接落进实例目录，JSON 落成 <实例名>.json，实例列表可见可启动
-    vd->downloadVanillaTo(m_info.gameVersion, m_instancePath, m_instanceName);
+    vd->downloadVanillaTo(m_info.gameVersion, m_instancePath, m_instanceName,
+                          QStringList(), m_downloadTaskId.isEmpty());
   }
 }
 
@@ -1392,12 +1411,31 @@ void ModpackImporter::emitStage(const QString& stage)
 {
   emit stageChanged(stage);
   setStatus(stage);
+  if (!m_downloadTaskId.isEmpty())
+    DownloadTaskManager::instance()->updateTaskStep(m_downloadTaskId, stage);
 }
 
 void ModpackImporter::emitProgress(int percent, const QString& message)
 {
   emit installProgressChanged(percent, message);
   setProgress(percent, 100);
+  reportTaskProgress(percent, message);
+}
+
+void ModpackImporter::reportTaskProgress(int percent, const QString& message)
+{
+  if (m_downloadTaskId.isEmpty())
+    return;
+
+  // 安装阶段的 0~100 只是整条任务里的一段：前面可能已经下载过整合包压缩包
+  const int span = 100 - m_taskProgressBase;
+  const int mapped = m_taskProgressBase
+                     + span * qBound(0, percent, 100) / 100;
+
+  DownloadTaskManager* tasks = DownloadTaskManager::instance();
+  tasks->updateTaskProgressPercent(m_downloadTaskId, mapped);
+  if (!message.isEmpty())
+    tasks->updateTaskStep(m_downloadTaskId, message);
 }
 
 QString ModpackImporter::getCurseForgeDownloadUrl(const QString& projectId,

@@ -234,16 +234,18 @@ bool TopBar::eventFilter(QObject *watched, QEvent *event)
     // 版本切换卡片：光晕层随卡片尺寸同步
     if (watched == m_editionCard && event->type() == QEvent::Resize) {
         QResizeEvent *re = static_cast<QResizeEvent *>(event);
-        if (m_editionGlowJava)    m_editionGlowJava->setGeometry(0, 0, re->size().width(), re->size().height());
-        if (m_editionGlowBedrock) m_editionGlowBedrock->setGeometry(0, 0, re->size().width(), re->size().height());
+        for (int i = 0; i < 3; ++i) {
+            if (m_editionGlows[i])
+                m_editionGlows[i]->setGeometry(0, 0, re->size().width(), re->size().height());
+        }
         return false;
     }
 
-    // 版本切换卡片：点击卡片任意区域（含子控件）触发切换
+    // 版本切换卡片：点击卡片任意区域（含子控件）弹出居中的版本选择窗口
     if (event->type() == QEvent::MouseButtonRelease && m_editionCard
         && (watched == m_editionCard
             || (watched->isWidgetType() && m_editionCard->isAncestorOf(static_cast<QWidget *>(watched))))) {
-        emit editionSwitched(!m_isJavaEdition);
+        emit editionSwitchRequested();
         return true;
     }
 
@@ -293,94 +295,82 @@ QWidget* TopBar::createEditionCard()
     card->setObjectName("editionCard");
     card->setFixedHeight(40);
     card->setCursor(Qt::PointingHandCursor);
-    card->setProperty("javaEdition", true);
+    card->setProperty("edition", GameEditionInfo::key(m_edition));
+    card->setToolTip(tr("切换游戏版本（Java版 / 基岩版 / Rust版）"));
+    card->setAccessibleName(tr("切换游戏版本"));
     card->installEventFilter(this);
 
-    // 光晕层（绝对定位铺满卡片，先创建 → 绘制于内容层之下）
-    m_editionGlowJava = new QLabel(card);
-    m_editionGlowJava->setObjectName("editionGlowJava");
-    m_editionGlowJava->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_editionGlowJava->setGeometry(0, 0, 1, 1);
-    m_glowJavaOpacity = new QGraphicsOpacityEffect(m_editionGlowJava);
-    m_glowJavaOpacity->setOpacity(1.0);
-    m_editionGlowJava->setGraphicsEffect(m_glowJavaOpacity);
-
-    m_editionGlowBedrock = new QLabel(card);
-    m_editionGlowBedrock->setObjectName("editionGlowBedrock");
-    m_editionGlowBedrock->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_editionGlowBedrock->setGeometry(0, 0, 1, 1);
-    m_glowBedrockOpacity = new QGraphicsOpacityEffect(m_editionGlowBedrock);
-    m_glowBedrockOpacity->setOpacity(0.0);
-    m_editionGlowBedrock->setGraphicsEffect(m_glowBedrockOpacity);
+    // 三种版本的主色光晕层（绝对定位铺满卡片，先创建 → 绘制于内容层之下）
+    const char *glowNames[3] = { "editionGlowJava", "editionGlowBedrock", "editionGlowRust" };
+    for (int i = 0; i < 3; ++i) {
+        QLabel *glow = new QLabel(card);
+        glow->setObjectName(QString::fromLatin1(glowNames[i]));
+        glow->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        glow->setGeometry(0, 0, 1, 1);
+        auto *opacity = new QGraphicsOpacityEffect(glow);
+        opacity->setOpacity(i == static_cast<int>(m_edition) ? 1.0 : 0.0);
+        glow->setGraphicsEffect(opacity);
+        m_editionGlows[i] = glow;
+        m_editionGlowOpacities[i] = opacity;
+    }
 
     QHBoxLayout *layout = new QHBoxLayout(card);
     layout->setContentsMargins(8, 4, 10, 4);
     layout->setSpacing(7);
 
-    // 图标区：Java（草方块）与基岩（石块）两个 QLabel 叠放
+    // 图标区：草方块 / 石块 / 锈铁块三个图标叠放，切换时交叉淡入淡出
     QWidget *iconWrap = new QWidget(card);
     iconWrap->setObjectName("editionIconWrap");
     iconWrap->setFixedSize(18, 18);
     iconWrap->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
-    m_editionJavaIcon = new QLabel(iconWrap);
-    m_editionJavaIcon->setObjectName("editionJavaIcon");
-    m_editionJavaIcon->setFixedSize(18, 18);
-    m_editionJavaIcon->setGeometry(0, 0, 18, 18);
-    m_editionJavaIcon->setPixmap(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/edition_java.svg").pixmap(18, 18));
-    m_javaIconOpacity = new QGraphicsOpacityEffect(m_editionJavaIcon);
-    m_javaIconOpacity->setOpacity(1.0);
-    m_editionJavaIcon->setGraphicsEffect(m_javaIconOpacity);
-
-    m_editionBedrockIcon = new QLabel(iconWrap);
-    m_editionBedrockIcon->setObjectName("editionBedrockIcon");
-    m_editionBedrockIcon->setFixedSize(18, 18);
-    m_editionBedrockIcon->setGeometry(0, 0, 18, 18);
-    m_editionBedrockIcon->setPixmap(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/edition_bedrock.svg").pixmap(18, 18));
-    m_bedrockIconOpacity = new QGraphicsOpacityEffect(m_editionBedrockIcon);
-    m_bedrockIconOpacity->setOpacity(0.0);
-    m_editionBedrockIcon->setGraphicsEffect(m_bedrockIconOpacity);
+    const char *iconNames[3] = { "editionJavaIcon", "editionBedrockIcon", "editionRustIcon" };
+    const GameEdition editions[3] = {
+        GameEdition::Java, GameEdition::Bedrock, GameEdition::Rust
+    };
+    for (int i = 0; i < 3; ++i) {
+        QLabel *icon = new QLabel(iconWrap);
+        icon->setObjectName(QString::fromLatin1(iconNames[i]));
+        icon->setFixedSize(18, 18);
+        icon->setGeometry(0, 0, 18, 18);
+        icon->setPixmap(ResourceManager::instance()
+                            ->loadThemedIcon(GameEditionInfo::iconPath(editions[i]))
+                            .pixmap(18, 18));
+        icon->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        auto *opacity = new QGraphicsOpacityEffect(icon);
+        opacity->setOpacity(i == static_cast<int>(m_edition) ? 1.0 : 0.0);
+        icon->setGraphicsEffect(opacity);
+        m_editionIcons[i] = icon;
+        m_editionIconOpacities[i] = opacity;
+    }
 
     layout->addWidget(iconWrap);
 
-    // 文字区：Java/基岩 两个 QLabel 叠放，QScrollArea 裁剪实现翻牌滑动
-    QScrollArea *textWrap = new QScrollArea(card);
-    textWrap->setObjectName("editionTextWrap");
-    textWrap->setFixedSize(52, 20);
-    textWrap->setFrameShape(QFrame::NoFrame);
-    textWrap->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    textWrap->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    textWrap->viewport()->setAutoFillBackground(false);
-    textWrap->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    textWrap->viewport()->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    // 文字区：三个版本名纵向排列，用 52x20 的容器裁剪出「翻牌」效果
+    m_editionTextWrap = new QWidget(card);
+    m_editionTextWrap->setObjectName("editionTextWrap");
+    m_editionTextWrap->setFixedSize(52, 20);
+    m_editionTextWrap->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
-    QWidget *vp = textWrap->viewport();
-    m_editionJavaText = new QLabel(tr("Java版"), vp);
-    m_editionJavaText->setObjectName("editionJavaText");
-    m_editionJavaText->setFixedSize(52, 20);
-    m_editionJavaText->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    m_editionJavaText->setGeometry(0, 0, 52, 20);
-    m_javaTextOpacity = new QGraphicsOpacityEffect(m_editionJavaText);
-    m_javaTextOpacity->setOpacity(1.0);
-    m_editionJavaText->setGraphicsEffect(m_javaTextOpacity);
+    const char *textNames[3] = { "editionJavaText", "editionBedrockText", "editionRustText" };
+    for (int i = 0; i < 3; ++i) {
+        QLabel *text = new QLabel(GameEditionInfo::name(editions[i]), m_editionTextWrap);
+        text->setObjectName(QString::fromLatin1(textNames[i]));
+        text->setFixedSize(52, 20);
+        text->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        text->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        text->move(0, (i - static_cast<int>(m_edition)) * 20);
+        m_editionTexts[i] = text;
+    }
 
-    m_editionBedrockText = new QLabel(tr("基岩版"), vp);
-    m_editionBedrockText->setObjectName("editionBedrockText");
-    m_editionBedrockText->setFixedSize(52, 20);
-    m_editionBedrockText->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    m_editionBedrockText->setGeometry(0, 20, 52, 20);
-    m_bedrockTextOpacity = new QGraphicsOpacityEffect(m_editionBedrockText);
-    m_bedrockTextOpacity->setOpacity(0.0);
-    m_editionBedrockText->setGraphicsEffect(m_bedrockTextOpacity);
-
-    layout->addWidget(textWrap);
+    layout->addWidget(m_editionTextWrap);
 
     // 状态圆点
     m_editionDot = new QLabel(card);
     m_editionDot->setObjectName("editionDot");
     m_editionDot->setFixedSize(8, 8);
     m_editionDot->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_editionDot->setProperty("javaEdition", true);
+    m_editionDot->setProperty("edition", GameEditionInfo::key(m_edition));
     m_dotOpacity = new QGraphicsOpacityEffect(m_editionDot);
     m_dotOpacity->setOpacity(1.0);
     m_editionDot->setGraphicsEffect(m_dotOpacity);
@@ -393,47 +383,76 @@ QWidget* TopBar::createEditionCard()
 
 void TopBar::updateEditionCard()
 {
+    applyEditionVisual(m_edition);
+}
+
+void TopBar::applyEditionVisual(GameEdition edition)
+{
     if (!m_editionCard)
         return;
 
-    const bool java = m_isJavaEdition;
+    const int current = static_cast<int>(edition);
 
-    // 卡片与圆点的版本属性（QSS 属性选择器刷新边框/背景色）
-    m_editionCard->setProperty("javaEdition", java);
+    // 卡片与圆点的版本属性（QSS 属性选择器刷新边框/背景/圆点颜色）
+    m_editionCard->setProperty("edition", GameEditionInfo::key(edition));
     m_editionCard->style()->unpolish(m_editionCard);
     m_editionCard->style()->polish(m_editionCard);
+
+    // 无动画的终态同步（外部直接调用时使用，动画由 animateEditionSwitch 接管）
+    for (int i = 0; i < 3; ++i) {
+        const double opacity = (i == current) ? 1.0 : 0.0;
+        if (m_editionGlowOpacities[i]) m_editionGlowOpacities[i]->setOpacity(opacity);
+        if (m_editionIconOpacities[i]) m_editionIconOpacities[i]->setOpacity(opacity);
+        if (m_editionIcons[i]) m_editionIcons[i]->move(0, 0);
+        if (m_editionTexts[i]) m_editionTexts[i]->move(0, (i - current) * 20);
+    }
+
     if (m_editionDot) {
-        m_editionDot->setProperty("javaEdition", java);
+        m_editionDot->setProperty("edition", GameEditionInfo::key(edition));
         m_editionDot->style()->unpolish(m_editionDot);
         m_editionDot->style()->polish(m_editionDot);
     }
+    if (m_dotOpacity)
+        m_dotOpacity->setOpacity(1.0);
 
-    // 无动画的终态同步（外部直接调用时使用，动画由 animateEditionSwitch 接管）
-    if (m_glowJavaOpacity)     m_glowJavaOpacity->setOpacity(java ? 1.0 : 0.0);
-    if (m_glowBedrockOpacity)  m_glowBedrockOpacity->setOpacity(java ? 0.0 : 1.0);
-    if (m_javaIconOpacity)     m_javaIconOpacity->setOpacity(java ? 1.0 : 0.0);
-    if (m_bedrockIconOpacity)  m_bedrockIconOpacity->setOpacity(java ? 0.0 : 1.0);
-    if (m_javaTextOpacity)     m_javaTextOpacity->setOpacity(java ? 1.0 : 0.0);
-    if (m_bedrockTextOpacity)  m_bedrockTextOpacity->setOpacity(java ? 0.0 : 1.0);
-    if (m_editionJavaIcon)     m_editionJavaIcon->move(0, 0);
-    if (m_editionBedrockIcon)  m_editionBedrockIcon->move(0, 0);
-    if (m_editionJavaText)     m_editionJavaText->move(0, 0);
-    if (m_editionBedrockText)  m_editionBedrockText->move(0, java ? 20 : 0);
-    if (m_dotOpacity)          m_dotOpacity->setOpacity(1.0);
+    m_editionCard->setToolTip(
+        tr("当前：%1 · 点击切换游戏版本").arg(GameEditionInfo::name(edition)));
+    m_editionCard->setAccessibleName(
+        tr("切换游戏版本，当前为%1").arg(GameEditionInfo::name(edition)));
+}
+
+void TopBar::setEdition(GameEdition edition, bool animate)
+{
+    if (!m_editionCard) {
+        m_edition = edition;
+        return;
+    }
+
+    if (m_edition == edition) {
+        applyEditionVisual(edition);
+        updateGameCardForEdition();
+        return;
+    }
+
+    const GameEdition from = m_edition;
+    m_edition = edition;
+
+    if (animate)
+        animateEditionSwitch(from, edition);
+    else
+        applyEditionVisual(edition);
+
+    updateGameCardForEdition();
 }
 
 void TopBar::setJavaEdition(bool java)
 {
-    if (m_isJavaEdition == java)
-        return;
-    m_isJavaEdition = java;
-    animateEditionSwitch();
-    updateGameCardForEdition();
+    setEdition(java ? GameEdition::Java : GameEdition::Bedrock);
 }
 
 void TopBar::toggleEdition()
 {
-    emit editionSwitched(!m_isJavaEdition);
+    emit editionSwitchRequested();
 }
 
 void TopBar::setEditionSwitchVisible(bool visible)
@@ -444,112 +463,83 @@ void TopBar::setEditionSwitchVisible(bool visible)
     m_editionCard->setVisible(visible);
 }
 
-void TopBar::animateEditionSwitch()
+void TopBar::setGameCardVisible(bool visible)
 {
+    if (m_gameCard)
+        m_gameCard->setVisible(visible);
+}
+
+void TopBar::setBackButtonVisible(bool visible)
+{
+    if (m_backButton)
+        m_backButton->setVisible(visible);
+}
+
+void TopBar::animateEditionSwitch(GameEdition from, GameEdition to)
+{
+    Q_UNUSED(from);
     if (!m_editionCard)
         return;
 
     stopEditionAnimation();
 
-    const bool toJava = m_isJavaEdition;
-    const double fromOp = toJava ? 0.0 : 1.0;  // 目标元素当前透明度
-    const double toOp   = toJava ? 1.0 : 0.0;  // 目标元素切换后透明度
-    const QPoint javaIconShow(0, 0),  javaIconHide(-2, 2);
-    const QPoint bedrockIconShow(0, 0), bedrockIconHide(2, -2);
-    const QPoint javaTextShow(0, 0),  javaTextHide(0, -10);
-    const QPoint bedrockTextShow(0, 0), bedrockTextHide(0, 10);
-
+    const int target = static_cast<int>(to);
     auto *group = new QParallelAnimationGroup(this);
     group->setDirection(QAbstractAnimation::Forward);
 
-    // 光晕交叉淡入淡出
-    QPropertyAnimation *glowJava = new QPropertyAnimation(m_glowJavaOpacity, "opacity");
-    glowJava->setDuration(240);
-    glowJava->setStartValue(fromOp);
-    glowJava->setEndValue(toOp);
-    glowJava->setEasingCurve(QEasingCurve::OutCubic);
-    group->addAnimation(glowJava);
-
-    QPropertyAnimation *glowBedrock = new QPropertyAnimation(m_glowBedrockOpacity, "opacity");
-    glowBedrock->setDuration(240);
-    glowBedrock->setStartValue(toOp);
-    glowBedrock->setEndValue(fromOp);
-    glowBedrock->setEasingCurve(QEasingCurve::OutCubic);
-    group->addAnimation(glowBedrock);
-
-    // Java 图标：淡出 + 向左下滑动
-    QPropertyAnimation *iconJava = new QPropertyAnimation(m_editionJavaIcon, "pos");
-    iconJava->setDuration(240);
-    iconJava->setStartValue(toJava ? javaIconHide : javaIconShow);
-    iconJava->setEndValue(toJava ? javaIconShow : javaIconHide);
-    iconJava->setEasingCurve(QEasingCurve::InCubic);
-    group->addAnimation(iconJava);
-
-    QPropertyAnimation *iconJavaOp = new QPropertyAnimation(m_javaIconOpacity, "opacity");
-    iconJavaOp->setDuration(200);
-    iconJavaOp->setStartValue(toOp);
-    iconJavaOp->setEndValue(fromOp);
-    iconJavaOp->setEasingCurve(QEasingCurve::InQuad);
-    group->addAnimation(iconJavaOp);
-
-    // 基岩图标：从右上弹入（OutBack 带回弹）
-    QPropertyAnimation *iconBedrock = new QPropertyAnimation(m_editionBedrockIcon, "pos");
-    iconBedrock->setDuration(260);
-    iconBedrock->setStartValue(toJava ? bedrockIconHide : bedrockIconShow);
-    iconBedrock->setEndValue(toJava ? bedrockIconShow : bedrockIconHide);
-    iconBedrock->setEasingCurve(QEasingCurve::OutBack);
-    group->addAnimation(iconBedrock);
-
-    QPropertyAnimation *iconBedrockOp = new QPropertyAnimation(m_bedrockIconOpacity, "opacity");
-    iconBedrockOp->setDuration(240);
-    iconBedrockOp->setStartValue(fromOp);
-    iconBedrockOp->setEndValue(toOp);
-    iconBedrockOp->setEasingCurve(QEasingCurve::OutCubic);
-    group->addAnimation(iconBedrockOp);
-
-    // Java 文字：上滑淡出
-    QPropertyAnimation *textJava = new QPropertyAnimation(m_editionJavaText, "pos");
-    textJava->setDuration(240);
-    textJava->setStartValue(toJava ? javaTextHide : javaTextShow);
-    textJava->setEndValue(toJava ? javaTextShow : javaTextHide);
-    textJava->setEasingCurve(QEasingCurve::InCubic);
-    group->addAnimation(textJava);
-
-    QPropertyAnimation *textJavaOp = new QPropertyAnimation(m_javaTextOpacity, "opacity");
-    textJavaOp->setDuration(200);
-    textJavaOp->setStartValue(toOp);
-    textJavaOp->setEndValue(fromOp);
-    textJavaOp->setEasingCurve(QEasingCurve::InQuad);
-    group->addAnimation(textJavaOp);
-
-    // 基岩文字：下滑淡入
-    QPropertyAnimation *textBedrock = new QPropertyAnimation(m_editionBedrockText, "pos");
-    textBedrock->setDuration(240);
-    textBedrock->setStartValue(toJava ? bedrockTextShow : bedrockTextHide);
-    textBedrock->setEndValue(toJava ? bedrockTextHide : bedrockTextShow);
-    textBedrock->setEasingCurve(QEasingCurve::OutCubic);
-    group->addAnimation(textBedrock);
-
-    QPropertyAnimation *textBedrockOp = new QPropertyAnimation(m_bedrockTextOpacity, "opacity");
-    textBedrockOp->setDuration(240);
-    textBedrockOp->setStartValue(fromOp);
-    textBedrockOp->setEndValue(toOp);
-    textBedrockOp->setEasingCurve(QEasingCurve::OutCubic);
-    group->addAnimation(textBedrockOp);
+    // 光晕与图标：交叉淡入淡出
+    for (int i = 0; i < 3; ++i) {
+        if (m_editionGlowOpacities[i]) {
+            QPropertyAnimation *glow = new QPropertyAnimation(m_editionGlowOpacities[i], "opacity");
+            glow->setDuration(240);
+            glow->setStartValue(m_editionGlowOpacities[i]->opacity());
+            glow->setEndValue(i == target ? 1.0 : 0.0);
+            glow->setEasingCurve(QEasingCurve::OutCubic);
+            group->addAnimation(glow);
+        }
+        if (m_editionIconOpacities[i]) {
+            QPropertyAnimation *icon = new QPropertyAnimation(m_editionIconOpacities[i], "opacity");
+            icon->setDuration(220);
+            icon->setStartValue(m_editionIconOpacities[i]->opacity());
+            icon->setEndValue(i == target ? 1.0 : 0.0);
+            icon->setEasingCurve(i == target ? QEasingCurve::OutCubic : QEasingCurve::InQuad);
+            group->addAnimation(icon);
+        }
+        // 文字：整体上下翻动，目标版本滑到裁剪窗口正中
+        if (m_editionTexts[i]) {
+            QPropertyAnimation *text = new QPropertyAnimation(m_editionTexts[i], "pos");
+            text->setDuration(240);
+            text->setStartValue(m_editionTexts[i]->pos());
+            text->setEndValue(QPoint(0, (i - target) * 20));
+            text->setEasingCurve(QEasingCurve::OutCubic);
+            group->addAnimation(text);
+        }
+    }
 
     // 状态圆点：弹跳强调（颜色由 QSS 属性选择器即时切换）
-    // 注意：QLabel 本身没有 opacity 属性，动画应作用于其 QGraphicsOpacityEffect (m_dotOpacity)
-    QPropertyAnimation *dotOp = new QPropertyAnimation(m_dotOpacity, "opacity");
-    dotOp->setDuration(300);
-    dotOp->setStartValue(0.35);
-    dotOp->setEndValue(1.0);
-    dotOp->setEasingCurve(QEasingCurve::OutBack);
-    group->addAnimation(dotOp);
+    if (m_dotOpacity) {
+        QPropertyAnimation *dot = new QPropertyAnimation(m_dotOpacity, "opacity");
+        dot->setDuration(300);
+        dot->setStartValue(0.35);
+        dot->setEndValue(1.0);
+        dot->setEasingCurve(QEasingCurve::OutBack);
+        group->addAnimation(dot);
+    }
+
+    // 边框、圆点颜色即时切到目标版本
+    m_editionCard->setProperty("edition", GameEditionInfo::key(to));
+    m_editionCard->style()->unpolish(m_editionCard);
+    m_editionCard->style()->polish(m_editionCard);
+    if (m_editionDot) {
+        m_editionDot->setProperty("edition", GameEditionInfo::key(to));
+        m_editionDot->style()->unpolish(m_editionDot);
+        m_editionDot->style()->polish(m_editionDot);
+    }
 
     connect(group, &QParallelAnimationGroup::finished, this, [this]() {
         m_editionAnimating = false;
         m_editionAnimGroup = nullptr;
-        updateEditionCard();
+        applyEditionVisual(m_edition);
     });
 
     m_editionAnimGroup = group;
@@ -790,7 +780,7 @@ void TopBar::setInstanceName(const QString &name)
 void TopBar::setBedrockInstanceName(const QString &name)
 {
     m_bedrockInstanceName = name;
-    if (!m_isJavaEdition && m_instanceNameLabel)
+    if (m_edition == GameEdition::Bedrock)
         updateGameCardForEdition();
 }
 
@@ -799,28 +789,38 @@ void TopBar::updateGameCardForEdition()
     if (!m_gameCard)
         return;
 
-    const bool java = m_isJavaEdition;
+    const bool java = (m_edition == GameEdition::Java);
+    const bool bedrock = (m_edition == GameEdition::Bedrock);
 
     if (m_instanceSelectBtn) {
-        m_instanceSelectBtn->setVisible(true);
+        m_instanceSelectBtn->setVisible(java || bedrock);
         m_instanceSelectBtn->setToolTip(java ? tr("选择实例") : tr("选择基岩版实例"));
     }
     if (m_instanceSettingsBtn) {
-        m_instanceSettingsBtn->setVisible(true);
+        m_instanceSettingsBtn->setVisible(java || bedrock);
         m_instanceSettingsBtn->setToolTip(java ? tr("实例设置") : tr("基岩版实例设置"));
     }
+    if (m_launchGameBtn)
+        m_launchGameBtn->setVisible(java || bedrock);
 
-    // 基岩版：实例名显示当前激活的基岩版实例名，否则显示“基岩版”
-    if (!java) {
+    if (java) {
+        if (m_instanceNameLabel) {
+            m_instanceNameLabel->setToolTip(m_instanceName);
+            updateInstanceNameElision();
+        }
+    } else if (bedrock) {
+        // 基岩版：实例名显示当前激活的基岩版实例名，否则显示“基岩版”
         if (m_instanceNameLabel) {
             const QString text = m_bedrockInstanceName.isEmpty() ? tr("基岩版") : m_bedrockInstanceName;
             m_instanceNameLabel->setText(text);
             m_instanceNameLabel->setToolTip(text);
         }
     } else {
+        // Rust 版：实验性预览，没有可管理的实例
         if (m_instanceNameLabel) {
-            m_instanceNameLabel->setToolTip(m_instanceName);
-            updateInstanceNameElision();
+            const QString text = tr("Rust 版（实验性预览）");
+            m_instanceNameLabel->setText(text);
+            m_instanceNameLabel->setToolTip(text);
         }
     }
 }

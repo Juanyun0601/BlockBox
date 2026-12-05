@@ -16,9 +16,9 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
-#include <QPair>
 #include <QSharedPointer>
 #include <QString>
+#include <QStringList>
 #include <functional>
 
 class QNetworkAccessManager;
@@ -42,6 +42,8 @@ struct ShimuPostInfo
     QString title;
     QString categoryName;
     QString authorName;
+    QString authorAvatar; // 作者头像地址（可能为空）
+    int userId = 0;
     QString summary;      // 帖子摘要（正文纯文本时更好读）
     QString createTime;
     bool isPaid = false;  // 付费内容
@@ -49,11 +51,24 @@ struct ShimuPostInfo
     bool purchased = true; // 付费内容当前账号是否已购买
     int viewCount = 0;
     int likeCount = 0;
+    int commentCount = 0;
+    int collectCount = 0;
     int purchaseCount = 0;
+    bool isFeatured = false; // 精华帖
+    bool isTop = false;      // 置顶帖
+    QString cover;           // 封面图地址（可能为空）
+    QStringList imageUrls;   // 正文里的预览图（正视图 / 侧视图 / 俯视图…）
     QList<ShimuFileInfo> files;
 
     bool isValid() const { return postId > 0; }
     bool hasFile() const { return !files.isEmpty(); }
+    /** 卡片 / 详情封面用：优先封面图，没有就取正文第一张预览图 */
+    QString previewImageUrl() const
+    {
+        if (!cover.trimmed().isEmpty())
+            return cover;
+        return imageUrls.isEmpty() ? QString() : imageUrls.first();
+    }
     qint64 totalSize() const
     {
         qint64 total = 0;
@@ -61,6 +76,16 @@ struct ShimuPostInfo
             total += file.size;
         return total;
     }
+};
+
+/** 一个板块分类（分类筛选下拉用） */
+struct ShimuCategoryInfo
+{
+    int categoryId = 0;
+    QString name;
+    int postCount = 0;
+
+    bool isValid() const { return categoryId > 0 && !name.trimmed().isEmpty(); }
 };
 
 class ShimuProjectionApi : public QObject
@@ -74,8 +99,8 @@ public:
         std::function<void(const QList<ShimuPostInfo> &posts, int total, int page, int pageSize)>;
     using FailCallback = std::function<void(const QString &message, int httpStatus)>;
 
-    /** 分类列表（categoryId + 名称 + 帖子数），只保留有投影的分类用得上 */
-    void fetchCategories(std::function<void(const QList<QPair<int, QString>> &categories)> done,
+    /** 分类列表（categoryId + 名称 + 帖子数） */
+    void fetchCategories(std::function<void(const QList<ShimuCategoryInfo> &categories)> done,
                          FailCallback fail = nullptr);
 
     /**

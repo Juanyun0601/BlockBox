@@ -165,6 +165,7 @@
         <!-- Edition switcher icons -->
         <file>Images/Icons/edition_java.svg</file>
         <file>Images/Icons/edition_bedrock.svg</file>
+        <file>Images/Icons/edition_rust.svg</file>
         <!-- Window control icons -->
         <file>Images/Icons/window_minimize.svg</file>
         <file>Images/Icons/window_maximize.svg</file>

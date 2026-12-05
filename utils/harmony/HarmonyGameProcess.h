@@ -11,6 +11,7 @@
 #ifndef BB_HARMONY_GAME_PROCESS_H
 #define BB_HARMONY_GAME_PROCESS_H
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -18,6 +19,9 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+
+class QFile;
+class QTimer;
 
 namespace bb {
 namespace harmony {
@@ -41,21 +45,35 @@ public:
 
     int lastExitCode() const { return m_exitCode.load(); }
 
+    /** 本次启动的游戏日志文件（<应用数据>/logs/harmony-game.log），未启动时为空 */
+    QString gameLogPath() const { return m_logPath; }
+
 signals:
     void started();
     void finished(int exitCode, const QString& detail);
     void failed(const QString& detail);
     // 启动过程的细节（路径、参数）直接进启动日志，方便设备上排查
     void launchDetail(const QString& detail);
+    // 游戏自己的输出：进程内 JVM 的 stdout 不经过 QProcess，
+    // 这里从游戏日志文件增量读出来，界面的启动日志页才看得到游戏输出
+    void outputLine(const QString& line);
 
 private:
     void launchThread();
+    void startLogTail(const QString& logPath);
+    void stopLogTail();
+    void drainGameLog();
 
     std::unique_ptr<bb::harmony::JvmHost> m_host;
     std::thread m_thread;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_stopRequested{false};
     std::atomic<int> m_exitCode{0};
+
+    QString m_logPath;
+    qint64 m_logOffset = 0;
+    QTimer* m_logTimer = nullptr;
+    QByteArray m_logPending;
 };
 
 #endif  // BB_HARMONY_GAME_PROCESS_H

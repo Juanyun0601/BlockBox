@@ -3,6 +3,7 @@
 
 #include <QPainter>
 #include <QPaintEvent>
+#include <QScrollBar>
 
 OutlinedTextEdit::OutlinedTextEdit(QWidget *parent)
     : QTextEdit(parent),
@@ -56,23 +57,32 @@ void OutlinedTextEdit::setOutlineEnabled(bool enabled)
     update();
 }
 
-bool OutlinedTextEdit::outlineDirty() const
+TextOutlineLayer::CacheKey OutlinedTextEdit::currentCacheKey() const
 {
     TextOutlineLayer::CacheKey key;
     key.size = viewport()->size();
     key.outlineWidth = m_outlineWidth;
+    // 滚动偏移不进指纹的话，滚动后仍会画出上一次位置的描边层，
+    // 正文随滚动移走而描边留在原地，看起来就是「描边对不上」。
+    key.scrollX = horizontalScrollBar()->value();
+    key.scrollY = verticalScrollBar()->value();
     key.color = outlineColor();
     key.dpr = devicePixelRatioF();
     key.docRevision = quint64(document()->revision());
     key.font = font();
-    return m_outlineLayer.isNull() || key != m_cacheKey;
+    return key;
+}
+
+bool OutlinedTextEdit::outlineDirty() const
+{
+    return m_outlineLayer.isNull() || currentCacheKey() != m_cacheKey;
 }
 
 void OutlinedTextEdit::paintEvent(QPaintEvent *event)
 {
     if (m_outlineEnabled)
     {
-        // 文本/视口/描边参数变化后先重建描边层
+        // 文本/视口/描边参数/滚动位置变化后先按当前状态重建描边层
         if (outlineDirty())
             renderOutlineLayer();
 
@@ -90,12 +100,7 @@ void OutlinedTextEdit::paintEvent(QPaintEvent *event)
 
 void OutlinedTextEdit::renderOutlineLayer()
 {
-    m_cacheKey.size = viewport()->size();
-    m_cacheKey.outlineWidth = m_outlineWidth;
-    m_cacheKey.color = outlineColor();
-    m_cacheKey.dpr = devicePixelRatioF();
-    m_cacheKey.docRevision = quint64(document()->revision());
-    m_cacheKey.font = font();
+    m_cacheKey = currentCacheKey();
 
     m_outlineLayer = QPixmap();
 

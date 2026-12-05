@@ -217,10 +217,14 @@ QString RuntimeDependencyManager::manifestUrl()
 QString RuntimeDependencyManager::installRoot()
 {
 #ifdef Q_OS_ANDROID
-    // 安卓：与其他数据目录共用同一个根（外部存储不可写时统一退回应用内部目录）。
-    // 此前无条件用 GenericDataLocation，一旦外部目录不可写，Java 会装到与其他
-    // 数据（实例/配置）不同的位置上
-    return Platform::getDataDirectory();
+    // 安卓：运行环境必须装在应用内部目录（/data/user/0/<包名>/files）。
+    // 放 /storage/emulated/0（包括应用专属外部目录）时，libjvm.so 会被 linker
+    // 的 namespace 拦住：dlopen 报 "is not accessible for namespace
+    // classloader-namespace"，进程内 JVM 根本起不来（真机实测）。
+    QString internal = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (internal.isEmpty())
+        internal = Platform::getDataDirectory();
+    return internal + QStringLiteral("/BlockBox");
 #else
     QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (base.isEmpty())
@@ -300,6 +304,18 @@ int RuntimeDependencyManager::pendingCount() const
             ++count;
     }
     return count;
+}
+
+bool RuntimeDependencyManager::hasInstallableJava() const
+{
+    for (const RuntimeDependency &dependency : m_dependencies) {
+        if (dependency.kind.trimmed().compare(QLatin1String("java"), Qt::CaseInsensitive) != 0)
+            continue;
+        // 已安装但被判定不可用（例如运行目录被清理）时，重装同样能修好，所以只看有没有可下载的包
+        if (dependency.isDownloadable())
+            return true;
+    }
+    return false;
 }
 
 RuntimeDependency RuntimeDependencyManager::dependencyById(const QString &id) const
@@ -551,6 +567,67 @@ void RuntimeDependencyManager::refreshInstalledState()
     for (RuntimeDependency &dependency : m_dependencies)
         markInstalledState(dependency);
     emit dependenciesChanged();
+}
+
+/**
+ * @brief 把 <dir>/bin/java 写进启动器的 Java 列表（已存在则只更新版本）
+ *
+ * 只在路径或版本真的变化时落盘，避免每次启动都重写配置。
+ */
+bool RuntimeDependencyManager::upsertJavaInstallation(const QString &javaPath,
+                                                     const QString &version) const
+{
+    if (javaPath.isEmpty() || version.trimmed().isEmpty())
+        return false;
+
+    const QString normalized = QDir::cleanPath(javaPath);
+    QList<QPair<QString, QString>> installations = SettingsManager::instance()->getJavaInstallations();
+
+    for (auto &entry : installations) {
+        if (QDir::cleanPath(entry.first) != normalized)
+            continue;
+        if (entry.second == version)
+            return false;   // 已经在列表里，且版本一致
+        entry.second = version;
+        SettingsManager::instance()->setJavaInstallations(installations);
+        return true;
+    }
+
+    installations.append(qMakePair(QDir::toNativeSeparators(normalized), version));
+    SettingsManager::instance()->setJavaInstallations(installations);
+    return true;
+}
+
+/**
+ * @brief 把已安装的 Java 运行环境同步进启动器的 Java 列表
+ *
+ * 鸿蒙端不能 exec 应用私有目录里的 java，桌面端「跑一次 java -version」的扫描
+ * 在这里扫不到任何东西：运行依赖明明装好了，启动游戏却一直提示未检测到 Java。
+ * 版本取依赖清单（或安装标记）里记录的版本，与 JDK 自带 release 一致。
+ */
+void RuntimeDependencyManager::syncJavaRuntimes()
+{
+#if defined(Q_OS_HARMONY)
+    if (QCoreApplication::instance() == nullptr)
+        return;
+
+    refreshInstalledState();
+
+    for (const RuntimeDependency &dependency : m_dependencies) {
+        if (dependency.kind.trimmed().compare(QLatin1String("java"), Qt::CaseInsensitive) != 0)
+            continue;
+
+        const QString javaPath = installDirFor(dependency) + QStringLiteral("/bin/java");
+        if (!QFileInfo::exists(javaPath))
+            continue;
+
+        QString version = dependency.installedVersion.trimmed();
+        if (version.isEmpty())
+            version = dependency.version.trimmed();
+
+        upsertJavaInstallation(javaPath, version);
+    }
+#endif
 }
 
 void RuntimeDependencyManager::writeMarker(const RuntimeDependency &dependency, const QString &dir) const
@@ -848,6 +925,14 @@ void RuntimeDependencyManager::startPostDownloadInstall(
         }
         writeMarker(dependency, result.target);
         applyJavaPermissions(result.target);
+
+#if defined(Q_OS_HARMONY)
+        // 装完立刻登记进 Java 列表：鸿蒙端没法 exec 私有目录里的 JDK，
+        // 不主动登记的话「运行依赖已安装」和「启动器可用 Java」永远是两件事
+        if (dependency.kind.trimmed().compare(QLatin1String("java"), Qt::CaseInsensitive) == 0)
+            upsertJavaInstallation(result.target + QStringLiteral("/bin/java"),
+                                   dependency.version.trimmed());
+#endif
 
         refreshInstalledState();
         emitInstallProgress(dependency.id, 100, tr("安装完成"));

@@ -11,9 +11,25 @@
 #include "harmony/HarmonyGameSurface.h"
 #include "harmony/HarmonyRuntimePaths.h"
 
+#if defined(Q_OS_ANDROID)
+// 安卓走进程内 JVM（不能 exec 下载下来的 java）
+#include "harmony/HarmonyJvmHost.h"
+#include <QJniEnvironment>
+#include <QJniObject>
+#include <QCoreApplication>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include <QThread>
+#include <android/native_window_jni.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include <QApplication>
 #include <QDebug>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QJsonArray>
@@ -329,6 +345,11 @@ bool GameLauncher::launchGame(const LaunchConfig& config, bool skipFileCompletio
 
     // Handle Java path
     emit launchProgressChanged(20, "获取Java...");
+#if defined(HARMONY_OS)
+    // 鸿蒙不能 exec 应用私有目录里的 java，桌面端那套扫描在这里什么都找不到。
+    // 启动前先把「运行依赖里已装好的 JDK」登记进 Java 列表，自动选择才看得到它。
+    RuntimeDependencyManager::instance()->syncJavaRuntimes();
+#endif
     QString javaPath = config.javaPath;
     qDebug() << "[GameLauncher]" << "收到 Java 路径：" << javaPath;
 
@@ -375,9 +396,10 @@ bool GameLauncher::launchGame(const LaunchConfig& config, bool skipFileCompletio
                 emit launchDetailAdded(QString("检测到Java版本: %1").arg(basicJavaInfo.version));
                 emit launchDetailAdded(QString("Java路径: %1").arg(basicJavaInfo.path));
             } else if (RuntimeDependencyManager::isSupportedPlatform()) {
-                // 手机端：官方运行环境包还没发布时，别把用户指到「一键安装」再失败一次
+                // 手机端：有可下载的运行环境就引导一键安装；官方还没发布包时如实说明
                 RuntimeDependencyManager *deps = RuntimeDependencyManager::instance();
-                const bool blocked = deps->pendingCount() == 0 && !deps->unavailableDependencies().isEmpty();
+                // 清单还没拉下来（依赖列表为空）时不能断言「尚未发布」，按「去装一个」引导
+                const bool blocked = !deps->dependencies().isEmpty() && !deps->hasInstallableJava();
                 m_errorMessage = blocked
                     ? QStringLiteral("手机端暂时还不能启动 Java 版：官方运行环境包尚未发布。下载实例、模组这些照常用，发布后会在这里提示安装。")
                     : QStringLiteral("未检测到 Java 运行环境，请到「设置 → 关于 → 运行依赖」一键安装后重试");
@@ -402,7 +424,8 @@ bool GameLauncher::launchGame(const LaunchConfig& config, bool skipFileCompletio
     if (!validateJavaPath(javaPath, javaInfo)) {
         if (RuntimeDependencyManager::isSupportedPlatform()) {
             RuntimeDependencyManager *deps = RuntimeDependencyManager::instance();
-            const bool blocked = deps->pendingCount() == 0 && !deps->unavailableDependencies().isEmpty();
+            // 同处：清单没拉下来时按「去装一个」引导，只有明确没有可下载包才说尚未发布
+            const bool blocked = !deps->dependencies().isEmpty() && !deps->hasInstallableJava();
             m_errorMessage = blocked
                 ? QStringLiteral("手机端暂时还不能启动 Java 版：官方运行环境包尚未发布。下载实例、模组这些照常用，发布后会在这里提示安装。")
                 : QStringLiteral("Java 运行环境不可用，请到「设置 → 关于 → 运行依赖」重新安装后再试");
@@ -590,6 +613,16 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
             emit gameStopped(exitCode);
             emit launchStatusChanged(m_status);
         });
+        // 进程内 JVM 的输出不经过 QProcess 管道：从游戏日志文件增量读出来，
+        // 既显示在启动日志页，也用于判断「游戏到底有没有开始跑」
+        connect(m_harmonyGame, &HarmonyGameProcess::outputLine, this, [this](const QString& line) {
+            static const QRegularExpression gameTimestampRE("^\\[\\d{1,2}:\\d{2}:\\d{2}\\]\\s*");
+            QString trimmed = line.trimmed();
+            trimmed.remove(gameTimestampRE);
+            m_processOutput += line;
+            m_processOutput += QLatin1Char('\n');
+            emit launchDetailAdded(trimmed);
+        });
     }
     {
         // 把当前窗口的 surface 与输入交给游戏原生层（libglfw），游戏就画在启动器这块窗口上
@@ -636,6 +669,284 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
             emit gameCrashed(m_errorMessage);
             return;
         }
+    }
+#elif defined(Q_OS_ANDROID)
+    // 安卓不允许 exec 应用数据目录里的二进制（Android 10+ 的 W^X 限制），
+    // 所以「起一个 java 进程」这条路走不通：游戏主类直接在本进程的 JVM 里跑。
+    // 输出走 stdout，会进 logcat 与启动器日志；崩溃详情带回界面。
+    {
+        const QStringList launchArgs = args;
+        const QString gameDir = m_cachedGameDir;
+        const QString javaExe = javaPath;
+        const int maxHeap = config.maxMemory;
+
+        QThread* gameThread = QThread::create([this, launchArgs, gameDir, javaExe, maxHeap]() {
+            bb::harmony::JvmLaunchSpec spec;
+
+            // java 可执行文件在 <jdk>/bin/java：jdkRoot 是它的上两级
+            spec.jdkRoot = QFileInfo(QFileInfo(javaExe).absolutePath() + "/..")
+                               .absoluteFilePath().toStdString();
+
+            QString classPath;
+            std::string mainClass;
+            bool mainSeen = false;
+
+            // 现代 MC 的启动行里，很多选项是「选项 + 值」两个参数（--add-opens / -p 等）。
+            // 必须成对吃掉，否则值会被当成主类（实测就是 java.base/jdk.internal.misc=ALL-UNNAMED
+            // 被当成了主类，JVM 创建也跟着失败）。
+            const auto takesValue = [](const QString& arg) {
+                static const QStringList kTwoPartOptions = {
+                    QStringLiteral("-cp"), QStringLiteral("-classpath"),
+                    QStringLiteral("--class-path"), QStringLiteral("-p"),
+                    QStringLiteral("--module-path"), QStringLiteral("--upgrade-module-path"),
+                    QStringLiteral("--add-modules"), QStringLiteral("--add-opens"),
+                    QStringLiteral("--add-exports"), QStringLiteral("--add-reads"),
+                    QStringLiteral("--patch-module"), QStringLiteral("--enable-native-access"),
+                };
+                return kTwoPartOptions.contains(arg);
+            };
+
+            for (int i = 0; i < launchArgs.size(); ++i) {
+                const QString arg = launchArgs.at(i);
+                if (!mainSeen) {
+                    if ((arg == "-cp" || arg == "-classpath" || arg == "--class-path")
+                        && i + 1 < launchArgs.size()) {
+                        classPath = launchArgs.at(++i);
+                        continue;
+                    }
+                    if (takesValue(arg) && i + 1 < launchArgs.size()) {
+                        const QString value = launchArgs.at(++i);
+                        if (arg == "-p" || arg == "--module-path"
+                            || arg == "--upgrade-module-path") {
+                            // 模块路径是「启动器级」参数，JNI 建虚拟机时不认；
+                            // 类路径里已经带齐，忽略它并用 ignoreUnrecognized 兜底
+                            qWarning() << "[AndroidLaunch] 忽略模块路径参数:" << value;
+                        } else {
+                            // HotSpot 接受 "--add-opens=值" 这种等号写法
+                            spec.vmOptions.push_back(arg.toStdString() + "=" + value.toStdString());
+                        }
+                        continue;
+                    }
+                    if (arg.startsWith(QLatin1Char('-'))) {
+                        spec.vmOptions.push_back(arg.toStdString());
+                        continue;
+                    }
+                    mainClass = arg.toStdString();
+                    mainSeen = true;
+                    continue;
+                }
+                spec.appArgs.push_back(arg.toStdString());
+            }
+            // 类路径里的相对项要按游戏目录补全：进程内 JVM 的工作目录不是 .minecraft，
+            // 相对项会让系统类加载器找不到任何 jar（表现就是「找不到主类」）
+            {
+                QStringList entries = classPath.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+                for (QString& entry : entries) {
+                    if (!QDir::isAbsolutePath(entry)) {
+                        entry = QDir(gameDir).absoluteFilePath(entry);
+                    }
+                }
+                classPath = entries.join(QLatin1Char(':'));
+                qWarning() << "[AndroidLaunch] classpath 前两项:"
+                           << (entries.isEmpty() ? QStringLiteral("(空)") : entries.first())
+                           << (entries.size() > 1 ? entries.at(1) : QString());
+            }
+
+            spec.classPath = classPath.toStdString();
+
+            // 诊断：把 classpath 落一份到游戏目录，方便核对到底传了哪些 jar
+            {
+                QFile cpDump(gameDir + QStringLiteral("/classpath_debug.txt"));
+                if (cpDump.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                    QTextStream out(&cpDump);
+                    out << classPath << QLatin1Char('\n');
+                }
+            }
+            spec.mainClass = mainClass;
+
+            // 堆上限：安卓上按整机内存收一收。实例配置里常写着 4G/8G（电脑思维），
+            // 手机上直接交给 JVM 会以 ENOMEM(-5) 失败；这里取「请求值」和「内存的一半、
+            // 最多 2560MB」的较小者，并把启动行里原有的 -Xmx/-Xms 一并改写掉。
+            int heapMb = maxHeap > 0 ? maxHeap : 1024;
+            {
+                QFile meminfo(QStringLiteral("/proc/meminfo"));
+                if (meminfo.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QString text = QString::fromLatin1(meminfo.readAll());
+                    static const QRegularExpression totalRe(
+                        QStringLiteral("MemTotal:\\s*(\\d+)\\s*kB"));
+                    const auto match = totalRe.match(text);
+                    if (match.hasMatch()) {
+                        const int totalMb = static_cast<int>(match.captured(1).toLong() / 1024);
+                        const int cap = qBound(768, totalMb / 2, 2560);
+                        heapMb = qMin(heapMb, cap);
+                    }
+                }
+            }
+            spec.maxHeapMb = heapMb;
+
+            // 命令里自带的 -Xmx/-Xms 直接改成上面算好的值（否则 JVM 取第一个，白算）
+            for (std::string& option : spec.vmOptions) {
+                if (option.rfind("-Xmx", 0) == 0) {
+                    option = "-Xmx" + std::to_string(heapMb) + "m";
+                } else if (option.rfind("-Xms", 0) == 0) {
+                    option = "-Xms" + std::to_string(qMin(heapMb, 512)) + "m";
+                }
+            }
+            bool hasHeap = false;
+            for (const std::string& option : spec.vmOptions) {
+                if (option.rfind("-Xmx", 0) == 0) {
+                    hasHeap = true;
+                }
+            }
+            if (!hasHeap) {
+                spec.vmOptions.push_back("-Xmx" + std::to_string(heapMb) + "m");
+            }
+            spec.ignoreUnrecognizedOptions = true;
+            qWarning() << "[AndroidLaunch] 主类=" << QString::fromStdString(spec.mainClass)
+                       << " classpath 长度=" << classPath.size()
+                       << " 游戏参数=" << spec.appArgs.size()
+                       << " VM 参数=" << spec.vmOptions.size()
+                       << " 堆=" << heapMb << "MB";
+            for (const std::string& option : spec.vmOptions) {
+                qWarning() << "[AndroidLaunch] VM 选项:" << QString::fromStdString(option);
+            }
+
+            // JVM 自己的报错只会写 stderr（安卓上默认看不到）：临时把 1/2 号 fd 指到文件里，
+            // 起不来时能直接读到 HotSpot 的原话（"Unrecognized VM option" / OOM 等）
+            const QString jvmLogPath = gameDir + QStringLiteral("/jvm_stderr.log");
+            {
+                const QByteArray pathBytes = jvmLogPath.toUtf8();
+                const int fd = ::open(pathBytes.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (fd >= 0) {
+                    ::dup2(fd, 1);
+                    ::dup2(fd, 2);
+                    ::close(fd);
+                }
+            }
+
+            // 原生库落点：内部目录下的 natives/<abi>
+            // （外部存储的 .so 会被 linker 的 namespace 拒绝，必须放内部目录）
+            const QString abi = QSysInfo::currentCpuArchitecture();
+            const QString nativesDir =
+                QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                + QStringLiteral("/BlockBox/natives/") + abi;
+            QDir().mkpath(nativesDir);
+
+            // 首次启动时把用户/调试放进 <数据目录>/natives/<abi> 的库搬进来
+            const QString dropDir =
+                QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                + QStringLiteral("/Android/data/%1/files/BlockBox/natives/")
+                      .arg(QStringLiteral("com.blockbox.launcher"))
+                + abi;
+            if (QDir(dropDir).exists() && QDir(nativesDir).entryList(QDir::Files).isEmpty()) {
+                QDirIterator it(dropDir, QDir::Files, QDirIterator::Subdirectories);
+                while (it.hasNext()) {
+                    const QString src = it.next();
+                    const QString rel = QDir(dropDir).relativeFilePath(src);
+                    const QString target = nativesDir + QLatin1Char('/') + rel;
+                    QDir().mkpath(QFileInfo(target).absolutePath());
+                    QFile::copy(src, target);
+                    QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                                      | QFileDevice::ReadGroup);
+                }
+            }
+
+            spec.nativesDir = nativesDir.toStdString();
+            spec.vmOptions.push_back("-Duser.dir=" + gameDir.toStdString());
+
+            const auto post = [this](const QString& text) {
+                QMetaObject::invokeMethod(
+                    this, [this, text]() { emit launchDetailAdded(text); }, Qt::QueuedConnection);
+            };
+
+            // ── 画布：把 Activity 上的 Surface 交给 libboat.so → glfw ──
+            // glfw-boat 不建窗口，它 dlopen("libboat.so") 向宿主拿 ANativeWindow；
+            // 这个 Surface 由 BlockBoxActivity.showGameSurface() 叠在界面上。
+            {
+                QJniEnvironment jniEnv;
+                QJniObject activity = QNativeInterface::QAndroidApplication::context();
+                QJniObject surface =
+                    activity.callObjectMethod("showGameSurface", "()Landroid/view/Surface;");
+                ANativeWindow* window = nullptr;
+                if (jniEnv.jniEnv() != nullptr && surface.isValid()) {
+                    window = ANativeWindow_fromSurface(jniEnv.jniEnv(), surface.object());
+                }
+                void* boat = dlopen("libboat.so", RTLD_NOW);
+                if (boat == nullptr) {
+                    post(QStringLiteral("加载 libboat.so 失败：%1")
+                             .arg(QString::fromUtf8(dlerror() ? dlerror() : "unknown")));
+                } else if (window != nullptr) {
+                    auto setWindow = reinterpret_cast<void (*)(ANativeWindow*)>(
+                        dlsym(boat, "bb_boat_set_native_window"));
+                    if (setWindow != nullptr) {
+                        setWindow(window);
+                        post(QStringLiteral("游戏画布已交给原生层（%1x%2）")
+                                 .arg(ANativeWindow_getWidth(window))
+                                 .arg(ANativeWindow_getHeight(window)));
+                    }
+                } else {
+                    post(QStringLiteral("没能拿到游戏画布（SurfaceView 未就绪）"));
+                }
+            }
+
+            // LWJGL 要加载的是安卓版 GLFW（glfw-boat，需要 libboat.so）与 GL 翻译层
+            spec.vmOptions.push_back("-Dorg.lwjgl.glfw.libname=libglfw.so");
+            spec.vmOptions.push_back("-Dorg.lwjgl.opengl.libname=libgl4es_114.so");
+
+            post(QStringLiteral("安卓端改用进程内 JVM 启动：%1")
+                     .arg(QString::fromStdString(spec.mainClass)));
+
+            bb::harmony::JvmHost host;
+            // 分两步：先只建虚拟机，再用独立的 URLClassLoader 按 classpath 装载主类。
+            // 直接 FindClass 走系统类加载器，在安卓上会因为 classpath 里有相对/特殊项
+            // 而「找不到主类」（实测过）；RunClass 这条路在桌面回归里验证过。
+            const std::string gameMainClass = spec.mainClass;
+            spec.mainClass.clear();
+            bb::harmony::JvmHostReport report = host.Start(spec);
+            if (host.IsRunning() && !gameMainClass.empty()) {
+                report = host.RunClass(spec.classPath, gameMainClass, spec.appArgs);
+            }
+            qWarning() << "[AndroidLaunch] JVM 结果 ok=" << report.ok
+                       << "stage=" << QString::fromStdString(report.stage)
+                       << "java=" << QString::fromStdString(report.javaVersion)
+                       << "detail=" << QString::fromStdString(report.detail);
+            if (!report.ok) {
+                const QString detail = QString::fromStdString(report.stage + ": " + report.detail);
+                // 启动失败要把画布收起来：它盖在界面上会吃掉所有点击（之前就踩过）
+                {
+                    QJniEnvironment hideEnv;
+                    if (hideEnv.jniEnv() != nullptr) {
+                        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+                        activity.callMethod<void>("hideGameSurface");
+                    }
+                }
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, detail]() {
+                        if (m_userCancelled) {
+                            m_status = Stopped;
+                            emit launchStatusChanged(m_status);
+                            return;
+                        }
+                        m_errorMessage = QStringLiteral("游戏启动失败: %1").arg(detail);
+                        m_status = Failed;
+                        emit launchStatusChanged(m_status);
+                        emit gameCrashed(m_errorMessage);
+                    },
+                    Qt::QueuedConnection);
+                return;
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this]() {
+                    m_status = Stopped;
+                    emit gameStopped(0);
+                    emit launchStatusChanged(m_status);
+                },
+                Qt::QueuedConnection);
+        });
+        gameThread->start();
+        emit launchDetailAdded(QStringLiteral("游戏在主进程内启动（安卓无法 exec java）..."));
     }
 #else
     m_gameProcess->start(javaPath, args);
@@ -785,7 +1096,12 @@ void GameLauncher::analyzeError(const QString& errorOutput, int exitCode)
 
 void GameLauncher::waitForGameWindow()
 {
+#if defined(HARMONY_OS)
+    // 游戏跑在本进程里、画在启动器自己的窗口上，没有「外部游戏窗口」可枚举
+    emit launchDetailAdded("等待游戏画面输出...");
+#else
     emit launchDetailAdded("等待游戏窗口出现...");
+#endif
 
     const int checkInterval = 100;
 
@@ -825,6 +1141,20 @@ void GameLauncher::waitForGameWindow()
         m_gameStartedSuccessfully = true;
         m_windowCheckTimer->stop();
         emit launchDetailAdded("游戏进程已稳定运行");
+        emit launchProgressChanged(100, "游戏启动成功！");
+        emit gameStarted();
+        m_windowWaitElapsedMs = 0;
+#elif defined(HARMONY_OS)
+        // 鸿蒙：游戏在本进程里跑、画在启动器窗口上，没有独立窗口可认。
+        // 判据与安卓一致：JVM 已经把日志写出来，或稳定存活超过 10 秒，即算启动成功；
+        // 真失败（找不到主类 / 图形层缺失）会由进程结束或 failed 信号先一步报到。
+        if (m_processOutput.isEmpty() && m_windowWaitElapsedMs < 10000)
+            return;
+        m_gameStartedSuccessfully = true;
+        m_windowCheckTimer->stop();
+        emit launchDetailAdded(m_processOutput.isEmpty()
+                                   ? QStringLiteral("游戏进程已稳定运行（暂无日志输出）")
+                                   : QStringLiteral("游戏已开始输出日志"));
         emit launchProgressChanged(100, "游戏启动成功！");
         emit gameStarted();
         m_windowWaitElapsedMs = 0;
@@ -873,7 +1203,11 @@ void GameLauncher::onProcessStarted()
 {
     m_status = Running;
     emit launchStatusChanged(m_status);
+#if defined(HARMONY_OS)
+    emit launchProgressChanged(95, "游戏已启动（进程内 JVM），等待画面输出...");
+#else
     emit launchProgressChanged(95, "游戏进程已启动，等待窗口出现...");
+#endif
     
     waitForGameWindow();
 }

@@ -1,6 +1,6 @@
 /**
  * @file   OnboardingWizard.cpp
- * @brief  新手引导页面实现（首次运行 6 步配置，整页展示）
+ * @brief  新手引导页面实现（首次运行 7 步配置，整页展示）
  * @author BlockBox Team
  * @date   2026-08-13
  *
@@ -15,16 +15,19 @@
  *   4. Java 运行时管理（轻量扫描 + 官方下载入口）【仅手动填写】
  *   5. 实例文件夹管理（添加 / 默认）【仅手动填写】
  *   6. 样式设置（主题 / 背景 / 强调色）
+ *   7. 登录方块盒子账户（左栏扫码 + 右栏登录卡：登录 / 注册 / 找回密码，
+ *      与论坛账户页登录卡同款样式，可跳过）
  * 完成页：汇总本次引导完成的配置
  * 说明：从现有启动器导入时自动带回 Java 与实例文件夹，故跳过第 4、5 步。
- *   导入流程：语言 → [下载源] → 引导方式 → 导入启动器 → 样式设置 → 完成。
+ *   导入流程：语言 → [下载源] → 引导方式 → 导入启动器 → 样式设置 → 登录账户 → 完成。
  *   安卓这套启动器的账户存在各自的应用私有目录里，系统不允许别的应用读取，
  *   所以安卓端导入只带游戏目录与版本，账户需要在方块盒子里重新登录。
  * 下载源联动：选择非中文（English / Español）时自动切到官方源；选择繁體中文时
  *   插入「下载源选择」步骤，由用户自行决定。
  *
  * 全部样式位于 styles/style.qss Section 50（obw 前缀 objectName），
- * 跟随全局主题（浅色 / 深色 / 强调色）实时刷新。
+ * 跟随全局主题（浅色 / 深色 / 强调色）实时刷新；登录步骤的登录卡复用
+ * 论坛账户页的 fb 前缀样式，配色与那页保持一致。
  */
 
 #include "OnboardingWizard.h"
@@ -64,16 +67,23 @@
 #include <QtMath>
 
 #include "components/CustomCheckBox.h"
+#include "components/UserAgreementDialog.h"
 #include "utils/BackgroundManager.h"
+#include "utils/ForumAccountService.h"
 #include "utils/GameLauncher.h"
 #include "utils/JavaDownloader.h"
 #include "utils/JavaScanWorker.h"
 #include "utils/LauncherImporter.h"
 #include "components/MigrationWizardDialog.h"
 #include "utils/LanguageManager.h"
+#include "utils/QrCode.h"
 #include "utils/RuntimeDependencyManager.h"
 #include "utils/SettingsManager.h"
 #include "utils/ThemeManager.h"
+#include "utils/AppVersion.h"
+
+#include <QGraphicsOpacityEffect>
+#include <QSysInfo>
 
 namespace {
 // Java 路径标签中间省略
@@ -133,6 +143,192 @@ QString javaDownloadMirrorId()
                ? QStringLiteral("tuna")
                : QStringLiteral("official");
 }
+
+/**
+ * 手机端（Android / 鸿蒙）不摆「左栏扫码」：拿自己的屏幕扫自己的码没有意义，
+ * 桌面端才需要手机来扫。与论坛账户页的登录卡保持同一套规则。
+ */
+#if defined(Q_OS_ANDROID) || defined(Q_OS_OHOS) || defined(Q_OS_HARMONY)
+constexpr bool kObwMobileLoginPlatform = true;
+#else
+constexpr bool kObwMobileLoginPlatform = false;
+#endif
+
+/** 手机上显示的设备名：只报系统 + 软件 + 版本，不把主机名之类更私密的信息传出去 */
+QString obwQrDeviceName()
+{
+    QString system = QSysInfo::prettyProductName().trimmed();
+    if (system.isEmpty())
+        system = QSysInfo::kernelType().trimmed();   // 精简发行版上可能拿不到完整产品名
+    if (system.isEmpty())
+        system = QObject::tr("电脑");
+    return QObject::tr("%1 · 方块盒子 %2").arg(system, AppVersion::current());
+}
+
+/**
+ * 登录卡的表单字段：标签在上，控件在下（对照论坛账户页登录卡的同款字段）
+ * @param headerExtra 可选：与标签同一行、靠右的小控件（密码栏的「忘记密码？」）
+ */
+QWidget *obwLoginField(const QString &labelText, QWidget *editor, QWidget *parent,
+                       QWidget *headerExtra = nullptr)
+{
+    auto *field = new QWidget(parent);
+    auto *layout = new QVBoxLayout(field);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(6);
+
+    auto *label = new QLabel(labelText, field);
+    label->setObjectName(QStringLiteral("fbFieldLabel"));
+    if (headerExtra) {
+        auto *headerRow = new QHBoxLayout();
+        headerRow->setContentsMargins(0, 0, 0, 0);
+        headerRow->setSpacing(8);
+        headerRow->addWidget(label);
+        headerRow->addStretch(1);
+        headerRow->addWidget(headerExtra);
+        layout->addLayout(headerRow);
+    } else {
+        layout->addWidget(label);
+    }
+    layout->addWidget(editor);
+    return field;
+}
+
+/**
+ * 登录卡里按主题切换显隐的字段块：上边距放在自己身上，
+ * 隐藏时不会在卡片里多留一段空白（与论坛账户页登录卡一致）。
+ */
+QWidget *obwLoginFieldBlock(QWidget *parent, QWidget *content, int topMargin = 12)
+{
+    auto *block = new QWidget(parent);
+    auto *layout = new QVBoxLayout(block);
+    layout->setContentsMargins(0, topMargin, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(content);
+    return block;
+}
+
+/**
+ * 注册密码强度的粗算（与论坛账户页登录卡同一套规则）：
+ * 长度打底、字符种类加成；太短 / 单字符重复 / 连续递增 / 常见弱口令直接判弱。
+ * 返回 0（空）/ 1 弱 / 2 一般 / 3 强 / 4 很强。
+ */
+int obwLoginPasswordScore(const QString &password, const QString &username)
+{
+    if (password.isEmpty())
+        return 0;
+
+    const int length = password.size();
+    int lower = 0;
+    int upper = 0;
+    int digit = 0;
+    int symbol = 0;
+    for (const QChar ch : password) {
+        if (ch.isLower())
+            ++lower;
+        else if (ch.isUpper())
+            ++upper;
+        else if (ch.isDigit())
+            ++digit;
+        else
+            ++symbol;
+    }
+    const int classes = (lower > 0 ? 1 : 0) + (upper > 0 ? 1 : 0) + (digit > 0 ? 1 : 0)
+                        + (symbol > 0 ? 1 : 0);
+
+    // 同一个字符复制到底（aaaaaa）或整段等步长（123456 / abcdef）：再长也是白搭
+    if (length < 6)
+        return 1;
+    bool repeated = true;
+    for (int i = 1; i < length; ++i) {
+        if (password.at(i) != password.at(0)) {
+            repeated = false;
+            break;
+        }
+    }
+    bool uniformStep = true;
+    const int step = int(password.at(1).unicode()) - int(password.at(0).unicode());
+    for (int i = 2; i < length; ++i) {
+        if (int(password.at(i).unicode()) - int(password.at(i - 1).unicode()) != step) {
+            uniformStep = false;
+            break;
+        }
+    }
+    if (repeated || uniformStep)
+        return 1;
+
+    // 论坛上最常被撞库的那些
+    static const QSet<QString> weakPasswords = {
+        QStringLiteral("123456"),    QStringLiteral("1234567"),    QStringLiteral("12345678"),
+        QStringLiteral("123456789"), QStringLiteral("111111"),     QStringLiteral("000000"),
+        QStringLiteral("666666"),    QStringLiteral("888888"),     QStringLiteral("123123"),
+        QStringLiteral("abc123"),    QStringLiteral("abc123456"),  QStringLiteral("a123456"),
+        QStringLiteral("qwerty"),    QStringLiteral("qwertyuiop"), QStringLiteral("password"),
+        QStringLiteral("passw0rd"),  QStringLiteral("admin"),      QStringLiteral("admin123"),
+        QStringLiteral("iloveyou"),  QStringLiteral("woaini"),     QStringLiteral("woaini1314"),
+        QStringLiteral("5201314"),   QStringLiteral("!@#$%^&*"),
+    };
+    if (weakPasswords.contains(password.toLower()))
+        return 1;
+
+    // 长度打底，字符种类往上加
+    int score = 1;
+    if (length >= 8)
+        score = 2;
+    if (length >= 12)
+        score = 3;
+    if (length >= 16)
+        score = 4;
+    if (classes >= 3)
+        ++score;
+    if (classes >= 4)
+        ++score;
+    // 只用一种字符（纯数字 / 纯小写）最多算一般
+    if (classes == 1)
+        score = qMin(score, 2);
+    // 拿用户名当密码、或在密码里带着用户名：降一级
+    const QString name = username.trimmed().toLower();
+    if (name.size() >= 2 && password.toLower().contains(name))
+        score = qMin(score, 2);
+
+    return qBound(1, score, 4);
+}
+
+/**
+ * 把扫码地址画成引导登录卡左栏用的二维码（与论坛账户页扫码栏同一套定制外观）：
+ * 圆角模块 + 品牌渐变 + 中心方块徽标。圆角、徽标都控制在纠错余量内，扫码识别率不受影响。
+ */
+QPixmap obwLoginQrPixmap(const QString &scanUrl)
+{
+    // 显示尺寸 214，按两倍出图：高分屏上模块边缘、圆角和中间的徽标都清楚
+    constexpr int kDisplaySize = 214;
+    const int pixelSize = kDisplaySize * 2;
+
+    QrCode::Style style;
+    style.light = QColor(0xFF, 0xFF, 0xFF);
+    // 白底深模块是扫码的硬要求，不跟随深色模式；主题色太浅时退回近黑
+    const QColor accent(ThemeManager::instance()->currentThemeColor());
+    const qreal luminance =
+        0.2126 * accent.redF() + 0.7152 * accent.greenF() + 0.0722 * accent.blueF();
+    style.dark = (accent.isValid() && luminance <= 0.42) ? accent : QColor(0x1A, 0x1A, 0x1A);
+    // 渐变终点：主色压暗一档、色相往青绿偏一点，像有光从左上打过来
+    QColor end = style.dark.darker(140);
+    if (end.hue() >= 0)
+        end.setHsv((end.hue() + 10) % 360, end.saturation(), end.value());
+    style.dark2 = end;
+    style.moduleRadius = 0.34;
+    style.eyeRadius = 0.36;
+    style.emblemModules = 7;
+
+    QString error;
+    const QImage image = QrCode::renderStyled(scanUrl, pixelSize, style, &error);
+    if (image.isNull())
+        return QPixmap();
+
+    QPixmap pixmap = QPixmap::fromImage(image);
+    pixmap.setDevicePixelRatio(double(pixelSize) / double(kDisplaySize));
+    return pixmap;
+}
 } // namespace
 
 OnboardingWizard::OnboardingWizard(QWidget *parent)
@@ -175,9 +371,10 @@ void OnboardingWizard::initUI()
     buildStep3();
     buildStep4();
     buildStep5();
+    buildStepLogin();
     buildDonePage();
 
-    // stack 页面顺序固定：0 语言 1 下载源 2 引导 3 导入 4 账户 5 Java 6 文件夹 7 样式 8 完成
+    // stack 页面顺序固定：0 语言 1 下载源 2 引导 3 导入 4 账户 5 Java 6 文件夹 7 样式 8 登录 9 完成
     m_pages.clear();
     for (int i = 0; i < m_stack->count(); ++i)
         m_pages.append(m_stack->widget(i));
@@ -230,6 +427,7 @@ void OnboardingWizard::buildStepper(QWidget *parent)
         tr("Java \u7BA1\u7406"),             // Java 管理
         tr("\u5B9E\u4F8B\u6587\u4EF6\u5939"), // 实例文件夹
         tr("\u6837\u5F0F\u8BBE\u7F6E"),      // 样式设置
+        tr("\u767B\u5F55\u8D26\u6237"),      // 登录账户
     };
 
     m_stepNodes.clear();
@@ -239,7 +437,7 @@ void OnboardingWizard::buildStepper(QWidget *parent)
 
     // 两侧等分拉伸，使步骤组在宽卡片内居中（隐藏部分步骤后仍保持居中）
     lay->addStretch(1);
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         if (i > 0) {
             QFrame *line = new QFrame(m_stepperWidget);
             line->setObjectName(QStringLiteral("obwStepLine"));
@@ -1940,6 +2138,1224 @@ void OnboardingWizard::buildStep5()
 }
 
 /* ============================================================
+ * 登录步骤（样式之后、完成页之前）
+ * 左栏扫码登录 + 右栏登录卡（登录 / 注册 / 找回密码三套表单），objectName 与
+ * 论坛账户页登录卡一致（fb 前缀），配色也用同一套，看着就是原来的登录页；
+ * 已登录（包括刚在引导里登录成功）换成已登录卡，不想登录就点「跳过登录」。
+ * ============================================================ */
+void OnboardingWizard::buildStepLogin()
+{
+    m_loginPage = new QWidget(m_stack);
+    m_loginPage->setObjectName(QStringLiteral("obwPageLogin"));
+    QVBoxLayout *lay = new QVBoxLayout(m_loginPage);
+    lay->setContentsMargins(32, 18, 32, 16);
+    lay->setSpacing(10);
+
+    // 这一步不再摆页面级标题 / 说明：登录卡自己带标题（登录 / 注册 / 找回密码），
+    // 和论坛账户页的登录卡一样，卡片本身就是这一页的重点，也省下注册表单要用的高度
+
+    // 左右两栏：电脑端左边是扫码登录，右边是账号密码登录卡；手机端左栏整块不建
+    // （拿自己的屏幕扫自己的码没有意义）
+    m_loginColumns = new QWidget(m_loginPage);
+    QHBoxLayout *columns = new QHBoxLayout(m_loginColumns);
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(18);
+    columns->addStretch();
+
+    if (!kObwMobileLoginPlatform) {
+        // ── 左栏：扫码登录 ──
+        // 二维码的申请与轮询都在 ForumAccountService 里，本栏只负责画图和换文案
+        m_loginQrPanel = new QFrame(m_loginColumns);
+        m_loginQrPanel->setObjectName(QStringLiteral("fbAuthQrPanel"));
+        m_loginQrPanel->setFixedWidth(272);
+        auto *qrLayout = new QVBoxLayout(m_loginQrPanel);
+        qrLayout->setContentsMargins(20, 24, 20, 20);
+        qrLayout->setSpacing(10);
+
+        auto *qrTitle = new QLabel(tr("扫码登录"), m_loginQrPanel);
+        qrTitle->setObjectName(QStringLiteral("fbAuthQrTitle"));
+        qrTitle->setAlignment(Qt::AlignCenter);
+        qrLayout->addWidget(qrTitle);
+
+        // 二维码固定白底：深色模式下也不反色，不然手机扫不出来
+        m_loginQrImage = new QLabel(m_loginQrPanel);
+        m_loginQrImage->setObjectName(QStringLiteral("fbAuthQrImage"));
+        // 图片自带 4 个模块的静区，所以这里不再额外留 padding
+        m_loginQrImage->setFixedSize(214, 214);
+        m_loginQrImage->setAlignment(Qt::AlignCenter);
+        m_loginQrImage->setWordWrap(true);
+        m_loginQrImage->setText(tr("正在获取二维码…"));
+        qrLayout->addWidget(m_loginQrImage, 0, Qt::AlignHCenter);
+
+        m_loginQrStatus = new QLabel(tr("用手机端方块盒子扫一扫"), m_loginQrPanel);
+        m_loginQrStatus->setObjectName(QStringLiteral("fbAuthQrStatus"));
+        m_loginQrStatus->setAlignment(Qt::AlignCenter);
+        m_loginQrStatus->setWordWrap(true);
+        qrLayout->addWidget(m_loginQrStatus);
+
+        m_loginQrDetail = new QLabel(m_loginQrPanel);
+        m_loginQrDetail->setObjectName(QStringLiteral("fbNote"));
+        m_loginQrDetail->setAlignment(Qt::AlignCenter);
+        m_loginQrDetail->setWordWrap(true);
+        qrLayout->addWidget(m_loginQrDetail);
+
+        m_loginQrCountdown = new QLabel(m_loginQrPanel);
+        m_loginQrCountdown->setObjectName(QStringLiteral("fbNote"));
+        m_loginQrCountdown->setAlignment(Qt::AlignCenter);
+        qrLayout->addWidget(m_loginQrCountdown);
+
+        m_loginQrRefresh = new QPushButton(tr("刷新二维码"), m_loginQrPanel);
+        m_loginQrRefresh->setObjectName(QStringLiteral("fbBtnGhost"));
+        m_loginQrRefresh->setFixedHeight(32);
+        m_loginQrRefresh->setCursor(Qt::PointingHandCursor);
+        m_loginQrRefresh->hide();
+        connect(m_loginQrRefresh, &QPushButton::clicked, this, &OnboardingWizard::startLoginQr);
+        qrLayout->addWidget(m_loginQrRefresh, 0, Qt::AlignHCenter);
+
+        qrLayout->addStretch(1);
+
+        m_loginQrFoot =
+            new QLabel(tr("扫完在手机上点「确认登录」，这台电脑就直接登录好了"), m_loginQrPanel);
+        m_loginQrFoot->setObjectName(QStringLiteral("fbNote"));
+        m_loginQrFoot->setAlignment(Qt::AlignCenter);
+        m_loginQrFoot->setWordWrap(true);
+        qrLayout->addWidget(m_loginQrFoot);
+
+        m_loginQrTimer = new QTimer(m_loginQrPanel);
+        m_loginQrTimer->setInterval(1000);
+        connect(m_loginQrTimer, &QTimer::timeout, this, &OnboardingWizard::tickLoginQrCountdown);
+
+        columns->addWidget(m_loginQrPanel);
+    }
+
+    // ── 右栏：登录 / 注册 / 找回密码卡 ──
+    // 结构照论坛账户页的登录卡：标题 → 说明 → 登录 / 注册页签 → 错误条 →
+    // 登录 / 注册表单（或找回密码表单）→ 协议提示；找回密码时页签与扫码栏一起收起
+    m_loginCard = new QFrame(m_loginColumns);
+    m_loginCard->setObjectName(QStringLiteral("fbAuthCard"));
+    m_loginCard->setFixedWidth(430);
+    auto *cardLay = new QVBoxLayout(m_loginCard);
+    cardLay->setContentsMargins(26, 20, 26, 18);
+    cardLay->setSpacing(0);
+
+    m_loginTitle = new QLabel(tr("登录方块盒子账户"), m_loginCard);
+    m_loginTitle->setObjectName(QStringLiteral("fbAuthTitle"));
+    m_loginTitle->setWordWrap(true);
+    cardLay->addWidget(m_loginTitle);
+
+    cardLay->addSpacing(4);
+    m_loginSub = new QLabel(tr("用你的方块盒子账号发帖、评论、收藏。"), m_loginCard);
+    m_loginSub->setObjectName(QStringLiteral("fbAuthSub"));
+    m_loginSub->setWordWrap(true);
+    cardLay->addWidget(m_loginSub);
+    cardLay->addSpacing(14);
+
+    // ── 登录 / 注册 页签（找回密码时整块收起）──
+    m_loginTabsHost = new QWidget(m_loginCard);
+    {
+        auto *tabsWrap = new QVBoxLayout(m_loginTabsHost);
+        // 下边距放在自己身上：切到找回密码时整块隐藏，不会多留一段空白
+        tabsWrap->setContentsMargins(0, 0, 0, 14);
+        tabsWrap->setSpacing(0);
+
+        auto *tabsTrack = new QWidget(m_loginTabsHost);
+        tabsTrack->setObjectName(QStringLiteral("fbAuthTabs"));
+        auto *tabsLayout = new QHBoxLayout(tabsTrack);
+        tabsLayout->setContentsMargins(4, 4, 4, 4);
+        tabsLayout->setSpacing(4);
+
+        const QStringList paneLabels = {tr("登录"), tr("注册")};
+        for (int i = 0; i < paneLabels.size(); ++i) {
+            auto *tab = new QPushButton(paneLabels.at(i), tabsTrack);
+            tab->setObjectName(QStringLiteral("fbAuthTab"));
+            tab->setCheckable(true);
+            tab->setAutoExclusive(true);
+            tab->setChecked(i == 0);
+            tab->setCursor(Qt::PointingHandCursor);
+            tab->setFixedHeight(34);
+            connect(tab, &QPushButton::clicked, this, [this, i]() { onLoginTabClicked(i); });
+            tabsLayout->addWidget(tab, 1);
+            m_loginTabButtons.append(tab);
+        }
+        tabsWrap->addWidget(tabsTrack);
+    }
+    cardLay->addWidget(m_loginTabsHost);
+
+    m_loginError = new QLabel(m_loginCard);
+    m_loginError->setObjectName(QStringLiteral("fbError"));
+    m_loginError->setWordWrap(true);
+    m_loginError->hide();
+    cardLay->addWidget(m_loginError);
+    cardLay->addSpacing(12);
+
+    m_loginFormHost = new QWidget(m_loginCard);
+    auto *formLay = new QVBoxLayout(m_loginFormHost);
+    formLay->setContentsMargins(0, 0, 0, 0);
+    formLay->setSpacing(0);
+
+    m_loginNameEdit = new QLineEdit(m_loginFormHost);
+    m_loginNameEdit->setObjectName(QStringLiteral("fbInput"));
+    m_loginNameEdit->setPlaceholderText(tr("中文、字母、数字，2–20 位"));
+    m_loginNameEdit->setMaxLength(20);
+    formLay->addWidget(obwLoginField(tr("用户名"), m_loginNameEdit, m_loginFormHost));
+    formLay->addSpacing(12);
+
+    m_loginPassEdit = new QLineEdit(m_loginFormHost);
+    m_loginPassEdit->setObjectName(QStringLiteral("fbInput"));
+    m_loginPassEdit->setEchoMode(QLineEdit::Password);
+    m_loginPassEdit->setPlaceholderText(tr("至少 6 位"));
+    // 论坛服务端最多收 72 位，这里先挡住，免得到提交时才被打回
+    m_loginPassEdit->setMaxLength(72);
+    // 密码栏右侧那行小字：忘记密码不占第三步，点了在同一张卡里换成找回表单
+    m_loginForgotBtn = new QPushButton(tr("忘记密码？"), m_loginFormHost);
+    m_loginForgotBtn->setObjectName(QStringLiteral("fbLink"));
+    m_loginForgotBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_loginForgotBtn, &QPushButton::clicked, this, &OnboardingWizard::openLoginRecover);
+    formLay->addWidget(obwLoginField(tr("密码"), m_loginPassEdit, m_loginFormHost, m_loginForgotBtn));
+
+    // ── 注册用：密码强度（登录时整块收起）──
+    // 四段小条 + 右侧等级文字 + 一句建议，跟着密码框内容实时刷新
+    m_loginPwStrengthField = new QWidget(m_loginFormHost);
+    {
+        auto *strengthLayout = new QVBoxLayout(m_loginPwStrengthField);
+        // 上边距放在自己身上：登录时整块隐藏，不会多留一段空白
+        strengthLayout->setContentsMargins(0, 6, 0, 0);
+        strengthLayout->setSpacing(6);
+
+        auto *meterRow = new QHBoxLayout();
+        meterRow->setContentsMargins(0, 0, 0, 0);
+        meterRow->setSpacing(6);
+        for (int i = 0; i < 4; ++i) {
+            auto *seg = new QFrame(m_loginPwStrengthField);
+            seg->setObjectName(QStringLiteral("fbPwSeg"));
+            seg->setFixedHeight(5);
+            seg->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            seg->setProperty("on", false);
+            seg->setProperty("tone", QStringLiteral("weak"));
+            meterRow->addWidget(seg, 1);
+            m_loginPwStrengthSegs.append(seg);
+        }
+        m_loginPwStrengthLabel = new QLabel(m_loginPwStrengthField);
+        m_loginPwStrengthLabel->setObjectName(QStringLiteral("fbPwStrengthLabel"));
+        m_loginPwStrengthLabel->setMinimumWidth(48);
+        m_loginPwStrengthLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        meterRow->addWidget(m_loginPwStrengthLabel, 0);
+        strengthLayout->addLayout(meterRow);
+
+        m_loginPwStrengthNote = new QLabel(m_loginPwStrengthField);
+        m_loginPwStrengthNote->setObjectName(QStringLiteral("fbPwStrengthNote"));
+        m_loginPwStrengthNote->setWordWrap(true);
+        strengthLayout->addWidget(m_loginPwStrengthNote);
+
+        m_loginPwStrengthField->hide();
+        formLay->addWidget(m_loginPwStrengthField);
+    }
+    connect(m_loginPassEdit, &QLineEdit::textChanged, this,
+            [this]() { updateLoginPasswordStrength(); });
+    // 用户名也算进强度判断（拿用户名当密码会降一级），所以用户名变了也要刷新
+    connect(m_loginNameEdit, &QLineEdit::textChanged, this,
+            [this]() { updateLoginPasswordStrength(); });
+    updateLoginPasswordStrength();
+
+    // ── 注册用：确认密码 ──
+    m_loginConfirmEdit = new QLineEdit(m_loginFormHost);
+    m_loginConfirmEdit->setObjectName(QStringLiteral("fbInput"));
+    m_loginConfirmEdit->setEchoMode(QLineEdit::Password);
+    m_loginConfirmEdit->setPlaceholderText(tr("再输一次"));
+    m_loginConfirmEdit->setMaxLength(72);
+    m_loginConfirmField =
+        obwLoginFieldBlock(m_loginFormHost,
+                           obwLoginField(tr("确认密码"), m_loginConfirmEdit, m_loginFormHost));
+    m_loginConfirmField->hide();
+    formLay->addWidget(m_loginConfirmField);
+
+    // ── 注册用：邮箱 + 邮箱验证码（论坛要求注册就验证邮箱时才露出来） ──
+    m_loginEmailEdit = new QLineEdit(m_loginFormHost);
+    m_loginEmailEdit->setObjectName(QStringLiteral("fbInput"));
+    m_loginEmailEdit->setPlaceholderText(tr("要收验证码，请填常用邮箱"));
+    m_loginEmailEdit->setMaxLength(120);
+    m_loginEmailField =
+        obwLoginFieldBlock(m_loginFormHost,
+                           obwLoginField(tr("邮箱"), m_loginEmailEdit, m_loginFormHost));
+    m_loginEmailField->hide();
+    formLay->addWidget(m_loginEmailField);
+
+    m_loginCodeEdit = new QLineEdit(m_loginFormHost);
+    m_loginCodeEdit->setObjectName(QStringLiteral("fbInput"));
+    m_loginCodeEdit->setPlaceholderText(tr("邮箱收到的 6 位验证码"));
+    m_loginCodeEdit->setMaxLength(6);
+    m_loginCodeEdit->setFixedHeight(36);   // 与右侧「发送验证码」按钮等高
+
+    m_loginSendCodeBtn = new QPushButton(tr("发送验证码"), m_loginFormHost);
+    m_loginSendCodeBtn->setObjectName(QStringLiteral("fbBtnGhost"));
+    m_loginSendCodeBtn->setFixedHeight(36);
+    m_loginSendCodeBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_loginSendCodeBtn, &QPushButton::clicked, this,
+            &OnboardingWizard::sendLoginEmailCode);
+
+    m_loginCodeNote =
+        new QLabel(tr("验证码 10 分钟内有效；没收到就看看垃圾邮件箱"), m_loginFormHost);
+    m_loginCodeNote->setObjectName(QStringLiteral("fbNote"));
+    m_loginCodeNote->setWordWrap(true);
+
+    auto *codeRow = new QHBoxLayout();
+    codeRow->setContentsMargins(0, 0, 0, 0);
+    codeRow->setSpacing(8);
+    codeRow->addWidget(m_loginCodeEdit, 1);
+    codeRow->addWidget(m_loginSendCodeBtn);
+
+    auto *codeHost = new QWidget(m_loginFormHost);
+    auto *codeHostLayout = new QVBoxLayout(codeHost);
+    codeHostLayout->setContentsMargins(0, 0, 0, 0);
+    codeHostLayout->setSpacing(6);
+    codeHostLayout->addLayout(codeRow);
+    codeHostLayout->addWidget(m_loginCodeNote);
+
+    m_loginCodeField =
+        obwLoginFieldBlock(m_loginFormHost,
+                           obwLoginField(tr("邮箱验证码"), codeHost, m_loginFormHost));
+    m_loginCodeField->hide();
+    formLay->addWidget(m_loginCodeField);
+
+    // 注册 / 找回两处「发送验证码」共用一条 60 秒重发冷却
+    m_loginCodeTimer = new QTimer(m_loginCard);
+    m_loginCodeTimer->setInterval(1000);
+    connect(m_loginCodeTimer, &QTimer::timeout, this, &OnboardingWizard::tickLoginCodeCooldown);
+
+    formLay->addSpacing(16);
+    m_loginSubmitBtn = new QPushButton(tr("登录"), m_loginFormHost);
+    m_loginSubmitBtn->setObjectName(QStringLiteral("fbPrimaryBlock"));
+    m_loginSubmitBtn->setFixedHeight(44);
+    m_loginSubmitBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_loginSubmitBtn, &QPushButton::clicked, this, &OnboardingWizard::submitLogin);
+    formLay->addWidget(m_loginSubmitBtn);
+    formLay->addSpacing(8);
+
+    // 登录前的协议提示：链接颜色跟随主题，换主题时由 applyLoginTheme 重写文案
+    m_loginLegalNote = new QLabel(m_loginFormHost);
+    m_loginLegalNote->setObjectName(QStringLiteral("fbNote"));
+    m_loginLegalNote->setWordWrap(true);
+    m_loginLegalNote->setAlignment(Qt::AlignCenter);
+    m_loginLegalNote->setTextFormat(Qt::RichText);
+    m_loginLegalNote->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    m_loginLegalNote->setOpenExternalLinks(false);
+    connect(m_loginLegalNote, &QLabel::linkActivated, this, [](const QString &href) {
+        if (href == QLatin1String("terms"))
+            UserAgreementDialog::showDocument(UserAgreementDialog::TermsOfUse);
+        else if (href == QLatin1String("privacy"))
+            UserAgreementDialog::showDocument(UserAgreementDialog::PrivacyPolicy);
+    });
+    formLay->addWidget(m_loginLegalNote);
+    cardLay->addWidget(m_loginFormHost);
+
+    // ── 找回密码表单（对应论坛账户页的独立找回页，这里在同一张卡里换上来）──
+    m_loginRecoverHost = new QWidget(m_loginCard);
+    {
+        auto *recLay = new QVBoxLayout(m_loginRecoverHost);
+        recLay->setContentsMargins(0, 0, 0, 0);
+        recLay->setSpacing(0);
+
+        auto *recTip = new QLabel(
+            tr("验证码 10 分钟内有效；没收到就翻翻垃圾邮件箱，有时候会被当成广告拦下来。"),
+            m_loginRecoverHost);
+        recTip->setObjectName(QStringLiteral("fbNote"));
+        recTip->setWordWrap(true);
+        recLay->addWidget(recTip);
+
+        m_loginRecEmailEdit = new QLineEdit(m_loginRecoverHost);
+        m_loginRecEmailEdit->setObjectName(QStringLiteral("fbInput"));
+        m_loginRecEmailEdit->setPlaceholderText(tr("注册账号时填的那个邮箱"));
+        m_loginRecEmailEdit->setMaxLength(120);
+        recLay->addWidget(obwLoginFieldBlock(
+            m_loginRecoverHost,
+            obwLoginField(tr("注册邮箱"), m_loginRecEmailEdit, m_loginRecoverHost)));
+
+        m_loginRecCodeEdit = new QLineEdit(m_loginRecoverHost);
+        m_loginRecCodeEdit->setObjectName(QStringLiteral("fbInput"));
+        m_loginRecCodeEdit->setPlaceholderText(tr("邮箱收到的 6 位验证码"));
+        m_loginRecCodeEdit->setMaxLength(6);
+        m_loginRecCodeEdit->setFixedHeight(36);
+
+        m_loginRecSendCodeBtn = new QPushButton(tr("发送验证码"), m_loginRecoverHost);
+        m_loginRecSendCodeBtn->setObjectName(QStringLiteral("fbBtnGhost"));
+        m_loginRecSendCodeBtn->setFixedHeight(36);
+        m_loginRecSendCodeBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_loginRecSendCodeBtn, &QPushButton::clicked, this,
+                &OnboardingWizard::sendLoginRecoverCode);
+
+        m_loginRecCodeNote =
+            new QLabel(tr("点「发送验证码」，我们会把 6 位数字发到这个邮箱。"), m_loginRecoverHost);
+        m_loginRecCodeNote->setObjectName(QStringLiteral("fbNote"));
+        m_loginRecCodeNote->setWordWrap(true);
+
+        auto *recCodeRow = new QHBoxLayout();
+        recCodeRow->setContentsMargins(0, 0, 0, 0);
+        recCodeRow->setSpacing(8);
+        recCodeRow->addWidget(m_loginRecCodeEdit, 1);
+        recCodeRow->addWidget(m_loginRecSendCodeBtn);
+
+        auto *recCodeHost = new QWidget(m_loginRecoverHost);
+        auto *recCodeHostLayout = new QVBoxLayout(recCodeHost);
+        recCodeHostLayout->setContentsMargins(0, 0, 0, 0);
+        recCodeHostLayout->setSpacing(6);
+        recCodeHostLayout->addLayout(recCodeRow);
+        recCodeHostLayout->addWidget(m_loginRecCodeNote);
+        recLay->addWidget(obwLoginFieldBlock(
+            m_loginRecoverHost,
+            obwLoginField(tr("邮箱验证码"), recCodeHost, m_loginRecoverHost)));
+
+        m_loginRecPassEdit = new QLineEdit(m_loginRecoverHost);
+        m_loginRecPassEdit->setObjectName(QStringLiteral("fbInput"));
+        m_loginRecPassEdit->setEchoMode(QLineEdit::Password);
+        m_loginRecPassEdit->setPlaceholderText(tr("设置新密码，至少 6 位"));
+        m_loginRecPassEdit->setMaxLength(72);
+        recLay->addWidget(obwLoginFieldBlock(
+            m_loginRecoverHost,
+            obwLoginField(tr("新密码"), m_loginRecPassEdit, m_loginRecoverHost)));
+
+        m_loginRecConfirmEdit = new QLineEdit(m_loginRecoverHost);
+        m_loginRecConfirmEdit->setObjectName(QStringLiteral("fbInput"));
+        m_loginRecConfirmEdit->setEchoMode(QLineEdit::Password);
+        m_loginRecConfirmEdit->setPlaceholderText(tr("再输一次"));
+        m_loginRecConfirmEdit->setMaxLength(72);
+        recLay->addWidget(obwLoginFieldBlock(
+            m_loginRecoverHost,
+            obwLoginField(tr("确认新密码"), m_loginRecConfirmEdit, m_loginRecoverHost)));
+
+        recLay->addSpacing(18);
+        m_loginRecSubmitBtn = new QPushButton(tr("重设密码并登录"), m_loginRecoverHost);
+        m_loginRecSubmitBtn->setObjectName(QStringLiteral("fbPrimaryBlock"));
+        m_loginRecSubmitBtn->setFixedHeight(44);
+        m_loginRecSubmitBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_loginRecSubmitBtn, &QPushButton::clicked, this, &OnboardingWizard::submitLogin);
+        recLay->addWidget(m_loginRecSubmitBtn);
+
+        recLay->addSpacing(14);
+        auto *recBackRow = new QHBoxLayout();
+        recBackRow->setContentsMargins(0, 0, 0, 0);
+        recBackRow->addStretch();
+        auto *recBackBtn = new QPushButton(tr("想起来了？返回登录"), m_loginRecoverHost);
+        recBackBtn->setObjectName(QStringLiteral("fbLink"));
+        recBackBtn->setCursor(Qt::PointingHandCursor);
+        connect(recBackBtn, &QPushButton::clicked, this,
+                [this]() { onLoginTabClicked(0); });
+        recBackRow->addWidget(recBackBtn);
+        recBackRow->addStretch();
+        recLay->addLayout(recBackRow);
+    }
+    m_loginRecoverHost->hide();
+    cardLay->addWidget(m_loginRecoverHost);
+
+    // ── 已登录卡（登录成功后换上来）──
+    m_loginDoneHost = new QWidget(m_loginCard);
+    auto *doneLay = new QVBoxLayout(m_loginDoneHost);
+    doneLay->setContentsMargins(0, 0, 0, 0);
+    doneLay->setSpacing(8);
+    doneLay->addStretch(1);
+    m_loginDoneText = new QLabel(m_loginDoneHost);
+    m_loginDoneText->setObjectName(QStringLiteral("fbNote"));
+    m_loginDoneText->setAlignment(Qt::AlignCenter);
+    m_loginDoneText->setWordWrap(true);
+    doneLay->addWidget(m_loginDoneText);
+    doneLay->addStretch(1);
+    m_loginDoneHost->hide();
+    cardLay->addWidget(m_loginDoneHost);
+
+    columns->addWidget(m_loginCard);
+    columns->addStretch();
+    lay->addWidget(m_loginColumns);
+
+    // ── 跳过登录：两栏下方居中，不想登录也能直接进完成页 ──
+    QHBoxLayout *skipRow = new QHBoxLayout();
+    skipRow->setContentsMargins(0, 0, 0, 0);
+    skipRow->addStretch();
+    m_loginSkipBtn = new QPushButton(tr("暂不登录，跳过"), m_loginPage);
+    m_loginSkipBtn->setObjectName(QStringLiteral("fbLink"));
+    m_loginSkipBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_loginSkipBtn, &QPushButton::clicked, this, &OnboardingWizard::goDone);
+    skipRow->addWidget(m_loginSkipBtn);
+    skipRow->addStretch();
+    lay->addSpacing(4);
+    lay->addLayout(skipRow);
+    lay->addStretch(1);
+
+    m_stack->addWidget(m_loginPage);
+
+    // 登录服务的信号是全局的：这里只认自己发起的等待（扫码看 m_loginQrRunning，
+    // 密码登录看 m_loginBusy），论坛账户页那边同时也在听同一批信号
+    auto *service = ForumAccountService::instance();
+    // 扫码登录：二维码到手就画上去，扫码 / 过期换文案，登录成功交给 userChanged 换已登录卡
+    connect(service, &ForumAccountService::qrLoginStarted, this,
+            [this](const QString &, const QString &scanUrl, int expiresIn) {
+                if (!m_loginQrRunning)
+                    return;
+                m_loginQrRemaining = expiresIn > 0 ? expiresIn : 120;
+                const QPixmap pixmap = obwLoginQrPixmap(scanUrl);
+                if (pixmap.isNull()) {
+                    showLoginQrFailure(tr("这张二维码没有加载成功"));
+                    return;
+                }
+                m_loginQrImage->setToolTip(QString());
+                m_loginQrImage->setGraphicsEffect(nullptr);
+                m_loginQrImage->setPixmap(pixmap);
+                m_loginQrStatus->setText(tr("请用手机端方块盒子，或用微信 / QQ 扫码"));
+                m_loginQrDetail->clear();
+                m_loginQrRefresh->hide();
+                m_loginQrTimer->start();
+                tickLoginQrCountdown();   // 先把倒计时写出来，别空一行
+            });
+    connect(service, &ForumAccountService::qrLoginStateChanged, this,
+            [this](const QString &status, const QString &message) {
+                if (!m_loginQrRunning)
+                    return;
+                if (status == QLatin1String("pending")) {
+                    m_loginQrImage->setGraphicsEffect(nullptr);
+                    m_loginQrStatus->setText(tr("请用手机端方块盒子扫一扫"));
+                    m_loginQrDetail->clear();
+                    m_loginQrRefresh->hide();
+                    return;
+                }
+                if (status == QLatin1String("scanned")) {
+                    // 这张码已经被扫了：压暗一下，省得旁边的人再对着它扫一遍
+                    if (!m_loginQrImage->pixmap().isNull() && !m_loginQrImage->graphicsEffect()) {
+                        auto *dim = new QGraphicsOpacityEffect(m_loginQrImage);
+                        dim->setOpacity(0.32);
+                        m_loginQrImage->setGraphicsEffect(dim);
+                    }
+                    m_loginQrStatus->setText(tr("已扫码，请在手机上确认登录"));
+                    // message 是扫码人的昵称：一起显示，方便确认是不是自己扫的
+                    const QString nickname = message.trimmed();
+                    m_loginQrDetail->setText(nickname.isEmpty()
+                                                 ? QString()
+                                                 : tr("扫码人：%1").arg(nickname));
+                    return;
+                }
+                if (status == QLatin1String("expired"))
+                    showLoginQrFailure(message);
+            });
+    connect(service, &ForumAccountService::qrLoginFailed, this, [this](const QString &message) {
+        if (m_loginQrRunning)
+            showLoginQrFailure(message);
+    });
+    connect(service, &ForumAccountService::qrLoginSucceeded, this, [this](const ForumUser &) {
+        m_loginQrRunning = false;
+        m_loginQrTimer->stop();
+        m_loginQrStatus->setText(tr("登录成功"));
+    });
+
+    // 登录 / 注册 / 重设密码：失败把错误亮出来，成功换已登录卡（userChanged 一起发）
+    connect(service, &ForumAccountService::requestFailed, this,
+            [this](const QString &message, int) {
+                // 发邮箱验证码失败也走这条：先让按钮复位，再把错误摆出来
+                const bool wasBusy = m_loginBusy || m_loginCodeBusy;
+                m_loginBusy = false;
+                m_loginCodeBusy = false;
+                updateLoginCodeUi();
+                if (!wasBusy)
+                    return;   // 不是本卡发起的请求，别抢别人的错误提示
+                setLoginPane(m_loginPane);   // 提交按钮文案 / 可用状态一起复位
+                m_loginError->setText(message);
+                m_loginError->show();
+            });
+
+    // 注册 / 找回的邮箱验证码：发出去后进入 60 秒重发冷却，两处按钮一起刷新
+    connect(service, &ForumAccountService::registerEmailCodeSent, this, [this](int) {
+        m_loginCodeBusy = false;
+        m_loginCodeCooldown = 60;
+        if (m_loginCodeTimer)
+            m_loginCodeTimer->start();
+        if (m_loginCodeNote)
+            m_loginCodeNote->setText(tr("验证码已发送，10 分钟内有效；没收到就看看垃圾邮件箱"));
+        updateLoginCodeUi();
+        if (m_loginCodeEdit)
+            m_loginCodeEdit->setFocus();
+    });
+    // 找回密码发码成功：顺带告诉用户这个邮箱对应哪个账号（忘了用户名的也能对上号）
+    connect(service, &ForumAccountService::recoverEmailCodeSent, this,
+            [this](int, const QString &username) {
+                m_loginCodeBusy = false;
+                m_loginCodeCooldown = 60;
+                if (m_loginCodeTimer)
+                    m_loginCodeTimer->start();
+                if (m_loginRecCodeNote) {
+                    m_loginRecCodeNote->setText(
+                        username.isEmpty()
+                            ? tr("验证码已发送，10 分钟内有效；没收到就看看垃圾邮件箱")
+                            : tr("验证码已发到这个邮箱，账号是「%1」；10 分钟内有效。")
+                                  .arg(username));
+                }
+                updateLoginCodeUi();
+                if (m_loginRecCodeEdit)
+                    m_loginRecCodeEdit->setFocus();
+            });
+    // 论坛的注册规矩（要不要邮箱验证）拿到后，注册表单立刻按新规矩换
+    connect(service, &ForumAccountService::registerPolicyChanged, this,
+            [this](bool emailRequired, bool) {
+                m_loginRegisterEmailRequired = emailRequired;
+                if (m_loginPane == 1)
+                    setLoginPane(1);
+            });
+    connect(service, &ForumAccountService::userChanged, this,
+            [this](const ForumUser &) { renderLoginIdentity(); });
+    connect(service, &ForumAccountService::sessionExpired, this,
+            [this]() { renderLoginIdentity(); });
+
+    // 登录卡的配色跟随主题（浅色 / 深色 / 强调色），换主题时重刷
+    if (ThemeManager::instance()) {
+        connect(ThemeManager::instance(), &ThemeManager::themeChanged, this,
+                [this](ThemeManager::ThemeType) { applyLoginTheme(); });
+        connect(ThemeManager::instance(), &ThemeManager::themeColorChanged, this,
+                [this](const QString &) { applyLoginTheme(); });
+    }
+    applyLoginTheme();
+}
+
+/* ============================================================
+ * 登录步骤：状态与扫码细节
+ * ============================================================ */
+void OnboardingWizard::syncLoginStep()
+{
+    ForumAccountService *service = ForumAccountService::instance();
+    if (!service->isLoggedIn()) {
+        // 每次进这一步都从「登录」表单开始；顺便问一次论坛的注册规矩
+        // （要不要邮箱验证），注册表单按结果决定露不露邮箱那几栏
+        setLoginPane(0);
+        service->fetchRegisterPolicy();
+    }
+    renderLoginIdentity();
+    // 未登录才申请二维码；手机端没有扫码栏，什么都不用做
+    if (!kObwMobileLoginPlatform && !service->isLoggedIn())
+        startLoginQr();
+}
+
+void OnboardingWizard::renderLoginIdentity()
+{
+    ForumAccountService *service = ForumAccountService::instance();
+    if (service->isLoggedIn()) {
+        const ForumUser user = service->user();
+        const QString name = user.displayName.isEmpty() ? user.username : user.displayName;
+        m_loginTitle->setText(tr("登录成功"));
+        m_loginSub->setText(tr("已登录账号 %1，发帖、评论、收藏都能用了。").arg(name));
+        m_loginError->hide();
+        // 三套表单（登录 / 注册 / 找回密码）一起收起来，只留已登录卡
+        if (m_loginTabsHost)
+            m_loginTabsHost->hide();
+        m_loginFormHost->hide();
+        if (m_loginRecoverHost)
+            m_loginRecoverHost->hide();
+        m_loginDoneText->setText(tr("想换账号？完成引导后到「社区论坛」的账号设置里退出登录即可。"));
+        m_loginDoneHost->show();
+        m_loginSkipBtn->hide();
+        // 已经登录了，左栏那张码就没必要再摆着：整块收起来，让登录卡居中
+        if (m_loginQrPanel)
+            m_loginQrPanel->hide();
+        stopLoginQr();
+    } else {
+        m_loginError->hide();
+        m_loginDoneHost->hide();
+        m_loginSkipBtn->show();
+        if (m_loginQrPanel)
+            m_loginQrPanel->show();
+        setLoginPane(m_loginPane);
+    }
+}
+
+/**
+ * 登录卡里三套表单的切换：0 登录 / 1 注册 / 2 找回密码。
+ * 找回密码时「登录 / 注册」页签与左栏扫码一起收起，卡片单独居中，与论坛账户页一致。
+ */
+void OnboardingWizard::setLoginPane(int pane)
+{
+    if (ForumAccountService::instance()->isLoggedIn()) {
+        renderLoginIdentity();
+        return;
+    }
+
+    m_loginPane = qBound(0, pane, 2);
+    const bool registering = m_loginPane == 1;
+    const bool recovering = m_loginPane == 2;
+
+    for (int i = 0; i < m_loginTabButtons.size(); ++i)
+        m_loginTabButtons.at(i)->setChecked(i == (registering ? 1 : 0));
+
+    if (m_loginTabsHost)
+        m_loginTabsHost->setVisible(!recovering);
+    if (m_loginFormHost)
+        m_loginFormHost->setVisible(!recovering);
+    if (m_loginRecoverHost)
+        m_loginRecoverHost->setVisible(recovering);
+    if (m_loginQrPanel)
+        m_loginQrPanel->setVisible(!recovering);
+
+    if (m_loginTitle) {
+        m_loginTitle->setText(recovering ? tr("找回密码")
+                               : registering ? tr("注册方块盒子账户")
+                                             : tr("登录方块盒子账户"));
+    }
+    if (m_loginSub) {
+        m_loginSub->setText(
+            recovering
+                ? tr("忘了密码也不要紧：用注册时填的邮箱收验证码，重设之后直接登录。")
+                : registering
+                      ? (m_loginRegisterEmailRequired
+                             ? tr("取个名字、填个邮箱验证一下，之后就能发帖和回复了。")
+                             : tr("取个名字，之后就能发帖和回复了。"))
+                      : tr("用你的方块盒子账号发帖、评论、收藏。"));
+    }
+
+    // 注册多出确认密码 / 邮箱 / 验证码，登录时收起；论坛没要求邮箱就只多一栏确认密码
+    const bool needEmail = registering && m_loginRegisterEmailRequired;
+    if (m_loginConfirmField)
+        m_loginConfirmField->setVisible(registering);
+    if (m_loginPwStrengthField)
+        m_loginPwStrengthField->setVisible(registering);
+    if (m_loginEmailField)
+        m_loginEmailField->setVisible(needEmail);
+    if (m_loginCodeField)
+        m_loginCodeField->setVisible(needEmail);
+    // 「忘记密码？」只在登录表单下露出来
+    if (m_loginForgotBtn) {
+        m_loginForgotBtn->setVisible(!registering);
+        m_loginForgotBtn->setEnabled(!m_loginBusy);
+    }
+
+    if (m_loginSubmitBtn) {
+        m_loginSubmitBtn->setEnabled(!m_loginBusy);
+        m_loginSubmitBtn->setText(registering
+                                      ? (m_loginBusy ? tr("注册中…") : tr("注册并登录"))
+                                      : (m_loginBusy ? tr("登录中…") : tr("登录")));
+    }
+    if (m_loginRecSubmitBtn) {
+        m_loginRecSubmitBtn->setEnabled(!m_loginBusy);
+        m_loginRecSubmitBtn->setText(m_loginBusy ? tr("重设中…") : tr("重设密码并登录"));
+    }
+    for (QPushButton *tab : m_loginTabButtons)
+        tab->setEnabled(!m_loginBusy);
+
+    if (m_loginError && !m_loginError->text().isEmpty())
+        m_loginError->hide();
+
+    updateLoginPasswordStrength();
+    updateLoginCodeUi();
+}
+
+void OnboardingWizard::updateLoginPasswordStrength()
+{
+    if (!m_loginPwStrengthLabel || !m_loginPwStrengthNote)
+        return;
+
+    const QString password = m_loginPassEdit ? m_loginPassEdit->text() : QString();
+    const QString username = m_loginNameEdit ? m_loginNameEdit->text() : QString();
+    const int score = obwLoginPasswordScore(password, username);
+
+    static const char *const tones[] = {"weak", "fair", "good", "great"};
+    const QString tone = score > 0 ? QString::fromLatin1(tones[score - 1])
+                                   : QStringLiteral("empty");
+
+    for (int i = 0; i < m_loginPwStrengthSegs.size(); ++i) {
+        QFrame *seg = m_loginPwStrengthSegs.at(i);
+        const bool on = (score > 0) && (i < score);
+        if (seg->property("on").toBool() == on && seg->property("tone").toString() == tone)
+            continue;
+        seg->setProperty("on", on);
+        seg->setProperty("tone", tone);
+        // 动态属性变化不会自动重套样式表，这里手动刷一下，颜色才跟着换
+        seg->style()->unpolish(seg);
+        seg->style()->polish(seg);
+        seg->update();
+    }
+
+    QString levelText;
+    QString noteText;
+    switch (score) {
+    case 1:
+        levelText = tr("弱");
+        noteText = password.size() < 6
+                       ? tr("还差 %1 位到 6 位底线，先加长一点。").arg(6 - password.size())
+                       : tr("太简单了：再长一点，混上大写字母、数字和符号更安全。");
+        break;
+    case 2:
+        levelText = tr("一般");
+        noteText = tr("能用了，但不算牢靠：加到 12 位以上或加个符号会好很多。");
+        break;
+    case 3:
+        levelText = tr("强");
+        noteText = tr("已经不错了，再长一点就是很牢靠的密码。");
+        break;
+    case 4:
+        levelText = tr("很强");
+        noteText = tr("这个密码很牢靠，记得自己收好。");
+        break;
+    default:
+        levelText = tr("强度");
+        noteText = tr("长度至少 6 位，字母、数字和符号混着用更安全。");
+        break;
+    }
+
+    m_loginPwStrengthLabel->setText(levelText);
+    m_loginPwStrengthNote->setText(noteText);
+    if (m_loginPwStrengthLabel->property("tone").toString() != tone) {
+        m_loginPwStrengthLabel->setProperty("tone", tone);
+        m_loginPwStrengthLabel->style()->unpolish(m_loginPwStrengthLabel);
+        m_loginPwStrengthLabel->style()->polish(m_loginPwStrengthLabel);
+        m_loginPwStrengthLabel->update();
+    }
+}
+
+void OnboardingWizard::updateLoginCodeUi()
+{
+    auto refresh = [this](QPushButton *button, QLineEdit *edit) {
+        if (!button)
+            return;
+        if (edit)
+            edit->setEnabled(!m_loginCodeBusy);
+        button->setEnabled(!m_loginCodeBusy && m_loginCodeCooldown <= 0);
+        if (m_loginCodeBusy)
+            button->setText(tr("发送中…"));
+        else if (m_loginCodeCooldown > 0)
+            button->setText(tr("重新发送(%1s)").arg(m_loginCodeCooldown));
+        else
+            button->setText(tr("发送验证码"));
+    };
+    refresh(m_loginSendCodeBtn, m_loginCodeEdit);
+    refresh(m_loginRecSendCodeBtn, m_loginRecCodeEdit);
+}
+
+void OnboardingWizard::tickLoginCodeCooldown()
+{
+    if (m_loginCodeCooldown > 0)
+        --m_loginCodeCooldown;
+    if (m_loginCodeCooldown <= 0 && m_loginCodeTimer)
+        m_loginCodeTimer->stop();
+    updateLoginCodeUi();
+}
+
+void OnboardingWizard::onLoginTabClicked(int pane)
+{
+    // 提交中不换表单：按钮文案和错误提示都还等着这次请求的结果
+    if (m_loginBusy)
+        return;
+    setLoginPane(pane);
+}
+
+void OnboardingWizard::openLoginRecover()
+{
+    if (m_loginBusy)
+        return;
+    setLoginPane(2);
+    // 每次进来都从干净的表单开始，别把上一次的半截验证码 / 密码留在上面
+    if (m_loginError) {
+        m_loginError->clear();
+        m_loginError->hide();
+    }
+    if (m_loginRecCodeEdit)
+        m_loginRecCodeEdit->clear();
+    if (m_loginRecPassEdit)
+        m_loginRecPassEdit->clear();
+    if (m_loginRecConfirmEdit)
+        m_loginRecConfirmEdit->clear();
+    if (m_loginRecEmailEdit)
+        m_loginRecEmailEdit->setFocus();
+}
+
+// ── 登录卡：给邮箱发验证码（注册 / 找回各一个入口，共用一条冷却） ──
+
+void OnboardingWizard::sendLoginEmailCode()
+{
+    if (m_loginCodeBusy || m_loginCodeCooldown > 0 || !m_loginEmailEdit)
+        return;
+
+    static const QRegularExpression mailPattern(
+        QStringLiteral("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"));
+    const QString email = m_loginEmailEdit->text().trimmed();
+    if (!mailPattern.match(email).hasMatch()) {
+        m_loginError->setText(tr("请先在邮箱那栏填一个正确的地址"));
+        m_loginError->show();
+        return;
+    }
+
+    m_loginError->hide();
+    m_loginCodeBusy = true;
+    updateLoginCodeUi();
+    ForumAccountService::instance()->sendRegisterEmailCode(email);
+}
+
+void OnboardingWizard::sendLoginRecoverCode()
+{
+    if (m_loginCodeBusy || m_loginCodeCooldown > 0 || !m_loginRecEmailEdit)
+        return;
+
+    static const QRegularExpression mailPattern(
+        QStringLiteral("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"));
+    const QString email = m_loginRecEmailEdit->text().trimmed();
+    if (!mailPattern.match(email).hasMatch()) {
+        m_loginError->setText(tr("请先在邮箱那栏填一个正确的地址"));
+        m_loginError->show();
+        return;
+    }
+
+    m_loginError->hide();
+    m_loginCodeBusy = true;
+    updateLoginCodeUi();
+    ForumAccountService::instance()->sendRecoverEmailCode(email);
+}
+
+void OnboardingWizard::submitLogin()
+{
+    if (m_loginBusy)
+        return;
+
+    const bool registering = m_loginPane == 1;
+    const bool recovering = m_loginPane == 2;
+
+    auto showError = [this](const QString &message) {
+        m_loginError->setText(message);
+        m_loginError->show();
+    };
+
+    static const QRegularExpression mailPattern(
+        QStringLiteral("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"));
+    auto isSixDigits = [](const QString &code) {
+        if (code.length() != 6)
+            return false;
+        for (const QChar ch : code) {
+            if (!ch.isDigit())
+                return false;
+        }
+        return true;
+    };
+
+    // ── 找回密码：邮箱 + 验证码 + 新密码 ──
+    if (recovering) {
+        const QString email = m_loginRecEmailEdit ? m_loginRecEmailEdit->text().trimmed() : QString();
+        const QString code = m_loginRecCodeEdit ? m_loginRecCodeEdit->text().trimmed() : QString();
+        const QString password = m_loginRecPassEdit ? m_loginRecPassEdit->text() : QString();
+
+        if (!mailPattern.match(email).hasMatch()) {
+            showError(tr("请填写注册时用的邮箱"));
+            return;
+        }
+        if (!isSixDigits(code)) {
+            showError(tr("请填邮箱收到的 6 位数字验证码，点「发送验证码」会发到上面填的邮箱"));
+            return;
+        }
+        if (password.length() < 6) {
+            showError(tr("新密码至少 6 位"));
+            return;
+        }
+        if (password != (m_loginRecConfirmEdit ? m_loginRecConfirmEdit->text() : QString())) {
+            showError(tr("两次输入的密码不一样"));
+            return;
+        }
+
+        // 重设成功会直接登录：与密码登录共用同一份协议确认
+        if (!UserAgreementDialog::ensureAccepted(UserAgreementDialog::ForumLogin, this)) {
+            showError(tr("需要同意《方块盒子使用协议》和《方块盒子隐私政策》才能登录"));
+            return;
+        }
+
+        m_loginError->hide();
+        m_loginBusy = true;
+        setLoginPane(2);   // 按钮换「重设中…」并禁用
+        ForumAccountService::instance()->recoverAccount(email, code, password);
+        return;
+    }
+
+    // ── 登录 / 注册：用户名 + 密码（注册还要确认密码、可能要邮箱验证码） ──
+    const QString username = m_loginNameEdit->text().trimmed();
+    const QString password = m_loginPassEdit->text();
+
+    if (username.isEmpty()) {
+        showError(tr("请输入用户名"));
+        return;
+    }
+    if (password.length() < 6) {
+        showError(tr("密码至少 6 位"));
+        return;
+    }
+
+    QString email;
+    QString code;
+    if (registering) {
+        if (password != (m_loginConfirmEdit ? m_loginConfirmEdit->text() : QString())) {
+            showError(tr("两次输入的密码不一样"));
+            return;
+        }
+        // 注册必须把邮箱验证过：格式和 6 位验证码先在本地挡一道，少跑一趟服务器
+        if (m_loginRegisterEmailRequired) {
+            email = m_loginEmailEdit ? m_loginEmailEdit->text().trimmed() : QString();
+            code = m_loginCodeEdit ? m_loginCodeEdit->text().trimmed() : QString();
+            if (!mailPattern.match(email).hasMatch()) {
+                showError(tr("请填写正确的邮箱地址"));
+                return;
+            }
+            if (!isSixDigits(code)) {
+                showError(tr("请填邮箱收到的 6 位数字验证码，点「发送验证码」会发到上面填的邮箱"));
+                return;
+            }
+        }
+    }
+
+    // 登录 / 注册前先确认使用协议与隐私政策；拒绝就停在这一步，不提交账号密码（与论坛账户页一致）
+    if (!UserAgreementDialog::ensureAccepted(UserAgreementDialog::ForumLogin, this)) {
+        showError(tr("需要同意《方块盒子使用协议》和《方块盒子隐私政策》才能登录"));
+        return;
+    }
+
+    m_loginError->hide();
+    m_loginBusy = true;
+    setLoginPane(m_loginPane);   // 按钮换「登录中… / 注册中…」并禁用
+
+    if (registering)
+        ForumAccountService::instance()->registerAccount(username, password, email, code);
+    else
+        ForumAccountService::instance()->login(username, password);
+}
+
+void OnboardingWizard::startLoginQr()
+{
+    if (kObwMobileLoginPlatform)
+        return;
+
+    // 同一时间只等一张码：重开前先把上一张作废
+    stopLoginQr();
+    m_loginQrRunning = true;
+    m_loginQrRemaining = 0;
+    m_loginQrImage->setGraphicsEffect(nullptr);
+    m_loginQrImage->setPixmap(QPixmap());
+    m_loginQrImage->setText(tr("正在获取二维码…"));
+    m_loginQrStatus->setText(tr("正在获取二维码…"));
+    m_loginQrDetail->clear();
+    m_loginQrCountdown->clear();
+    m_loginQrRefresh->hide();
+    ForumAccountService::instance()->startQrLogin(obwQrDeviceName());
+}
+
+void OnboardingWizard::stopLoginQr()
+{
+    if (m_loginQrTimer)
+        m_loginQrTimer->stop();
+    // 只有真在等码才向服务端取消，别把别的界面正在等的码顺手作废
+    if (m_loginQrRunning)
+        ForumAccountService::instance()->cancelQrLogin();
+    m_loginQrRunning = false;
+    m_loginQrRemaining = 0;
+}
+
+void OnboardingWizard::tickLoginQrCountdown()
+{
+    if (!m_loginQrCountdown)
+        return;
+
+    if (m_loginQrRemaining <= 0) {
+        m_loginQrTimer->stop();
+        m_loginQrCountdown->clear();
+        return;
+    }
+
+    const QString remain = QStringLiteral("%1:%2")
+                               .arg(m_loginQrRemaining / 60, 2, 10, QLatin1Char('0'))
+                               .arg(m_loginQrRemaining % 60, 2, 10, QLatin1Char('0'));
+    m_loginQrCountdown->setText(tr("二维码 %1 后失效").arg(remain));
+    --m_loginQrRemaining;
+    if (m_loginQrRemaining <= 0) {
+        // 本地倒计时归零就先摆过期态，不等服务端下一次轮询回报
+        m_loginQrTimer->stop();
+        showLoginQrFailure(QString());
+    }
+}
+
+void OnboardingWizard::showLoginQrFailure(const QString &detail)
+{
+    if (m_loginQrTimer)
+        m_loginQrTimer->stop();
+    m_loginQrRemaining = 0;
+    m_loginQrRunning = false;
+    if (m_loginQrCountdown)
+        m_loginQrCountdown->clear();
+    if (m_loginQrImage) {
+        m_loginQrImage->setGraphicsEffect(nullptr);
+        m_loginQrImage->setPixmap(QPixmap());
+        m_loginQrImage->setText(tr("点「刷新二维码」重新获取"));
+    }
+    if (m_loginQrStatus)
+        m_loginQrStatus->setText(tr("二维码已过期"));
+    const QString reason = detail.trimmed();
+    if (m_loginQrDetail)
+        m_loginQrDetail->setText(reason.isEmpty() ? tr("刷新二维码再来一次") : reason);
+    if (m_loginQrRefresh)
+        m_loginQrRefresh->show();
+    // 票据已经作废：让服务端也停掉那一轮没人要的轮询
+    ForumAccountService::instance()->cancelQrLogin();
+}
+
+/**
+ * 登录步骤页的样式：只收录登录卡用到的那部分 fb 选择器，配色值与论坛账户页
+ * currentPalette() 同源（浅色 / 深色一套），换主题或主题色时整段重刷。
+ */
+void OnboardingWizard::applyLoginTheme()
+{
+    if (!m_loginPage)
+        return;
+
+    const bool dark = ThemeManager::instance()
+                      && ThemeManager::instance()->currentTheme() == ThemeManager::DarkTheme;
+    QString bgTint, card, line, line2, ink, ink2, ink3, brand, brandHover, brandSoft,
+        brandLine, onBrand, danger, dangerSoft, warn;
+    if (dark) {
+        bgTint = QStringLiteral("#131b16");
+        card = QStringLiteral("#151d18");
+        line = QStringLiteral("#24312a");
+        line2 = QStringLiteral("#2f4038");
+        ink = QStringLiteral("#e7f0e9");
+        ink2 = QStringLiteral("#a7baac");
+        ink3 = QStringLiteral("#7d9184");
+        brand = QStringLiteral("#66bb6a");
+        brandHover = QStringLiteral("#7cc47f");
+        brandSoft = QStringLiteral("rgba(102, 187, 106, 14%)");
+        brandLine = QStringLiteral("rgba(102, 187, 106, 34%)");
+        onBrand = QStringLiteral("#08210b");
+        danger = QStringLiteral("#ef7c74");
+        dangerSoft = QStringLiteral("rgba(198, 40, 40, 16%)");
+        warn = QStringLiteral("#e0a94a");
+    } else {
+        bgTint = QStringLiteral("#eef6ed");
+        card = QStringLiteral("#ffffff");
+        line = QStringLiteral("#e4ece3");
+        line2 = QStringLiteral("#d3e3d2");
+        ink = QStringLiteral("#17251a");
+        ink2 = QStringLiteral("#52665a");
+        ink3 = QStringLiteral("#87998b");
+        brand = QStringLiteral("#2e7d32");
+        brandHover = QStringLiteral("#388e3c");
+        brandSoft = QStringLiteral("rgba(46, 125, 50, 10%)");
+        brandLine = QStringLiteral("rgba(46, 125, 50, 24%)");
+        onBrand = QStringLiteral("#ffffff");
+        danger = QStringLiteral("#c62828");
+        dangerSoft = QStringLiteral("#fdecea");
+        warn = QStringLiteral("#b26a00");
+    }
+
+    m_loginPage->setStyleSheet(QStringLiteral(R"QSS(
+QFrame#fbAuthCard, QFrame#fbAuthQrPanel {
+    background: %CARD%;
+    border: 1px solid %LINE%;
+    border-radius: 16px;
+}
+QLabel#fbAuthQrTitle { color: %INK%; font-size: 15px; font-weight: 800; }
+QLabel#fbAuthQrImage {
+    background: #ffffff;
+    border: 1px solid %LINE%;
+    border-radius: 12px;
+    color: %INK3%;
+    font-size: 12.5px;
+    padding: 0px;
+}
+QLabel#fbAuthQrStatus { color: %INK2%; font-size: 13px; font-weight: 700; }
+QLabel#fbAuthTitle { color: %INK%; font-size: 21px; font-weight: 800; }
+QLabel#fbAuthSub { color: %INK3%; font-size: 13px; }
+QWidget#fbAuthTabs {
+    background: %BG_TINT%;
+    border-radius: 15px;
+}
+QPushButton#fbAuthTab {
+    background: transparent;
+    color: %INK3%;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 700;
+}
+QPushButton#fbAuthTab:checked { background: %CARD%; color: %BRAND%; border-color: %LINE2%; }
+QFrame#fbPwSeg { background: %LINE2%; border: none; border-radius: 3px; }
+QFrame#fbPwSeg[on="true"][tone="weak"] { background: %DANGER%; }
+QFrame#fbPwSeg[on="true"][tone="fair"] { background: %WARN%; }
+QFrame#fbPwSeg[on="true"][tone="good"], QFrame#fbPwSeg[on="true"][tone="great"] { background: %BRAND%; }
+QLabel#fbPwStrengthLabel { color: %INK3%; font-size: 12px; font-weight: 800; }
+QLabel#fbPwStrengthLabel[tone="weak"] { color: %DANGER%; }
+QLabel#fbPwStrengthLabel[tone="fair"] { color: %WARN%; }
+QLabel#fbPwStrengthLabel[tone="good"], QLabel#fbPwStrengthLabel[tone="great"] { color: %BRAND%; }
+QLabel#fbPwStrengthNote { color: %INK3%; font-size: 12px; }
+QLabel#fbFieldLabel { color: %INK2%; font-size: 13px; font-weight: 700; }
+QLabel#fbNote { color: %INK3%; font-size: 12.5px; }
+QLabel#fbError {
+    background: %DANGER_SOFT%;
+    color: %DANGER%;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+}
+QLineEdit#fbInput {
+    background: %CARD%;
+    color: %INK%;
+    border: 1px solid %LINE2%;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 13.5px;
+    selection-background-color: %BRAND%;
+    selection-color: %ON_BRAND%;
+}
+QLineEdit#fbInput:hover { border-color: %BRAND_LINE%; }
+QLineEdit#fbInput:focus { border-color: %BRAND%; background: %BG_TINT%; }
+QLineEdit#fbInput:disabled { color: %INK3%; }
+QPushButton#fbPrimaryBlock {
+    background: %BRAND%;
+    color: %ON_BRAND%;
+    border: 1px solid transparent;
+    border-radius: 22px;
+    font-size: 14.5px;
+    font-weight: 700;
+}
+QPushButton#fbPrimaryBlock:hover { background: %BRAND_HOVER%; }
+QPushButton#fbPrimaryBlock:disabled { background: %LINE2%; color: %INK3%; }
+QPushButton#fbBtnGhost {
+    background: %CARD%;
+    color: %INK2%;
+    border: 1px solid %LINE2%;
+    border-radius: 17px;
+    padding: 0 14px;
+    font-size: 13px;
+    font-weight: 700;
+}
+QPushButton#fbBtnGhost:hover { border-color: %BRAND_LINE%; color: %BRAND%; }
+QPushButton#fbBtnGhost:disabled { background: transparent; color: %INK3%; border-color: %LINE%; }
+QPushButton#fbLink {
+    background: transparent;
+    color: %BRAND%;
+    border: none;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 2px;
+}
+QPushButton#fbLink:hover { color: %BRAND_HOVER%; }
+)QSS")
+                                  .replace("%BG_TINT%", bgTint)
+                                  .replace("%CARD%", card)
+                                  .replace("%LINE2%", line2)
+                                  .replace("%LINE%", line)
+                                  .replace("%INK3%", ink3)
+                                  .replace("%INK2%", ink2)
+                                  .replace("%INK%", ink)
+                                  .replace("%BRAND_HOVER%", brandHover)
+                                  .replace("%BRAND_SOFT%", brandSoft)
+                                  .replace("%BRAND_LINE%", brandLine)
+                                  .replace("%BRAND%", brand)
+                                  .replace("%ON_BRAND%", onBrand)
+                                  .replace("%WARN%", warn)
+                                  .replace("%DANGER_SOFT%", dangerSoft)
+                                  .replace("%DANGER%", danger));
+
+    // 协议提示里的链接颜色跟着主题走：换主题后重写一遍富文本
+    if (m_loginLegalNote) {
+        m_loginLegalNote->setText(
+            tr("<div align=\"center\">登录或注册前需同意 <a href=\"terms\" style=\"color:%1;"
+               "text-decoration:none;\">《方块盒子使用协议》</a>和 <a href=\"privacy\" "
+               "style=\"color:%1;text-decoration:none;\">《方块盒子隐私政策》</a>。</div>")
+                .arg(brand));
+    }
+}
+
+/* ============================================================
  * 完成页
  * ============================================================ */
 void OnboardingWizard::buildDonePage()
@@ -2027,15 +3443,17 @@ int OnboardingWizard::stackIndexForStep(int logicalStep) const
         return 2;   // stack 2 引导
 
     if (m_method == MethodImport) {
-        // 导入 → 样式 → 完成
+        // 导入 → 样式 → 登录 → 完成
         if (logicalStep == guide + 1)
             return 3;   // stack 3 导入
         if (logicalStep == guide + 2)
             return 7;   // stack 7 样式
         if (logicalStep == guide + 3)
-            return 8;   // stack 8 完成
+            return 8;   // stack 8 登录
+        if (logicalStep == guide + 4)
+            return 9;   // stack 9 完成
     } else {
-        // 账户 → Java → 文件夹 → 样式 → 完成
+        // 账户 → Java → 文件夹 → 样式 → 登录 → 完成
         if (logicalStep == guide + 1)
             return 4;   // stack 4 账户
         if (logicalStep == guide + 2)
@@ -2045,7 +3463,9 @@ int OnboardingWizard::stackIndexForStep(int logicalStep) const
         if (logicalStep == guide + 4)
             return 7;   // stack 7 样式
         if (logicalStep == guide + 5)
-            return 8;   // stack 8 完成
+            return 8;   // stack 8 登录
+        if (logicalStep == guide + 6)
+            return 9;   // stack 9 完成
     }
     return 0;
 }
@@ -2054,13 +3474,13 @@ int OnboardingWizard::doneStep() const
 {
     // 选择繁體中文时多一步「下载源选择」，各流程完成步骤 +1
     if (m_method == MethodImport)
-        return m_hasDlSourceStep ? 5 : 4;
-    return m_hasDlSourceStep ? 7 : 6;
+        return m_hasDlSourceStep ? 6 : 5;
+    return m_hasDlSourceStep ? 8 : 7;
 }
 
 int OnboardingWizard::stepperProgress() const
 {
-    // 完成页（导入=4 / 手动=6）时全部可见步骤标记完成
+    // 完成页（导入=5 / 手动=7）时全部可见步骤标记完成
     return qMin(m_currentStep, doneStep());
 }
 
@@ -2069,7 +3489,13 @@ void OnboardingWizard::showStep(int logicalStep)
     if (logicalStep < 0 || logicalStep > doneStep())
         return;
     m_currentStep = logicalStep;
+    // 离开登录步骤就不再等那张码（作废 + 停轮询），别让它一直在后台跑
+    const QWidget *before = m_stack->currentWidget();
     m_stack->setCurrentIndex(stackIndexForStep(logicalStep));
+    if (before != m_loginPage && m_stack->currentWidget() == m_loginPage)
+        syncLoginStep();
+    else if (before == m_loginPage && m_stack->currentWidget() != m_loginPage)
+        stopLoginQr();
     syncStepper();
     updateFooterState();
     // 进入导入页后再量一次宽度（此时页面已经真正完成布局）
@@ -2091,15 +3517,15 @@ void OnboardingWizard::syncStepper()
                                         : tr("\u8D26\u6237\u7BA1\u7406"));
     }
 
-    // 可见节点：0 语言 / 1 下载源（仅繁體中文）/ 2 引导方式 / 3 账户·导入 / 4 Java / 5 文件夹 / 6 样式
+    // 可见节点：0 语言 / 1 下载源（仅繁體中文）/ 2 引导方式 / 3 账户·导入 / 4 Java / 5 文件夹 / 6 样式 / 7 登录
     // 导入方式隐藏 Java(4) 与文件夹(5)，非繁体隐藏下载源(1)
     QList<int> order;
     if (isImport) {
-        order = m_hasDlSourceStep ? (QList<int>{0, 1, 2, 3, 6})
-                                  : (QList<int>{0, 2, 3, 6});
+        order = m_hasDlSourceStep ? (QList<int>{0, 1, 2, 3, 6, 7})
+                                  : (QList<int>{0, 2, 3, 6, 7});
     } else {
-        order = m_hasDlSourceStep ? (QList<int>{0, 1, 2, 3, 4, 5, 6})
-                                  : (QList<int>{0, 2, 3, 4, 5, 6});
+        order = m_hasDlSourceStep ? (QList<int>{0, 1, 2, 3, 4, 5, 6, 7})
+                                  : (QList<int>{0, 2, 3, 4, 5, 6, 7});
     }
     QSet<int> visible;
     for (int idx : order)
@@ -2167,14 +3593,15 @@ void OnboardingWizard::updateFooterState()
     }
     m_prevBtn->setVisible(m_currentStep != 0);
     m_nextBtn->setVisible(true);
-    // 最后一个配置步骤（完成页前一步）：手动为样式，导入为样式（跳过 Java/文件夹）
+    // 最后一个配置步骤（完成页前一步）：手动为登录，导入为登录（跳过 Java/文件夹）
     const int lastConfig = doneStep() - 1;
     if (m_currentStep == 0) {
         m_nextBtn->setText(tr("\u4E0B\u4E00\u6B65"));
         m_footerHint->setText(tr("\u9009\u62E9\u8BED\u8A00\u540E\u5F00\u59CB\u5F15\u5BFC"));
     } else if (m_currentStep == lastConfig) {
+        // 登录步骤：登录 / 跳过都往完成页走
         m_nextBtn->setText(tr("\u5B8C\u6210"));
-        m_footerHint->setText(tr("\u5B8C\u6210\u540E\u5373\u53EF\u8FDB\u5165\u65B9\u5757\u76D2\u5B50"));
+        m_footerHint->setText(tr("\u767B\u5F55\u6216\u8DF3\u8FC7\u767B\u5F55\uFF0C\u90FD\u53EF\u4EE5\u70B9\u300C\u5B8C\u6210\u300D\u8FDB\u5165\u65B9\u5757\u76D2\u5B50"));
     } else {
         m_nextBtn->setText(tr("\u4E0B\u4E00\u6B65"));
         m_footerHint->setText(tr("\u70B9\u51FB\u300C\u4E0B\u4E00\u6B65\u300D\u7EE7\u7EED"));
@@ -2325,6 +3752,8 @@ void OnboardingWizard::onSkipClicked()
 void OnboardingWizard::goDone()
 {
     m_currentStep = doneStep();
+    // 从登录步骤跳过来就不再等那张码（作废 + 停轮询）
+    stopLoginQr();
     m_stack->setCurrentIndex(stackIndexForStep(m_currentStep));
     syncStepper();
     updateFooterState();
@@ -2364,6 +3793,12 @@ void OnboardingWizard::goDone()
         chips << (ThemeManager::instance()->currentTheme() == ThemeManager::DarkTheme
                       ? tr("\u5916\u89C2\uFF1A\u6DF1\u8272\u4E3B\u9898")
                       : tr("\u5916\u89C2\uFF1A\u6D45\u8272\u4E3B\u9898"));
+        // 登录步骤的结果也进汇总：已登录给账号名，没登录不提这茬
+        if (ForumAccountService::instance()->isLoggedIn()) {
+            const ForumUser user = ForumAccountService::instance()->user();
+            const QString name = user.displayName.isEmpty() ? user.username : user.displayName;
+            chips << tr("\u8BBA\u575B\u8D26\u6237\uFF1A\u5DF2\u767B\u5F55 %1").arg(name);
+        }
 
         for (const QString &chip : chips) {
             QLabel *c = new QLabel(QStringLiteral("\u2713 ") + chip, m_doneSummaryWidget);

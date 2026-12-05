@@ -73,6 +73,41 @@ QList<ShimuFileInfo> extractFiles(const QString &html)
     return files;
 }
 
+/** 站内相对路径拼成完整地址；本来就是完整地址的原样返回 */
+QString absoluteSiteUrl(const QString &src)
+{
+    const QString trimmed = src.trimmed();
+    if (trimmed.isEmpty())
+        return trimmed;
+    if (trimmed.startsWith(QStringLiteral("http")))
+        return trimmed;
+    if (trimmed.startsWith(QStringLiteral("/")))
+        return kSiteBaseUrl + trimmed;
+    return kSiteBaseUrl + QStringLiteral("/") + trimmed;
+}
+
+/** 正文里的预览图：<img class="re-img" src="…">（正视图 / 侧视图 / 俯视图…） */
+QStringList extractImageUrls(const QString &html)
+{
+    QStringList urls;
+    if (html.isEmpty())
+        return urls;
+
+    static const QRegularExpression imgRe(QStringLiteral("<img[^>]*>"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    QRegularExpressionMatchIterator it = imgRe.globalMatch(html);
+    while (it.hasNext())
+    {
+        const QString tag = it.next().captured(0);
+        if (!tag.contains(QStringLiteral("re-img"), Qt::CaseInsensitive))
+            continue;
+        const QString url = absoluteSiteUrl(attributeValue(tag, QStringLiteral("src")));
+        if (!url.isEmpty())
+            urls.append(url);
+    }
+    return urls;
+}
+
 /** 正文压成纯文本当摘要（列表里的 content 是 HTML） */
 QString plainTextOf(const QString &html)
 {
@@ -101,6 +136,8 @@ ShimuPostInfo parsePost(const QJsonObject &obj)
     post.title = obj.value(QStringLiteral("title")).toString().trimmed();
     post.categoryName = obj.value(QStringLiteral("categoryName")).toString().trimmed();
     post.authorName = obj.value(QStringLiteral("authorName")).toString().trimmed();
+    post.authorAvatar = absoluteSiteUrl(obj.value(QStringLiteral("authorAvatar")).toString());
+    post.userId = obj.value(QStringLiteral("userId")).toInt();
     post.createTime = obj.value(QStringLiteral("createTime")).toString().trimmed();
     post.isPaid = truthyFlag(obj.value(QStringLiteral("isPaid")));
     post.payAmount = obj.value(QStringLiteral("payAmount")).toVariant().toDouble();
@@ -108,10 +145,16 @@ ShimuPostInfo parsePost(const QJsonObject &obj)
     post.purchased = !post.isPaid || truthyFlag(obj.value(QStringLiteral("purchased")));
     post.viewCount = obj.value(QStringLiteral("viewCount")).toInt();
     post.likeCount = obj.value(QStringLiteral("likeCount")).toInt();
+    post.commentCount = obj.value(QStringLiteral("commentCount")).toInt();
+    post.collectCount = obj.value(QStringLiteral("collectCount")).toInt();
     post.purchaseCount = obj.value(QStringLiteral("purchaseCount")).toInt();
+    post.isFeatured = truthyFlag(obj.value(QStringLiteral("isFeatured")));
+    post.isTop = truthyFlag(obj.value(QStringLiteral("isTop")));
+    post.cover = absoluteSiteUrl(obj.value(QStringLiteral("cover")).toString());
 
     const QString content = obj.value(QStringLiteral("content")).toString();
     post.files = extractFiles(content);
+    post.imageUrls = extractImageUrls(content);
 
     post.summary = obj.value(QStringLiteral("summary")).toString().trimmed();
     if (post.summary.isEmpty())
@@ -170,7 +213,7 @@ QString ShimuProjectionApi::webUrlFor(const ShimuPostInfo &post)
 }
 
 void ShimuProjectionApi::fetchCategories(
-    std::function<void(const QList<QPair<int, QString>> &)> done, FailCallback fail)
+    std::function<void(const QList<ShimuCategoryInfo> &)> done, FailCallback fail)
 {
     QNetworkRequest request(QUrl(apiBaseUrl() + QStringLiteral("/forum/category/list")));
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
@@ -192,15 +235,17 @@ void ShimuProjectionApi::fetchCategories(
             return;
         }
 
-        QList<QPair<int, QString>> categories;
+        QList<ShimuCategoryInfo> categories;
         const QJsonArray rows = root.value(QStringLiteral("data")).toArray();
         for (const QJsonValue &value : rows)
         {
             const QJsonObject obj = value.toObject();
-            const int id = obj.value(QStringLiteral("categoryId")).toInt();
-            const QString name = obj.value(QStringLiteral("name")).toString().trimmed();
-            if (id > 0 && !name.isEmpty())
-                categories.append({id, name});
+            ShimuCategoryInfo category;
+            category.categoryId = obj.value(QStringLiteral("categoryId")).toInt();
+            category.name = obj.value(QStringLiteral("name")).toString().trimmed();
+            category.postCount = obj.value(QStringLiteral("postCount")).toInt();
+            if (category.isValid())
+                categories.append(category);
         }
         if (done)
             done(categories);

@@ -24,6 +24,11 @@
 #include "utils/JavaScanWorker.h"
 #include "utils/SettingsManager.h"
 
+#if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+// 鸿蒙 / 安卓都不能 exec 应用私有目录里的 java，检测改走文件级校验（判据与进程内 JVM 宿主一致）
+#include "utils/harmony/HarmonyJavaProbe.h"
+#endif
+
 namespace {
 
 /// java.exe 同目录下的 server/jvm.dll
@@ -93,6 +98,10 @@ int readPeMachine(const QString &filePath)
 
 int GameLauncher::javaBitness(const QString &javaExe)
 {
+#if defined(HARMONY_OS)
+    // 鸿蒙上的 java 是 ELF（aarch64），没有桌面端那套 PE 头可读
+    return bb::harmony::BitnessOfElfBinary(javaExe);
+#else
     const int machine = readPeMachine(serverJvmDllOf(javaExe));
     if (machine == 0x8664)
     {
@@ -103,6 +112,7 @@ int GameLauncher::javaBitness(const QString &javaExe)
         return 32;
     }
     return 0;
+#endif
 }
 
 int GameLauncher::javaMajorOf(const QString& version)
@@ -122,7 +132,10 @@ GameLauncher::JavaInfo GameLauncher::detectJava()
 {
     JavaInfo info;
 
+#if !defined(HARMONY_OS)
     // ── 快速路径：PATH 上的 java（一次 -version 即可返回）──
+    // 鸿蒙不允许 exec 应用私有目录的二进制，这条路在鸿蒙上必然失败（还会白等几秒），
+    // 所以鸿蒙端直接走下面的文件级快速检测
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
     process.start("java", {"-version"});
@@ -150,6 +163,7 @@ GameLauncher::JavaInfo GameLauncher::detectJava()
             return info;
         }
     }
+#endif
 
     // ── 兜底：按开源启动器（HMCL/PrismLauncher/MultiMC）通行做法做统一快速检测──
     // 依次查环境变量（JAVA_HOME/PATH）→ 注册表（全厂商键）→ 厂商安装目录 →
@@ -275,6 +289,9 @@ QList<GameLauncher::JavaInfo> GameLauncher::findAllJavaInstallations(
     // 一键安装运行环境的落点与全局数据目录同根（外部存储不可写时退内部目录）；
     // 旧版通用数据路径仍保留扫描，兼容老安装不被"失踪"
     commonPaths << Platform::getDataDirectory() + "/java";
+    // 进程内 JVM 只能从应用内部目录 dlopen：运行环境新版一律装在这里
+    commonPaths << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                       + "/BlockBox/java";
 #endif
     commonPaths << QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/BlockBox/java";
     commonPaths << QStandardPaths::writableLocation(QStandardPaths::HomeLocation) + "/java";
@@ -326,6 +343,32 @@ QList<GameLauncher::JavaInfo> GameLauncher::findAllJavaInstallations(
         }
     }
 
+#if defined(Q_OS_ANDROID)
+    // 其他安卓启动器（FCL / Zalith）里已经装好的 Java 也一并认出来：
+    // 它们可能放在公共目录的任意层子目录下，这里按深度递归找一遍
+    {
+        const QString storageRoot =
+            QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        if (!storageRoot.isEmpty())
+        {
+            const QStringList otherLauncherRoots = {
+                storageRoot + "/FCL",
+                storageRoot + "/ZalithLauncher",
+                storageRoot + "/ZL2",
+                storageRoot + "/Android/data/com.tungsten.fcl/files",
+                storageRoot + "/Android/data/com.movtery.zalithlauncher/files",
+                storageRoot + "/Android/data/com.movtery.zalithlauncher2/files",
+                storageRoot + "/Android/data/com.movtery.zalithlauncher.v2/files",
+            };
+            for (const QString& root : otherLauncherRoots)
+            {
+                if (QDir(root).exists())
+                    searchJavaInDirectory(root, javaList, seenPaths, 0, 4);
+            }
+        }
+    }
+#endif
+
     // 扫描结果写回缓存：下次启动/打开设置页直接复用，不必再做整轮全量扫描
     // （后台线程调用方会自行在主线程写回，此处跳过以避免跨线程访问 QSettings）
     if (persistToCache && !javaList.isEmpty())
@@ -355,6 +398,9 @@ QList<GameLauncher::JavaInfo> GameLauncher::findJavaOnSystem()
 #if defined(Q_OS_ANDROID)
     // 一键安装落点（与全局数据目录同根）+ 旧版通用数据路径（兼容老安装）
     androidPaths << Platform::getDataDirectory() + "/java";
+    // 进程内 JVM 只能从应用内部目录 dlopen：新版运行环境装在这里
+    androidPaths << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                        + "/BlockBox/java";
 #endif
     androidPaths << QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/BlockBox/java";
     androidPaths << QStandardPaths::writableLocation(QStandardPaths::HomeLocation) + "/java";
@@ -371,6 +417,32 @@ QList<GameLauncher::JavaInfo> GameLauncher::findJavaOnSystem()
             searchJavaInDirectory(entry.absoluteFilePath(), javaList, seenPaths, 0, 3);
         }
     }
+
+#if defined(Q_OS_ANDROID)
+    // 其他安卓启动器已经装好的 Java：用户往往在 FCL / Zalith(ZL) 里下过一次运行环境，
+    // 能直接复用就不必再下几百 MB。扫的是它们放在公共存储/外部数据目录里的那份
+    // （老版本布局、用户手工导入的运行时）；放在各自私有目录里的那份系统不让读，
+    // 这里扫不到也不会报错。
+    const QString storageRoot =
+        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (!storageRoot.isEmpty())
+    {
+        const QStringList otherLauncherRoots = {
+            storageRoot + "/FCL",
+            storageRoot + "/ZalithLauncher",
+            storageRoot + "/ZL2",
+            storageRoot + "/Android/data/com.tungsten.fcl/files",
+            storageRoot + "/Android/data/com.movtery.zalithlauncher/files",
+            storageRoot + "/Android/data/com.movtery.zalithlauncher2/files",
+            storageRoot + "/Android/data/com.movtery.zalithlauncher.v2/files",
+        };
+        for (const QString& root : otherLauncherRoots)
+        {
+            if (QDir(root).exists())
+                searchJavaInDirectory(root, javaList, seenPaths, 0, 4);
+        }
+    }
+#endif
 #else
     QStringList drives;
     drives << "C:/" << "D:/" << "E:/";
@@ -483,6 +555,20 @@ bool GameLauncher::validateJavaPath(const QString& path, JavaInfo& info)
 {
     info.path = path;
     info.valid = false;
+
+#if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+    // 鸿蒙 / 安卓都不允许 exec 应用数据目录里的二进制，`java -version` 一定跑不起来。
+    // 改成和进程内 JVM 宿主同一套文件级判据（libjvm.so + 类库 + release 版本），
+    // 这样「界面说可用」就等于「宿主能 dlopen」，不会再出现装好 JDK 却一直提示未检测到。
+    QString version;
+    if (bb::harmony::ValidateJavaOnHarmony(path, &version))
+    {
+        info.version = version;
+        info.valid = true;
+        return true;
+    }
+    return false;
+#endif
 
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);

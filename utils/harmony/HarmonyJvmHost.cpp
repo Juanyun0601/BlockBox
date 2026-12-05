@@ -1,10 +1,15 @@
 #include "HarmonyJvmHost.h"
 
-#if defined(HARMONY_OS)
+#if defined(HARMONY_OS) || defined(ANDROID_OS)
 
+#if defined(ANDROID_OS)
+#include <jni.h>
+#else
 #include "third_party/jni/jni.h"
+#endif
 
 #include <dlfcn.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <cerrno>
 #include <cstring>
@@ -61,6 +66,13 @@ std::string ProbeLibJvm(const std::string& jdkRoot)
 // ohos 版 OpenJDK 的 libjvm.so 没有 RUNPATH，它依赖的 libcxxabi_shim.so / libc++_shared.so
 // 必须提前预加载成 RTLD_GLOBAL，否则 dlopen 会以 "cannot locate symbol" 失败。
 // 这两个库就在 JDK 自己的 lib/ 里（实测 jdk17-ohos 包内带），优先用 JDK 自带的那份。
+//
+// 安卓同样有这个问题，而且更明显：JVM 内部会 dlopen("libnet.so") / ("libnio.so")
+// 这类**只有文件名**的库（DT_NEEDED 也是裸名），linker 不会去 JDK 的 lib 目录找。
+// 真机实测的报错是：
+//   libnio.so: dlopen failed: library "libnet.so" not found
+// 所以这里把 JDK lib 目录下的 .so 全部以 RTLD_GLOBAL 预加载一遍，
+// 让后面对裸名的 dlopen 直接命中已加载的库。
 void PreloadJdkRuntimeLibs(const std::string& jdkRoot)
 {
     static const char* kPreload[] = {
@@ -74,6 +86,53 @@ void PreloadJdkRuntimeLibs(const std::string& jdkRoot)
         }
         ::dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
     }
+
+#if defined(ANDROID_OS)
+    // 收集 <jdk>/lib 与 <jdk>/lib/server 下的 .so（跳过 libjvm 本身，它单独加载）
+    std::vector<std::string> pending;
+    const char* kLibDirs[] = {"lib", "lib/server", "lib/aarch64"};
+    for (const char* relDir : kLibDirs) {
+        const std::string dir = JoinPath(jdkRoot, relDir);
+        DIR* handle = ::opendir(dir.c_str());
+        if (handle == nullptr) {
+            continue;
+        }
+        struct dirent* entry = nullptr;
+        while ((entry = ::readdir(handle)) != nullptr) {
+            const std::string name = entry->d_name;
+            if (name.size() < 4 || name.compare(name.size() - 3, 3, ".so") != 0) {
+                continue;
+            }
+            if (name == "libjvm.so") {
+                continue;
+            }
+            const std::string path = JoinPath(dir, name);
+            if (FileExists(path)) {
+                pending.push_back(path);
+            }
+        }
+        ::closedir(handle);
+    }
+
+    // 库之间有互相依赖（libnio → libnet），一轮可能因为依赖还没加载而失败，
+    // 多跑几轮直到没有新增成功项
+    std::vector<bool> loaded(pending.size(), false);
+    for (int pass = 0; pass < 4; ++pass) {
+        bool progressed = false;
+        for (size_t i = 0; i < pending.size(); ++i) {
+            if (loaded[i]) {
+                continue;
+            }
+            if (::dlopen(pending[i].c_str(), RTLD_LAZY | RTLD_GLOBAL) != nullptr) {
+                loaded[i] = true;
+                progressed = true;
+            }
+        }
+        if (!progressed) {
+            break;
+        }
+    }
+#endif
 }
 
 }  // namespace
@@ -103,11 +162,14 @@ std::string JvmHost::ValidateJdkTree(const std::string& jdkRoot)
     if (ProbeLibJvm(jdkRoot).empty()) {
         return "JDK 目录里找不到 libjvm.so（可能是安卓/桌面的包，或是没解压完整）: " + jdkRoot;
     }
-    // JDK 9+ 用 lib/modules 存类库，缺失时 JVM 起来也会立刻失败
+    // JDK 9+ 用 lib/modules 存类库，缺失时 JVM 起来也会立刻失败。
+    // JDK 8 的老布局有两种：完整 JDK 是 jre/lib/rt.jar，安卓上常见的
+    // "JRE 直接当根目录"的包则是 lib/rt.jar —— 两种都要认。
     if (!FileExists(JoinPath(jdkRoot, "lib/modules"))) {
-        const std::string rt = JoinPath(jdkRoot, "jre/lib/rt.jar");  // JDK 8 的老布局
-        if (!FileExists(rt)) {
-            return "JDK 目录缺少 lib/modules 或 jre/lib/rt.jar，类库不完整: " + jdkRoot;
+        const bool hasJdk8RtJar = FileExists(JoinPath(jdkRoot, "jre/lib/rt.jar"))
+                                  || FileExists(JoinPath(jdkRoot, "lib/rt.jar"));
+        if (!hasJdk8RtJar) {
+            return "JDK 目录缺少 lib/modules 或 lib/rt.jar，类库不完整: " + jdkRoot;
         }
     }
     return std::string();
@@ -143,6 +205,13 @@ JvmHostReport JvmHost::Start(const JvmLaunchSpec& spec)
         return report;
     }
     m_libHandle = handle;
+
+#if defined(ANDROID_OS)
+    // 安卓必须在 libjvm 加载**之后**再预加载 JDK 内部库：libjava / libnet 的
+    // DT_NEEDED 里有 libjvm.so，libjvm 没在进程里之前它们根本加载不了。
+    // 这一步做完，JVM 之后再 dlopen("libnet.so") 这类裸名就能命中已加载的库。
+    PreloadJdkRuntimeLibs(spec.jdkRoot);
+#endif
 
     report.stage = "dlsym";
     ::dlerror();
@@ -195,7 +264,7 @@ JvmHostReport JvmHost::Start(const JvmLaunchSpec& spec)
     vmArgs.version = JNI_VERSION_1_6;  // JDK 8 起的实现都接受 1.6
     vmArgs.nOptions = static_cast<jint>(options.size());
     vmArgs.options = options.data();
-    vmArgs.ignoreUnrecognized = JNI_FALSE;
+    vmArgs.ignoreUnrecognized = spec.ignoreUnrecognizedOptions ? JNI_TRUE : JNI_FALSE;
 
     // ── 3. 建虚拟机（这一步会跑 JIT，最可能失败的地方）──
     report.stage = "create";
@@ -233,6 +302,9 @@ JvmHostReport JvmHost::Start(const JvmLaunchSpec& spec)
 
     jclass mainClazz = env->FindClass(jniClassName.c_str());
     if (mainClazz == nullptr) {
+        // 把 JVM 的原话打到 stderr（会落到游戏的 jvm_stderr.log），
+        // 里面有 ClassNotFoundException 的完整类名与加载器信息
+        env->ExceptionDescribe();
         env->ExceptionClear();
         report.detail = "找不到主类（classpath 不对？）: " + spec.mainClass;
         return report;
@@ -275,6 +347,39 @@ JvmHostReport JvmHost::Start(const JvmLaunchSpec& spec)
     report.javaVersion = GetSystemProperty("java.version");
     report.osArch = GetSystemProperty("os.arch");
     report.jvmImpl = GetSystemProperty("java.vm.name");
+    return report;
+}
+
+JvmHostReport JvmHost::Probe(const std::string& jdkRoot)
+{
+    JvmHostReport report;
+    if (m_vm != nullptr) {
+        report.stage = "create";
+        report.detail = "已经有 JVM 在运行，不能再建一个做自检（一个进程只能有一个 JVM）";
+        return report;
+    }
+
+    JvmLaunchSpec spec;
+    spec.jdkRoot = jdkRoot;
+    spec.maxHeapMb = 64;  // 自检不需要游戏那套堆
+
+    // 不指定主类：Start() 把虚拟机建好后就停在「没有指定主类」，正好当探针用，
+    // 不必再复制一份 dlopen / JNI_CreateJavaVM 的代码
+    report = Start(spec);
+    if (m_vm == nullptr) {
+        return report;  // 起不来：report 里已经写清失败在哪一步
+    }
+
+    report.javaVersion = GetSystemProperty("java.version");
+    report.osArch = GetSystemProperty("os.arch");
+    report.jvmImpl = GetSystemProperty("java.vm.name");
+    if (!report.javaVersion.empty()) {
+        report.ok = true;
+        report.stage = "probe-ok";
+        report.detail.clear();
+    }
+
+    Stop();
     return report;
 }
 
@@ -416,11 +521,38 @@ JvmHostReport JvmHost::RunClass(const std::string& classPath, const std::string&
     auto clazz = env->CallObjectMethod(loader, loadClass, jname, JNI_FALSE);
     env->DeleteLocalRef(jname);
     if (!clazz) {
+        // 取 Java 异常自己的话（ClassNotFoundException 的 message 里带着真正的类名与路径），
+        // 直接放进报告里，省得还要去翻 stderr
+        std::string reason;
         if (env->ExceptionCheck() == JNI_TRUE) {
-            env->ExceptionDescribe();
+            jthrowable throwable = env->ExceptionOccurred();
             env->ExceptionClear();
+            jclass throwableClass = env->FindClass("java/lang/Throwable");
+            if (throwableClass != nullptr && throwable != nullptr) {
+                jmethodID toString = env->GetMethodID(throwableClass, "toString",
+                                                      "()Ljava/lang/String;");
+                if (toString != nullptr) {
+                    auto text = static_cast<jstring>(
+                        env->CallObjectMethod(throwable, toString));
+                    if (text != nullptr) {
+                        const char* chars = env->GetStringUTFChars(text, nullptr);
+                        if (chars != nullptr) {
+                            reason = chars;
+                            env->ReleaseStringUTFChars(text, chars);
+                        }
+                        env->DeleteLocalRef(text);
+                    }
+                }
+                env->DeleteLocalRef(throwableClass);
+            }
+            if (throwable != nullptr) {
+                env->DeleteLocalRef(throwable);
+            }
         }
         report.detail = "classpath 里找不到主类: " + mainClass;
+        if (!reason.empty()) {
+            report.detail += "（" + reason + "）";
+        }
         return report;
     }
 
@@ -512,10 +644,47 @@ JvmHostReport JvmHost::RunClass(const std::string& classPath, const std::string&
             }
             current = env->CallObjectMethod(throwable, getCause);
         }
+        std::string extra;
+        if (throwable != nullptr) {
+            // 取最内层异常（InvocationTargetException 包着真实异常）的 toString，
+            // 里面通常带着人话原因（找不到资源 / 没有图形上下文 / 缺库 …）
+            jobject deepest = throwable;
+            if (getCause != nullptr) {
+                for (int depth = 0; depth < 4; ++depth) {
+                    jobject cause = env->CallObjectMethod(deepest, getCause);
+                    if (cause == nullptr) {
+                        break;
+                    }
+                    if (deepest != throwable) {
+                        env->DeleteLocalRef(deepest);
+                    }
+                    deepest = cause;
+                }
+            }
+            jmethodID toString = env->GetMethodID(throwableClass, "toString",
+                                                  "()Ljava/lang/String;");
+            if (toString != nullptr && deepest != nullptr) {
+                auto text = static_cast<jstring>(env->CallObjectMethod(deepest, toString));
+                if (text != nullptr) {
+                    const char* chars = env->GetStringUTFChars(text, nullptr);
+                    if (chars != nullptr) {
+                        extra = chars;
+                        env->ReleaseStringUTFChars(text, chars);
+                    }
+                    env->DeleteLocalRef(text);
+                }
+            }
+            if (deepest != throwable) {
+                env->DeleteLocalRef(deepest);
+            }
+        }
         if (throwable) {
             env->DeleteLocalRef(throwable);
         }
         report.detail = "主类抛异常: " + (thrownName.empty() ? std::string("(未知)") : thrownName);
+        if (!extra.empty()) {
+            report.detail += "（" + extra + "）";
+        }
         return report;
     }
 
@@ -561,7 +730,7 @@ std::string JvmHost::GetSystemProperty(const std::string& key)
 }  // namespace harmony
 }  // namespace bb
 
-#else  // 非鸿蒙平台：保留同名实现，避免调用方到处写 #if
+#else  // 非移动平台（桌面）：保留同名实现，避免调用方到处写 #if
 
 namespace bb {
 namespace harmony {
@@ -575,14 +744,22 @@ bool JvmHost::IsSupported()
 
 std::string JvmHost::ValidateJdkTree(const std::string&)
 {
-    return "只有鸿蒙构建支持进程内 JVM";
+    return "只有鸿蒙 / 安卓构建支持进程内 JVM";
+}
+
+JvmHostReport JvmHost::Probe(const std::string&)
+{
+    JvmHostReport report;
+    report.stage = "unsupported";
+    report.detail = "只有鸿蒙 / 安卓构建支持进程内 JVM";
+    return report;
 }
 
 JvmHostReport JvmHost::Start(const JvmLaunchSpec&)
 {
     JvmHostReport report;
     report.stage = "unsupported";
-    report.detail = "只有鸿蒙构建支持进程内 JVM";
+    report.detail = "只有鸿蒙 / 安卓构建支持进程内 JVM";
     return report;
 }
 

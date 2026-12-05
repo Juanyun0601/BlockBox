@@ -111,6 +111,13 @@ public:
     /** 清单里「官方包尚未发布 / 本机架构暂无包」的依赖，仅用于提示，不可安装 */
     QList<RuntimeDependency> unavailableDependencies() const;
     int pendingCount() const;
+    /**
+     * @brief 有没有「本机现在就能下载安装」的 Java 运行环境包
+     *
+     * 启动前的提示口径据此区分：有包可装 → 引导去一键安装（已装但被清理时重装也能修好）；
+     * 官方还没发布可下载的包 → 如实说明暂时不能启动，别让用户点了必然失败。
+     */
+    bool hasInstallableJava() const;
     RuntimeDependency dependencyById(const QString &id) const;
 
     /**
@@ -122,6 +129,15 @@ public:
 
     /** 重新读取本地已安装状态（不联网） */
     void refreshInstalledState();
+
+    /**
+     * @brief 把已安装的 Java 运行环境同步进启动器的 Java 列表
+     *
+     * 鸿蒙不允许 exec 应用私有目录里的二进制，桌面端那套 `java -version` 扫描
+     * 在鸿蒙上永远扫不到刚装好的 JDK；不登记的话，装完运行依赖仍会提示
+     * 「未检测到 Java 运行环境」。启动前调用一次即可。
+     */
+    void syncJavaRuntimes();
 
     /** 安装/更新单项依赖（异步，进度通过信号与任务栏展示） */
     void install(const QString &id);
@@ -151,6 +167,8 @@ private:
 
     void markInstalledState(RuntimeDependency &dependency) const;
     void writeMarker(const RuntimeDependency &dependency, const QString &dir) const;
+    /** 把 <dir>/bin/java 写进启动器的 Java 列表；返回是否真的改动了列表 */
+    bool upsertJavaInstallation(const QString &javaPath, const QString &version) const;
     void applyJavaPermissions(const QString &dir) const;
 
     void startNextInstall();

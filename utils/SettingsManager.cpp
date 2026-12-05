@@ -1170,6 +1170,20 @@ void SettingsManager::setExperimentalMap3dEnabled(bool enabled)
     emit experimentalMap3dChanged(enabled);
 }
 
+bool SettingsManager::isExperimentalRustEnabled() const
+{
+    return m_settings->value("experimental/rust", false).toBool();
+}
+
+void SettingsManager::setExperimentalRustEnabled(bool enabled)
+{
+    if (isExperimentalRustEnabled() == enabled)
+        return;
+
+    m_settings->setValue("experimental/rust", enabled);
+    emit experimentalRustChanged(enabled);
+}
+
 QString SettingsManager::defaultForumBaseUrl()
 {
     return QStringLiteral("https://forum.mcblockbox.top");

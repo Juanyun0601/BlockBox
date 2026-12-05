@@ -329,13 +329,28 @@ void SettingsPage::initAdvancedSettings()
 
     QHBoxLayout *bedrockRow = appendSettingRow(experimentalCard,
         tr("基岩版"),
-        tr("开启后顶栏会显示 Java 版 / 基岩版 切换入口。"),
-        tr("基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后启动器只显示 Java 版。"),
+        tr("开启后顶栏版本入口里可以切到基岩版。"),
+        tr("基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后会立即回到 Java 版。"),
         true);
     bedrockRow->addWidget(bedrockCheck);
 
     connect(bedrockCheck, &CustomCheckBox::toggled, [](bool checked) {
         SettingsManager::instance()->setExperimentalBedrockEnabled(checked);
+    });
+
+    CustomCheckBox *rustCheck = new CustomCheckBox();
+    rustCheck->setChecked(SettingsManager::instance()->isExperimentalRustEnabled());
+
+    QHBoxLayout *rustRow = appendSettingRow(experimentalCard,
+        tr("Rust 版"),
+        tr("开启后顶栏版本入口里可以切到 Rust 版（Horizon）。"),
+        tr("切过去能装运行时、装版本、准备资源并启动；需要你自己的正版 26.3 与一次微软账号登录。"
+           "关闭后会立即回到 Java 版。"),
+        true);
+    rustRow->addWidget(rustCheck);
+
+    connect(rustCheck, &CustomCheckBox::toggled, [](bool checked) {
+        SettingsManager::instance()->setExperimentalRustEnabled(checked);
     });
 
     CustomCheckBox *map3dCheck = new CustomCheckBox();
