@@ -128,8 +128,6 @@ components/ProgressDialog.cpp \
      components/WorldBackupDialog.cpp \
      components/WorldBackupCenterDialog.cpp \
      components/HighRiskConfirmDialog.cpp \
-     components/QuizDialog.cpp \
-     components/QuizReminder.cpp \
      components/HumanCheckDialog.cpp \
      components/AppInputDialog.cpp \
      components/AiComposeDialog.cpp \
@@ -146,6 +144,7 @@ components/ProgressDialog.cpp \
      components/GameFloatingIcon.cpp \
      components/TouchControlOverlay.cpp \
      components/TouchLayoutEditorDialog.cpp \
+     components/FclLayoutDownloadDialog.cpp \
      components/BedrockInstanceAssistantWindow.cpp \
      components/BackgroundWidget.cpp \
      components/PanoramaSkyRenderer.cpp \
@@ -164,6 +163,7 @@ components/ProgressDialog.cpp \
      components/FavoriteFolderDialog.cpp \
      components/ContentCategoryFilterDialog.cpp \
      components/ResourceFilterDialog.cpp \
+     components/ContentCartDialog.cpp \
      components/ResourceSyncListWindow.cpp \
      components/ContentViewSwitch.cpp \
      components/ModRelationDialog.cpp \
@@ -197,8 +197,12 @@ components/ProjectionBuildGuideDialog.cpp \
      components/FileDropOverlay.cpp \
      components/InstanceSelectDialog.cpp \
      pages/RustEditionPage.cpp \
+     pages/RustInstanceSelectPage.cpp \
+     pages/RustResourcesPage.cpp \
      utils/GameEdition.cpp \
      utils/horizon/HorizonPaths.cpp \
+     utils/horizon/HorizonHealth.cpp \
+     utils/horizon/HorizonModsService.cpp \
      utils/horizon/HorizonDownload.cpp \
      utils/horizon/HorizonCatalog.cpp \
      utils/horizon/HorizonRuntimeService.cpp \
@@ -224,6 +228,8 @@ pages/settings/SettingsAdvancedPage.cpp \
       pages/settings/SettingsKeyBindPage.cpp \
      pages/settings/SettingsSystemInfoPage.cpp \
     pages/settings/SettingsBedrockGamePage.cpp \
+    pages/settings/SettingsRustPage.cpp \
+    pages/settings/RustInstanceSettingsPage.cpp \
      pages/settings/SettingsControlPage.cpp \
      pages/settings/BedrockInstanceSettingsPage.cpp \
      pages/settings/SettingsAiAssistantPage.cpp \
@@ -269,6 +275,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/SettingsManager.cpp \
     utils/QuickLaunchManager.cpp \
     utils/MobileControlSettings.cpp \
+    utils/FclLayout.cpp \
     utils/ForumAccountService.cpp \
     utils/HomeCarouselStore.cpp \
     utils/HomePresetCovers.cpp \
@@ -395,6 +402,7 @@ pages/settings/SettingsAdvancedPage.cpp \
       utils/WebpLoader.cpp \
       utils/ThumbnailProvider.cpp \
     utils/FavoritesManager.cpp \
+    utils/CartManager.cpp \
     utils/ContentFavoriteSync.cpp \
     utils/LocalCategoryManager.cpp \
     utils/LocalFavoritesManager.cpp \
@@ -414,6 +422,8 @@ pages/settings/SettingsAdvancedPage.cpp \
      utils/ClipboardMonitor.cpp \
      utils/FileImportRouter.cpp \
      utils/drop/UniversalDrop.cpp \
+     utils/drop/DropInspect.cpp \
+     utils/drop/DropUndo.cpp \
      utils/AiService.cpp \
      utils/AiSearchSummary.cpp \
      utils/AiMarkdownStyle.cpp \
@@ -597,8 +607,6 @@ components/ProgressDialog.h \
        components/WorldBackupDialog.h \
        components/WorldBackupCenterDialog.h \
        components/HighRiskConfirmDialog.h \
-       components/QuizDialog.h \
-       components/QuizReminder.h \
        components/HumanCheckDialog.h \
        components/AppInputDialog.h \
        components/AiComposeDialog.h \
@@ -617,6 +625,7 @@ components/ProgressDialog.h \
        components/GameFloatingIcon.h \
        components/TouchControlOverlay.h \
        components/TouchLayoutEditorDialog.h \
+       components/FclLayoutDownloadDialog.h \
        components/BedrockInstanceAssistantWindow.h \
        components/NewsCard.h \
      components/HomeAnnouncementBar.h \
@@ -636,6 +645,7 @@ components/ProgressDialog.h \
         components/FavoriteFolderDialog.h \
          components/ContentCategoryFilterDialog.h \
          components/ResourceFilterDialog.h \
+         components/ContentCartDialog.h \
          components/ResourceSyncListWindow.h \
          components/ContentViewSwitch.h \
          components/ModRelationDialog.h \
@@ -666,8 +676,12 @@ components/ProjectionBuildGuideDialog.h \
          components/FileDropOverlay.h \
          components/InstanceSelectDialog.h \
          pages/RustEditionPage.h \
+         pages/RustInstanceSelectPage.h \
+         pages/RustResourcesPage.h \
          utils/GameEdition.h \
          utils/horizon/HorizonPaths.h \
+         utils/horizon/HorizonHealth.h \
+         utils/horizon/HorizonModsService.h \
          utils/horizon/HorizonDownload.h \
          utils/horizon/HorizonCatalog.h \
          utils/horizon/HorizonRuntimeService.h \
@@ -706,6 +720,7 @@ components/ProjectionBuildGuideDialog.h \
     utils/SettingsManager.h \
     utils/QuickLaunchManager.h \
     utils/MobileControlSettings.h \
+    utils/FclLayout.h \
     utils/ForumAccountService.h \
     utils/HomeCarouselStore.h \
     utils/HomePresetCovers.h \
@@ -798,6 +813,7 @@ components/ProjectionBuildGuideDialog.h \
     utils/GameAchievementService.h \
     utils/GameAchievementCatalog.h \
     utils/FavoritesManager.h \
+    utils/CartManager.h \
     utils/ContentFavoriteSync.h \
     utils/LocalCategoryManager.h \
     utils/LocalFavoritesManager.h \
@@ -855,6 +871,8 @@ pages/ProjectionManagePage.h \
     pages/settings/InstanceGameSettingsPage.h \
     pages/settings/SettingsKeyBindPage.h \
     pages/settings/SettingsBedrockGamePage.h \
+    pages/settings/SettingsRustPage.h \
+    pages/settings/RustInstanceSettingsPage.h \
     pages/settings/BedrockInstanceSettingsPage.h \
       utils/JavaScanWorker.h \
     utils/LauncherImporter.h \
@@ -886,6 +904,8 @@ pages/ProjectionManagePage.h \
      utils/ClipboardMonitor.h \
      utils/FileImportRouter.h \
      utils/drop/UniversalDrop.h \
+     utils/drop/DropInspect.h \
+     utils/drop/DropUndo.h \
      utils/AiService.h \
      utils/AiSearchSummary.h \
  utils/AiMarkdownStyle.h \
@@ -1081,7 +1101,10 @@ contains(QMAKE_PLATFORM, ohos): {
     QT += core-private
     LIBS += -lace_napi.z
     # node-addon-api 需显式开启 C++ 异常模式(qnapi_p.h 依赖 Error::what)
-    DEFINES += NODE_ADDON_API_CPP_EXCEPTIONS
+    # NAPI_CPP_EXCEPTIONS 是 napi.h 自己认的开关；只给 NODE_ADDON_API_CPP_EXCEPTIONS
+    # 时，若外部又定义了 NAPI_DISABLE_CPP_EXCEPTIONS，napi.h 不会声明 Error::what()，
+    # 编译 platform.cpp 会在 qnapi_p.h 里报 "no member named 'what'"。
+    DEFINES += NODE_ADDON_API_CPP_EXCEPTIONS NAPI_CPP_EXCEPTIONS
     # qcore_ohos_p.h -> qnapi_p.h 依赖 <napi.h>(qt-ohos 源码树内的 node-addon-api 头),
     # 缺省按与本工程同级的 qt-ohos 源码树定位;其他布局用 qmake 传入:
     #   qmake ... "INCLUDEPATH+=<qt-ohos>/script/work/qt6/qtbase/src/3rdparty/node-addon-api"
@@ -1164,6 +1187,24 @@ android: {
         ANDROID_EXTRA_LIBS += $$BOAT_SHIM_SO
     } else {
         warning("android/native/libboat.so 缺失：游戏画面注入会失败（请按 运维手册 里的命令重新编译）")
+    }
+
+    # ── ZL2 运行组件（GL 翻译层 / SDL3 / LWJGL 安卓原生库）──
+    # 见 third_party/zalith/NOTICE.txt：取自 Zalith Launcher 2（同为 GPL-3.0）。
+    # 这些库要随包进 lib/<abi>/，游戏启动时由 LWJGL / 渲染层直接加载。
+    # 显式列出来（qmake 的 files() 在部分环境里对 *.so 通配不生效，实测会静默漏掉）
+    ZL2_LIBS_DIR = $$PWD/third_party/zalith/libs
+    # 只带 GL 翻译层：SDL3 与 ZL2 自编的 liblwjgl 需要配套的 org.libsdl.app Java 胶水，
+    # 直接塞进包里会被 JNI_OnLoad 反向查找 SDLActivity 而整进程 abort（真机实测）。
+    # 等把 SDL 的 Java 层一起搬进来再启用这两组。
+    ZL2_LIBS = \
+        libng_gl4es.so \
+        libgl4es_114.so \
+        libshaderconv.so
+    for (zl2_lib, ZL2_LIBS) {
+        exists($$ZL2_LIBS_DIR/$$zl2_lib) {
+            ANDROID_EXTRA_LIBS += $$ZL2_LIBS_DIR/$$zl2_lib
+        }
     }
 
     # Android permissions (added via AndroidManifest.xml)
