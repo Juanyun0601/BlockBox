@@ -84,3 +84,13 @@ QString GameEditionInfo::key(GameEdition edition)
         return QStringLiteral("java");
     }
 }
+
+GameEdition GameEditionInfo::fromKey(const QString &key)
+{
+    const QString normalized = key.trimmed().toLower();
+    if (normalized == QLatin1String("bedrock"))
+        return GameEdition::Bedrock;
+    if (normalized == QLatin1String("rust"))
+        return GameEdition::Rust;
+    return GameEdition::Java;
+}

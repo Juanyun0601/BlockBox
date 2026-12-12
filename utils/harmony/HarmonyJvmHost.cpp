@@ -506,7 +506,27 @@ JvmHostReport JvmHost::RunClass(const std::string& classPath, const std::string&
     if (!loaderCtor || !loadClass) {
         return fail("GetMethodID(URLClassLoader)");
     }
-    jobject loader = env->NewObject(loaderClass, loaderCtor, urls, nullptr);
+    // 父加载器必须给「系统类加载器」：传 null 只挂在 bootstrap 上，
+    // java.sql / java.desktop 这些平台模块的类会找不到（实测报 java.sql.Time 缺失）
+    jobject parentLoader = nullptr;
+    {
+        jclass classLoaderClass = env->FindClass("java/lang/ClassLoader");
+        if (classLoaderClass != nullptr) {
+            jmethodID getSystem = env->GetStaticMethodID(classLoaderClass, "getSystemClassLoader",
+                                                         "()Ljava/lang/ClassLoader;");
+            if (getSystem != nullptr) {
+                parentLoader = env->CallStaticObjectMethod(classLoaderClass, getSystem);
+            }
+            env->DeleteLocalRef(classLoaderClass);
+        }
+        if (env->ExceptionCheck() == JNI_TRUE) {
+            env->ExceptionClear();
+        }
+    }
+    jobject loader = env->NewObject(loaderClass, loaderCtor, urls, parentLoader);
+    if (parentLoader != nullptr) {
+        env->DeleteLocalRef(parentLoader);
+    }
     if (!loader) {
         return fail("new URLClassLoader");
     }

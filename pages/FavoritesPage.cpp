@@ -39,6 +39,7 @@
 #include "../utils/McimHelper.h"
 #include "utils/ForumAccountService.h"
 #include "utils/IconHelper.h"
+#include "utils/CartManager.h"
 #include "utils/ThemeManager.h"
 
 static QNetworkAccessManager *s_favIconNAM = nullptr;
@@ -309,7 +310,9 @@ void FavoritesPage::addListCard(const FavoriteItem &item)
     addChip(item.displayType());
     if (!item.source.isEmpty())
     {
-        addChip(item.source == "curseforge" ? QStringLiteral("CurseForge") : QStringLiteral("Modrinth"));
+        addChip(item.source == "curseforge"
+                    ? QStringLiteral("CurseForge")
+                    : item.source == "blockbox" ? tr("方块盒子") : QStringLiteral("Modrinth"));
     }
     if (item.downloadCount > 0)
     {
@@ -439,6 +442,15 @@ void FavoritesPage::addListCard(const FavoriteItem &item)
     });
     btnLayout->addWidget(favBtn);
 
+    // 在线资源加入购物车（基岩版资源走自己的下载流程，不放进购物车）
+    if (item.bedrockClassId == 0)
+    {
+        QPushButton *cartBtn = createBtn(":/Images/Icons/shopping_cart.svg",
+                                         tr("加入购物车（可批量下载）"));
+        connect(cartBtn, &QPushButton::clicked, this, [this, item]() { toggleCartItem(item); });
+        btnLayout->addWidget(cartBtn);
+    }
+
     // 从当前收藏夹移除按钮（收藏夹页面专属，使用红色 delete 图标）
     QPushButton *removeBtn = new QPushButton();
     removeBtn->setObjectName("modCardActionBtn");
@@ -536,6 +548,14 @@ QList<MasonryContentCard::ActionSpec> FavoritesPage::buildMasonryActions(const F
                          }
                      } });
 
+    // 加入购物车（基岩版资源走自己的下载流程，不放进购物车）
+    if (item.bedrockClassId == 0)
+    {
+        actions.append({ QStringLiteral(":/Images/Icons/shopping_cart.svg"),
+                         tr("加入购物车（可批量下载）"), QColor(),
+                         [this, item]() { toggleCartItem(item); } });
+    }
+
     // 从收藏夹移除（红色）
     actions.append({ QStringLiteral(":/Images/Icons/delete.svg"), tr("从收藏夹移除"), QColor("#e53935"),
                      [this, item]() {
@@ -601,6 +621,25 @@ void FavoritesPage::rebuildCards()
 }
 
 
+
+void FavoritesPage::toggleCartItem(const FavoriteItem &item)
+{
+    switch (CartManager::instance()->toggleItem(item.toModInfo(),
+                                                static_cast<ContentType>(item.contentType)))
+    {
+    case CartManager::ToggleResult::Added:
+        NotificationManager::showSuccess(
+            this, tr("已加入购物车（共 %1 件）：到账户页打开购物车就能批量下载")
+                      .arg(CartManager::instance()->count()));
+        break;
+    case CartManager::ToggleResult::Removed:
+        NotificationManager::showInfo(this, tr("已从购物车移除"));
+        break;
+    case CartManager::ToggleResult::Invalid:
+        NotificationManager::showInfo(this, tr("当前资源信息不完整，无法加入购物车"));
+        break;
+    }
+}
 
 void FavoritesPage::loadCardIcon(QLabel *iconLabel, const QString &iconUrl)
 {

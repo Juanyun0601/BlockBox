@@ -51,6 +51,8 @@ int main(int argc, char **argv)
           QObject::tr("安装 测试实例"), QObject::tr("获取版本清单") },
         { TaskType::ContentDownload, "测试实例", QString(), {}, 2,
           QObject::tr("下载 测试实例"), QObject::tr("下载文件") },
+        { TaskType::ModpackInstall, "测试整合包", "1.21.1", { "Fabric 0.16.0" }, 6,
+          QObject::tr("安装 测试整合包"), QObject::tr("下载整合包") },
         { TaskType::LoaderInstall, "测试实例", "1.21.1", { "NeoForge" }, 3,
           QObject::tr("安装 测试实例"), QObject::tr("下载安装器") },
         { TaskType::LanTransfer, "文件传输", QString(), {}, 2,
@@ -101,12 +103,46 @@ int main(int argc, char **argv)
         const bool instanceLike = (c.type == TaskType::InstanceInstall
                                    || c.type == TaskType::LoaderInstall
                                    || c.type == TaskType::ContentDownload);
-        const QString expectKey = instanceLike ? QObject::tr("目标实例")
-                                               : QObject::tr("任务名称");
+        const QString expectKey = (c.type == TaskType::ModpackInstall)
+                                      ? QObject::tr("新实例")
+                                      : (instanceLike ? QObject::tr("目标实例")
+                                                      : QObject::tr("任务名称"));
         check(instanceKey && instanceKey->text() == expectKey,
               QStringLiteral("信息卡首行 type=%1 期望<%2> 实际<%3>")
                   .arg(int(c.type)).arg(expectKey,
                                         instanceKey ? instanceKey->text() : QString()));
+
+        tm->removeTask(taskId);
+    }
+
+    // 资源类任务（addContentTask）：标题按「资源类别 + 资源名」显示，
+    // 阶段固定为「下载文件 → 完成」，不能套用安装实例的 7 段流程
+    {
+        const QString taskId = tm->addContentTask("测试实例", "D:/tmp-inst",
+                                                  QObject::tr("模组"), "JEI", "jei.jar");
+        page.setTaskId(taskId);
+        app.processEvents();
+
+        QLabel *title = page.findChild<QLabel *>(QStringLiteral("tdTitle"));
+        const QString expectTitle = QObject::tr("下载%1 %2")
+                                        .arg(QObject::tr("模组"), QStringLiteral("JEI"));
+        check(title && title->text() == expectTitle,
+              QStringLiteral("资源任务标题 期望<%1> 实际<%2>")
+                  .arg(expectTitle, title ? title->text() : QString()));
+
+        QLabel *stageChip = page.findChild<QLabel *>(QStringLiteral("tdStageChip"));
+        const QString expectChip = QObject::tr("阶段 1 / 2 · %1").arg(QObject::tr("下载文件"));
+        check(stageChip && stageChip->text() == expectChip,
+              QStringLiteral("资源任务阶段chip 期望<%1> 实际<%2>")
+                  .arg(expectChip, stageChip ? stageChip->text() : QString()));
+
+        const DownloadTask task = tm->getTaskCopy(taskId);
+        check(task.type == TaskType::ContentDownload,
+              QStringLiteral("资源任务类型 实际<%1>").arg(int(task.type)));
+        check(task.displayTitle() == QStringLiteral("JEI"),
+              QStringLiteral("资源任务卡片标题 实际<%1>").arg(task.displayTitle()));
+        check(task.totalStages == 2,
+              QStringLiteral("资源任务阶段数 实际<%1>").arg(task.totalStages));
 
         tm->removeTask(taskId);
     }
@@ -139,6 +175,53 @@ int main(int argc, char **argv)
         check(chip100 == QObject::tr("阶段 3 / 3 · 安装完成"),
               QStringLiteral("加载器 100% → 安装完成 实际<%1>").arg(chip100));
 
+        tm->removeTask(taskId);
+    }
+
+    // 在线整合包：阶段按「压缩包 → 本体 → 加载器 → 模组 → 解压 → 完成」走
+    {
+        const QString taskId = tm->addTaskWithType("测试整合包", QString(), "1.21.1",
+                                                   QStringList{"Fabric 0.16.0"},
+                                                   TaskType::ModpackInstall);
+        page.setTaskId(taskId);
+        QLabel *stageChip = page.findChild<QLabel *>(QStringLiteral("tdStageChip"));
+
+        auto chipAt = [&](int percent) {
+            tm->updateTaskProgressPercent(taskId, percent);
+            page.setTaskId(taskId);
+            app.processEvents();
+            return stageChip ? stageChip->text() : QString();
+        };
+
+        const QList<QPair<int, QString>> expectations = {
+            {5,  QObject::tr("阶段 1 / 6 · 下载整合包")},
+            {30, QObject::tr("阶段 2 / 6 · 安装游戏本体")},
+            {50, QObject::tr("阶段 3 / 6 · 安装加载器")},
+            {70, QObject::tr("阶段 4 / 6 · 下载模组")},
+            {95, QObject::tr("阶段 5 / 6 · 解压覆盖")},
+            {100, QObject::tr("阶段 6 / 6 · 安装完成")},
+        };
+        for (const auto &expectation : expectations)
+        {
+            const QString actual = chipAt(expectation.first);
+            check(actual == expectation.second,
+                  QStringLiteral("整合包 %1% 期望<%2> 实际<%3>")
+                      .arg(expectation.first)
+                      .arg(expectation.second, actual));
+        }
+
+        tm->removeTask(taskId);
+    }
+
+    // 没有加载器的整合包：少一步「安装加载器」，步条不能挂一个永远不走的阶段
+    {
+        const QString taskId = tm->addTaskWithType("测试原版包", QString(), "1.20.1",
+                                                   QStringList(), TaskType::ModpackInstall);
+        page.setTaskId(taskId);
+        QLabel *stageChip = page.findChild<QLabel *>(QStringLiteral("tdStageChip"));
+        const QString chip = stageChip ? stageChip->text() : QString();
+        check(chip == QObject::tr("阶段 1 / 5 · 下载整合包"),
+              QStringLiteral("无加载器整合包阶段数 实际<%1>").arg(chip));
         tm->removeTask(taskId);
     }
 

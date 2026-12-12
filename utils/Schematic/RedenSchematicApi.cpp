@@ -58,9 +58,11 @@ RedenSchematicInfo parseItem(const QJsonObject &obj)
     item.key = obj.value(QStringLiteral("key")).toString().trimmed();
     item.name = obj.value(QStringLiteral("name")).toString().trimmed();
     item.type = obj.value(QStringLiteral("type")).toString().trimmed();
-    item.summary = obj.value(QStringLiteral("summary")).toString().trimmed();
-    if (item.summary.isEmpty())
-        item.summary = obj.value(QStringLiteral("description")).toString().trimmed();
+    QString summary = obj.value(QStringLiteral("summary")).toString().trimmed();
+    item.description = obj.value(QStringLiteral("description")).toString().trimmed();
+    if (summary.isEmpty())
+        summary = item.description;
+    item.summary = summary;
     item.imageUrl = obj.value(QStringLiteral("thumbnailUrl")).toString().trimmed();
     if (item.imageUrl.isEmpty())
         item.imageUrl = obj.value(QStringLiteral("imageUrl")).toString().trimmed();
@@ -68,6 +70,16 @@ RedenSchematicInfo parseItem(const QJsonObject &obj)
     item.downloads = static_cast<qint64>(obj.value(QStringLiteral("downloads")).toDouble());
     item.upVotes = obj.value(QStringLiteral("upVotes")).toInt();
     item.updatedAt = static_cast<qint64>(obj.value(QStringLiteral("updatedAt")).toDouble());
+
+    const QJsonArray images = obj.value(QStringLiteral("images")).toArray();
+    for (const QJsonValue &value : images)
+    {
+        const QString url = value.toString().trimmed();
+        if (!url.isEmpty() && !item.images.contains(url))
+            item.images.append(url);
+    }
+    if (item.images.isEmpty() && !item.imageUrl.isEmpty())
+        item.images.append(item.imageUrl);
 
     const QJsonObject author = obj.value(QStringLiteral("author")).toObject();
     item.authorName = author.value(QStringLiteral("username")).toString().trimmed();
@@ -275,6 +287,96 @@ void RedenSchematicApi::fetchAttachments(
 
                 if (done)
                     done(attachments);
+            });
+}
+
+void RedenSchematicApi::fetchDetail(const RedenSchematicInfo &item, DetailCallback done,
+                                    FailCallback fail)
+{
+    if (!item.isValid())
+    {
+        if (fail)
+            fail(QObject::tr("这条投影信息不完整，打不开详情"), 0);
+        return;
+    }
+
+    const QUrl url(QStringLiteral("%1/yisibite/%2/info/zh_cn").arg(apiBaseUrl(), item.key));
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
+    request.setRawHeader("Referer", kReferer);
+    request.setTransferTimeout(25000);
+
+    QPointer<RedenSchematicApi> guard(this);
+    QNetworkReply *reply = m_net->get(request);
+    connect(reply, &QNetworkReply::finished, this,
+            [reply, guard, done, fail, item]() {
+                reply->deleteLater();
+                if (!guard)
+                    return;
+
+                const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
+                const int status = reply->attribute(
+                    QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const QJsonArray rows = root.value(QStringLiteral("d")).toArray();
+
+                // 详情接口回一个单元素列表；偶尔会夹带别的，按 key 挑出来
+                QJsonObject chosen;
+                for (const QJsonValue &value : rows)
+                {
+                    const QJsonObject obj = value.toObject();
+                    if (obj.value(QStringLiteral("key")).toString().trimmed()
+                        == item.key.trimmed())
+                    {
+                        chosen = obj;
+                        break;
+                    }
+                }
+                if (chosen.isEmpty() && !rows.isEmpty())
+                    chosen = rows.first().toObject();
+                if (chosen.isEmpty())
+                {
+                    if (fail)
+                        fail(QObject::tr("Reden 没给出这份投影的详情"), status);
+                    return;
+                }
+
+                RedenSchematicInfo detail = parseItem(chosen);
+                // 详情里缺的字段用列表带过来的那份补，页面不要空着
+                if (detail.key.isEmpty())
+                    detail.key = item.key;
+                if (detail.name.isEmpty())
+                    detail.name = item.name;
+                if (detail.type.isEmpty())
+                    detail.type = item.type;
+                if (detail.authorName.isEmpty())
+                    detail.authorName = item.authorName;
+                if (detail.authorAvatar.isEmpty())
+                    detail.authorAvatar = item.authorAvatar;
+                if (detail.summary.isEmpty())
+                    detail.summary = item.summary;
+                if (detail.description.isEmpty())
+                    detail.description = item.description;
+                if (detail.imageUrl.isEmpty())
+                    detail.imageUrl = item.imageUrl;
+                if (detail.images.isEmpty())
+                    detail.images = item.images;
+                if (detail.sourceLink.isEmpty())
+                    detail.sourceLink = item.sourceLink;
+                if (detail.versions.isEmpty())
+                    detail.versions = item.versions;
+                if (detail.tags.isEmpty())
+                    detail.tags = item.tags;
+                if (detail.downloads <= 0)
+                    detail.downloads = item.downloads;
+                if (detail.upVotes <= 0)
+                    detail.upVotes = item.upVotes;
+                if (detail.updatedAt <= 0)
+                    detail.updatedAt = item.updatedAt;
+                if (detail.attachments.isEmpty())
+                    detail.attachments = item.attachments;
+
+                if (done)
+                    done(detail);
             });
 }
 

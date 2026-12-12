@@ -8,6 +8,7 @@
 
 #include "utils/SettingsManager.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -82,6 +83,175 @@ MobileControlSettings::TouchControl controlFromJson(const QJsonObject &obj)
             control.comboKeys.append(keyName);
     }
     return control;
+}
+
+/// 一组键位 → JSON 数组
+QJsonArray controlsToJson(const QVector<MobileControlSettings::TouchControl> &controls)
+{
+    QJsonArray arr;
+    for (const MobileControlSettings::TouchControl &control : controls)
+        arr.append(controlToJson(control));
+    return arr;
+}
+
+/// JSON 数组 → 一组键位（缺 id 的条目直接丢，避免画出点不到的按钮）
+QVector<MobileControlSettings::TouchControl> controlsFromJson(const QJsonArray &arr)
+{
+    QVector<MobileControlSettings::TouchControl> controls;
+    controls.reserve(arr.size());
+    for (const QJsonValue &value : arr) {
+        if (!value.isObject())
+            continue;
+        MobileControlSettings::TouchControl control = controlFromJson(value.toObject());
+        if (control.id.isEmpty())
+            continue;
+        controls.append(control);
+    }
+    return controls;
+}
+
+/// 一套方案 → JSON 对象
+QJsonObject profileToJson(const MobileControlSettings::TouchLayoutProfile &profile)
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("id"), profile.id);
+    obj.insert(QStringLiteral("name"), profile.name);
+    obj.insert(QStringLiteral("controls"), controlsToJson(profile.controls));
+    return obj;
+}
+
+MobileControlSettings::TouchLayoutProfile profileFromJson(const QJsonObject &obj)
+{
+    MobileControlSettings::TouchLayoutProfile profile;
+    profile.id = obj.value(QStringLiteral("id")).toString();
+    profile.name = obj.value(QStringLiteral("name")).toString().trimmed();
+    profile.controls = controlsFromJson(obj.value(QStringLiteral("controls")).toArray());
+    return profile;
+}
+
+QString defaultProfileName()
+{
+    return QCoreApplication::translate("MobileControlSettings", "默认方案");
+}
+
+/// 升级前的单套布局（mobile/control/layout），没有时回落内置默认布局
+QVector<MobileControlSettings::TouchControl> legacyLayout()
+{
+    const QString json = SettingsManager::instance()->getProperty(key("layout")).toString();
+    if (json.isEmpty())
+        return MobileControlSettings::defaultTouchLayout();
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &parseError);
+    if (parseError.error != QJsonParseError::NoError)
+        return MobileControlSettings::defaultTouchLayout();
+
+    const QVector<MobileControlSettings::TouchControl> controls = controlsFromJson(doc.array());
+    return controls.isEmpty() ? MobileControlSettings::defaultTouchLayout() : controls;
+}
+
+/// 读取全部方案；一个都没存过时把旧配置（或内置默认）迁移成第一套
+QVector<MobileControlSettings::TouchLayoutProfile> readProfiles()
+{
+    const QString json =
+        SettingsManager::instance()->getProperty(key("layoutProfiles")).toString();
+    if (!json.isEmpty()) {
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &parseError);
+        if (parseError.error == QJsonParseError::NoError) {
+            QVector<MobileControlSettings::TouchLayoutProfile> profiles;
+            const QJsonArray arr = doc.array();
+            profiles.reserve(arr.size());
+            for (const QJsonValue &value : arr) {
+                if (!value.isObject())
+                    continue;
+                MobileControlSettings::TouchLayoutProfile profile = profileFromJson(value.toObject());
+                if (profile.id.isEmpty())
+                    continue;
+                if (profile.name.isEmpty())
+                    profile.name = defaultProfileName();
+                profiles.append(profile);
+            }
+            if (!profiles.isEmpty())
+                return profiles;
+        }
+    }
+
+    MobileControlSettings::TouchLayoutProfile migrated;
+    migrated.id = QStringLiteral("profile_1");
+    migrated.name = defaultProfileName();
+    migrated.controls = legacyLayout();
+    return QVector<MobileControlSettings::TouchLayoutProfile>() << migrated;
+}
+
+/// 当前方案 id：配置里记的那个还在就用它，否则回落到第一套
+QString activeIdFor(const QVector<MobileControlSettings::TouchLayoutProfile> &profiles)
+{
+    const QString stored =
+        SettingsManager::instance()->getProperty(key("activeLayoutProfile")).toString();
+    for (const MobileControlSettings::TouchLayoutProfile &profile : profiles) {
+        if (profile.id == stored)
+            return profile.id;
+    }
+    return profiles.isEmpty() ? QString() : profiles.first().id;
+}
+
+/// 写回全部方案 + 当前方案；同时把当前方案抄一份进旧的单套布局键，
+/// 降级回旧版本时键位还是同一套
+void writeProfiles(const QVector<MobileControlSettings::TouchLayoutProfile> &profiles,
+                   const QString &activeId)
+{
+    QJsonArray arr;
+    for (const MobileControlSettings::TouchLayoutProfile &profile : profiles)
+        arr.append(profileToJson(profile));
+    SettingsManager::instance()->setProperty(key("layoutProfiles"),
+        QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+    SettingsManager::instance()->setProperty(key("activeLayoutProfile"), activeId);
+
+    for (const MobileControlSettings::TouchLayoutProfile &profile : profiles) {
+        if (profile.id != activeId)
+            continue;
+        SettingsManager::instance()->setProperty(key("layout"),
+            QString::fromUtf8(QJsonDocument(controlsToJson(profile.controls))
+                                  .toJson(QJsonDocument::Compact)));
+        break;
+    }
+}
+
+/// 方案 id 取现有最大编号 +1（删除后编号不回收，避免和历史记录撞车）
+QString nextProfileId(const QVector<MobileControlSettings::TouchLayoutProfile> &profiles)
+{
+    int maxIndex = 0;
+    for (const MobileControlSettings::TouchLayoutProfile &profile : profiles) {
+        if (profile.id.startsWith(QLatin1String("profile_"))) {
+            bool ok = false;
+            const int index = profile.id.mid(8).toInt(&ok);
+            if (ok && index > maxIndex)
+                maxIndex = index;
+        }
+    }
+    return QStringLiteral("profile_%1").arg(maxIndex + 1);
+}
+
+/// 在一组方案里查重名字，重名字依次加「 2」「 3」
+QString uniqueNameIn(const QVector<MobileControlSettings::TouchLayoutProfile> &profiles,
+                     const QString &baseName)
+{
+    const QString base = baseName.trimmed().isEmpty() ? defaultProfileName() : baseName.trimmed();
+    QString candidate = base;
+    int suffix = 2;
+    for (;;) {
+        bool taken = false;
+        for (const MobileControlSettings::TouchLayoutProfile &profile : profiles) {
+            if (profile.name == candidate) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken)
+            return candidate;
+        candidate = QStringLiteral("%1 %2").arg(base).arg(suffix++);
+    }
 }
 
 } // namespace
@@ -160,41 +330,146 @@ QVector<TouchControl> defaultTouchLayout()
 
 QVector<TouchControl> touchLayout()
 {
-    const QString json = SettingsManager::instance()->getProperty(key("layout")).toString();
-    if (json.isEmpty())
-        return defaultTouchLayout();
-
-    QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &parseError);
-    const QJsonArray arr = doc.array();
-    if (parseError.error != QJsonParseError::NoError || arr.isEmpty())
-        return defaultTouchLayout();
-
-    QVector<TouchControl> controls;
-    controls.reserve(arr.size());
-    for (const QJsonValue &value : arr) {
-        if (!value.isObject())
+    const QVector<TouchLayoutProfile> profiles = readProfiles();
+    const QString activeId = activeIdFor(profiles);
+    for (const TouchLayoutProfile &profile : profiles) {
+        if (profile.id != activeId)
             continue;
-        TouchControl control = controlFromJson(value.toObject());
-        if (control.id.isEmpty())
-            continue;
-        controls.append(control);
+        return profile.controls.isEmpty() ? defaultTouchLayout() : profile.controls;
     }
-    return controls.isEmpty() ? defaultTouchLayout() : controls;
+    return defaultTouchLayout();
 }
 
 void setTouchLayout(const QVector<TouchControl> &controls)
 {
-    QJsonArray arr;
-    for (const TouchControl &control : controls)
-        arr.append(controlToJson(control));
-    SettingsManager::instance()->setProperty(key("layout"),
-        QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+    const QVector<TouchLayoutProfile> profiles = readProfiles();
+    updateLayoutProfile(activeIdFor(profiles), QString(), controls);
 }
 
 void resetTouchLayout()
 {
-    SettingsManager::instance()->setProperty(key("layout"), QString());
+    setTouchLayout(defaultTouchLayout());
+}
+
+// ── 键位方案（同时保存多套布局） ──
+
+QVector<TouchLayoutProfile> touchLayoutProfiles()
+{
+    return readProfiles();
+}
+
+QString activeLayoutProfileId()
+{
+    return activeIdFor(readProfiles());
+}
+
+QString activeLayoutProfileName()
+{
+    const QVector<TouchLayoutProfile> profiles = readProfiles();
+    const QString activeId = activeIdFor(profiles);
+    for (const TouchLayoutProfile &profile : profiles) {
+        if (profile.id == activeId)
+            return profile.name;
+    }
+    return QString();
+}
+
+bool setActiveLayoutProfile(const QString &id)
+{
+    const QVector<TouchLayoutProfile> profiles = readProfiles();
+    for (const TouchLayoutProfile &profile : profiles) {
+        if (profile.id != id)
+            continue;
+        writeProfiles(profiles, id);
+        return true;
+    }
+    return false;
+}
+
+QString addLayoutProfile(const QString &name, const QVector<TouchControl> &controls,
+                         bool makeActive)
+{
+    QVector<TouchLayoutProfile> profiles = readProfiles();
+
+    TouchLayoutProfile profile;
+    profile.id = nextProfileId(profiles);
+    profile.name = uniqueNameIn(profiles, name);
+    profile.controls = controls.isEmpty() ? defaultTouchLayout() : controls;
+    profiles.append(profile);
+
+    // 默认直接把新方案生效：玩家刚存的那套就是想在游戏里用的那套；
+    // 键位编辑器里「另存为新方案」传 false，等点「保存」再切过去
+    writeProfiles(profiles, makeActive ? profile.id : activeIdFor(profiles));
+    return profile.id;
+}
+
+bool updateLayoutProfile(const QString &id, const QString &name,
+                         const QVector<TouchControl> &controls, bool makeActive)
+{
+    QVector<TouchLayoutProfile> profiles = readProfiles();
+    bool found = false;
+    for (TouchLayoutProfile &profile : profiles) {
+        if (profile.id != id)
+            continue;
+        profile.controls = controls;
+        if (!name.trimmed().isEmpty() && profile.name != name.trimmed())
+            profile.name = uniqueNameIn(profiles, name);
+        found = true;
+        break;
+    }
+    if (!found)
+        return false;
+
+    writeProfiles(profiles, makeActive ? id : activeIdFor(profiles));
+    return true;
+}
+
+bool renameLayoutProfile(const QString &id, const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+
+    QVector<TouchLayoutProfile> profiles = readProfiles();
+    for (TouchLayoutProfile &profile : profiles) {
+        if (profile.id != id)
+            continue;
+        if (profile.name == trimmed)
+            return true;
+        profile.name = uniqueNameIn(profiles, trimmed);
+        writeProfiles(profiles, activeIdFor(profiles));
+        return true;
+    }
+    return false;
+}
+
+bool removeLayoutProfile(const QString &id)
+{
+    QVector<TouchLayoutProfile> profiles = readProfiles();
+    // 至少留一套：删空了游戏里就没有键位可用
+    if (profiles.size() <= 1)
+        return false;
+
+    const QString activeId = activeIdFor(profiles);
+    int removed = -1;
+    for (int i = 0; i < profiles.size(); ++i) {
+        if (profiles.at(i).id == id) {
+            removed = i;
+            break;
+        }
+    }
+    if (removed < 0)
+        return false;
+
+    profiles.remove(removed);
+    const QString nextActive = (activeId == id) ? profiles.first().id : activeId;
+    writeProfiles(profiles, nextActive);
+    return true;
+}
+
+QString uniqueLayoutProfileName(const QString &baseName)
+{
+    return uniqueNameIn(readProfiles(), baseName);
 }
 
 QString defaultActionName(const QString &action)
@@ -389,6 +664,18 @@ void setAutoJump(bool enabled)
     SettingsManager::instance()->setProperty(key("autoJump"), enabled);
 }
 
+// ── 键位布局编辑器 ──
+
+bool layoutEditorFullscreen()
+{
+    return readBool("layoutEditorFullscreen", false);
+}
+
+void setLayoutEditorFullscreen(bool enabled)
+{
+    SettingsManager::instance()->setProperty(key("layoutEditorFullscreen"), enabled);
+}
+
 void resetToDefaults()
 {
     setInputMode(InputMode::Auto);
@@ -406,6 +693,7 @@ void resetToDefaults()
     setSprintMode(SprintMode::DoubleTap);
     setInvertLookY(false);
     setAutoJump(false);
+    setLayoutEditorFullscreen(false);
     resetTouchLayout();
 }
 

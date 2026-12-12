@@ -567,6 +567,10 @@ void PluginPage::applyTheme()
     const QString textMain  = isLight ? "#202124" : "#ececef";
     const QString textSub   = isLight ? "#6b6b6b" : "#a5a5ad";
     const QString fieldBg   = isLight ? "#f7f7f7" : "#3b3b40";
+    // 危险按钮悬停 / 警告条：深色主题下原先的浅红、浅黄底会整块发亮
+    const QString dangerHoverBg = isLight ? "#fdf0f0" : "rgba(229, 72, 77, 0.18)";
+    const QString warnText      = isLight ? "#b45309" : "#f0b429";
+    const QString warnBg        = isLight ? "#fef3c7" : "#3d3320";
 
     const QString style = QString(
         "QLabel#pluginPageTitle { font-size: 18px; font-weight: 600; color: %1; background: transparent; }"
@@ -586,14 +590,14 @@ void PluginPage::applyTheme()
         "  background-color: %3; color: #e5484d; border: 1px solid #e5b0b2; border-radius: 8px;"
         "  padding: 5px 14px; font-size: 12px;"
         "}"
-        "QPushButton#pluginPageDangerBtn:hover { background-color: #fdf0f0; border-color: #e5484d; }"
+        "QPushButton#pluginPageDangerBtn:hover { background-color: %12; border-color: #e5484d; }"
         "QWidget#pluginDetailPage { background: transparent; }"
         "QWidget#pluginDetailCard { background-color: %3; border: 1px solid %5; border-radius: 12px; }"
         "QLabel#pluginDetailName { color: %9; font-size: 20px; font-weight: 700; background: transparent; }"
         "QLabel#pluginDetailMeta { color: %10; font-size: 12px; background: transparent; }"
         "QLabel#pluginDetailDesc { color: %4; font-size: 13px; background: transparent; }"
         "QLabel#pluginDetailPath { color: %2; font-size: 11px; background: transparent; }"
-        "QLabel#pluginDetailWarn { color: #b45309; font-size: 12px; background: #fef3c7; border-radius: 6px; padding: 6px 10px; }"
+        "QLabel#pluginDetailWarn { color: %13; font-size: 12px; background: %14; border-radius: 6px; padding: 6px 10px; }"
         "QLabel#pluginDetailStyle { color: %7; font-size: 12px; background: %6; border-radius: 6px; padding: 6px 10px; }"
         "QLabel#pluginDetailIcon { background: %11; border-radius: 14px; }"
         "QWidget#pluginCommandsRow { background: transparent; }"
@@ -628,7 +632,8 @@ void PluginPage::applyTheme()
         .arg(cardHover, themeHex)
         .arg(tm->getThemeColorHover())
         .arg(textMain, textSub)
-        .arg(fieldBg);
+        .arg(fieldBg)
+        .arg(dangerHoverBg, warnText, warnBg);
 
     setStyleSheet(style);
 }
@@ -731,9 +736,14 @@ void PluginPage::rebuildCards()
         QLabel *stateChip = new QLabel(enabled ? tr("已启用") : tr("已停用"), chipsWidget);
         stateChip->setObjectName(QStringLiteral("modChip"));
         stateChip->setProperty("cardRole", "chip");
+        const bool darkChip = ThemeManager::instance()->currentTheme() != ThemeManager::LightTheme;
         stateChip->setStyleSheet(enabled
-            ? QStringLiteral("background-color: #dcfce7; color: #16a34a; border: 1px solid #bbf7d0; border-radius: 10px; padding: 3px 10px; font-size: 11px;")
-            : QStringLiteral("background-color: #f3f4f6; color: #9ca3af; border: 1px solid #e5e7eb; border-radius: 10px; padding: 3px 10px; font-size: 11px;"));
+            ? (darkChip
+               ? QStringLiteral("background-color: #1f3a2a; color: #4ade80; border: 1px solid #2f5d43; border-radius: 10px; padding: 3px 10px; font-size: 11px;")
+               : QStringLiteral("background-color: #dcfce7; color: #16a34a; border: 1px solid #bbf7d0; border-radius: 10px; padding: 3px 10px; font-size: 11px;"))
+            : (darkChip
+               ? QStringLiteral("background-color: #3a3a3e; color: #a5a5ad; border: 1px solid #4a4a4f; border-radius: 10px; padding: 3px 10px; font-size: 11px;")
+               : QStringLiteral("background-color: #f3f4f6; color: #9ca3af; border: 1px solid #e5e7eb; border-radius: 10px; padding: 3px 10px; font-size: 11px;")));
         chipsLayout->addWidget(stateChip);
         chipsLayout->addStretch();
         infoLayout->addWidget(chipsWidget);
@@ -1655,7 +1665,10 @@ void PluginPage::rebuildServerList(const PluginInfo &info)
             rowWidget->setObjectName(QStringLiteral("pluginServerRow"));
             rowWidget->setStyleSheet(QStringLiteral(
                 "QWidget#pluginServerRow { background: transparent; }"
-                "QWidget#pluginServerRow:hover { background: #f2f6fb; border-radius: 6px; }"));
+                "QWidget#pluginServerRow:hover { background: %1; border-radius: 6px; }")
+                .arg(ThemeManager::instance()->currentTheme() == ThemeManager::LightTheme
+                         ? QStringLiteral("#f2f6fb")
+                         : QStringLiteral("rgba(255, 255, 255, 0.06)")));
             rowWidget->setFixedHeight(36);
             QHBoxLayout *rowLayout = new QHBoxLayout(rowWidget);
             rowLayout->setContentsMargins(8, 0, 8, 0);

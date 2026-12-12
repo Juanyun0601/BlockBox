@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QPair>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QVBoxLayout>
 
@@ -159,13 +160,23 @@ void SettingsPage::initControlSettings()
         tr("触感反馈"),
         tr("按下屏幕按钮时让手机轻微震动一下。"));
 
+    // ── 键位方案：同时保存多套布局，这里切换游戏里当前使用的那套 ──
+    QComboBox *profileCombo = new QComboBox();
+    QHBoxLayout *profileRow = appendSettingRow(touchCard,
+        tr("键位方案"),
+        tr("可以同时保存好几套键位布局，在这里切换游戏里当前使用的那套。"),
+        tr("在「编辑键位布局」里新建、重命名、删除方案；每套方案各存各的键位，互不影响。"));
+    profileRow->addWidget(profileCombo);
+
     // ── 自定义键位：打开键位布局编辑器（拖位置 / 改文字 / 绑键值 / 组合键） ──
     QPushButton *editLayoutBtn = new QPushButton(tr("编辑键位布局"), m_controlSettings);
     editLayoutBtn->setCursor(Qt::PointingHandCursor);
     QHBoxLayout *editLayoutRow = appendSettingRow(touchCard,
         tr("自定义键位"),
-        tr("拖动改按钮位置，改按钮文字、大小、浓度，给按钮绑单个键或组合键，还能添加、删除自己的按钮。"),
-        QString(), true);
+        tr("拖动改按钮位置，改按钮文字、大小、浓度，给按钮绑单个键或组合键，还能添加、删除自己的按钮；"
+           "也可以直接导入 FCL 的键位布局文件，或从 FCL 官方布局仓库下载一套现成的键位。"),
+        tr("编辑器里点「全屏」可以铺满整个屏幕拖放，按手机屏幕的比例摆放更准；"
+           "顶部「键位方案」可以把当前的键位另存成多套方案，随时切换。"), true);
     editLayoutRow->addWidget(editLayoutBtn);
     hapticRow->addWidget(hapticCheck);
 
@@ -291,10 +302,30 @@ void SettingsPage::initControlSettings()
     connect(autoJumpCheck, &CustomCheckBox::toggled, this,
             [](bool checked) { MobileControlSettings::setAutoJump(checked); });
 
+    // 键位方案下拉：切到哪套就是游戏里用哪套，也把新存 / 改名 / 删掉的方案同步过来
+    auto reloadProfileCombo = [profileCombo]() {
+        const QSignalBlocker blocker(profileCombo);
+        profileCombo->clear();
+        const QVector<MobileControlSettings::TouchLayoutProfile> profiles =
+            MobileControlSettings::touchLayoutProfiles();
+        const QString activeId = MobileControlSettings::activeLayoutProfileId();
+        for (const MobileControlSettings::TouchLayoutProfile &profile : profiles)
+            profileCombo->addItem(profile.name, profile.id);
+        const int index = profileCombo->findData(activeId);
+        if (index >= 0)
+            profileCombo->setCurrentIndex(index);
+    };
+    reloadProfileCombo();
+    connect(profileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [profileCombo](int index) {
+        MobileControlSettings::setActiveLayoutProfile(profileCombo->itemData(index).toString());
+    });
+
     // 自定义键位：弹出编辑器，保存后游戏内悬浮键位立即按新布局生效
-    connect(editLayoutBtn, &QPushButton::clicked, this, [this]() {
+    connect(editLayoutBtn, &QPushButton::clicked, this, [this, reloadProfileCombo]() {
         TouchLayoutEditorDialog dialog(this);
         dialog.exec();
+        reloadProfileCombo(); // 编辑器里可能新建 / 改名 / 删过方案
     });
 
     // 恢复默认值后把控件同步回默认状态
@@ -317,6 +348,7 @@ void SettingsPage::initControlSettings()
         rumbleCheck->setChecked(MobileControlSettings::gamepadRumble());
         invertYCheck->setChecked(MobileControlSettings::invertLookY());
         autoJumpCheck->setChecked(MobileControlSettings::autoJump());
+        reloadProfileCombo();
     };
     syncControls();
 

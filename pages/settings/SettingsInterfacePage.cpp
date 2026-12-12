@@ -1230,6 +1230,9 @@ void SettingsPage::clearHomeCarouselImages()
 // 首页下载完预设封面 / 导入了自己的风景图后同步这页的轮播图卡片
 void SettingsPage::refreshCarouselEditor()
 {
+    // 界面设置页是懒创建的：页面还没建过时不用刷（建的时候会自己读一遍当前状态）
+    if (!isSubPageBuilt(m_interfaceSettings))
+        return;
     refreshHomeCarouselRows();
 }
 

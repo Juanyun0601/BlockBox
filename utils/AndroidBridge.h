@@ -143,4 +143,24 @@ using QuickLaunchPayloadHandler = std::function<void(const QString &payloadJson)
  */
 void setQuickLaunchPayloadHandler(QuickLaunchPayloadHandler handler);
 
+/**
+ * @brief 取走冷启动时暂存的 blockbox:// 链接（浏览器 / 微信授权完回跳拉起软件）
+ *
+ * 和快捷启动载荷同一条路：点链接拉起应用时 Qt 还没就绪，Java 侧先存起来，
+ * 主窗口就绪后取走交给 MainWindow::handleExternalJoinUrl。取走即清空。
+ */
+QString takePendingExternalUrl();
+
+/** blockbox:// 链接回调：软件已在运行时浏览器回跳过来（Qt 主线程调用） */
+using ExternalUrlHandler = std::function<void(const QString &url)>;
+
+/**
+ * @brief 注册「软件运行中收到 blockbox:// 链接」的回调
+ *
+ * 内部在 com/blockbox/launcher/BlockBoxBridge 上注册 native dispatchExternalUrl。
+ * 用于浏览器 / 微信授权完成后回跳把软件拉到前台（登录本身靠设备码轮询完成）。
+ * 应用生命周期内注册一次即可。
+ */
+void setExternalUrlHandler(ExternalUrlHandler handler);
+
 } // namespace AndroidBridge

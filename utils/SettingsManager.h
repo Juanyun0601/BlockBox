@@ -17,6 +17,7 @@
 
 #include "utils/MemoryAllocator.h"
 #include "utils/translation/TranslationService.h"
+#include "utils/GameEdition.h"
 
 struct AccountInfo {
     QString username;
@@ -328,6 +329,20 @@ public:
     void setTranslationConfig(const TranslationConfig &config);
 
     // 实验性功能（默认全部关闭）
+    /**
+     * @brief 上次停在哪个游戏版本（Java 版 / 基岩版 / Rust 版）
+     * @return 记忆的版本；没选过时返回 Java 版
+     *
+     * 顶栏版本入口切换后立即写入，下次启动按这个版本恢复界面。
+     */
+    GameEdition currentGameEdition() const;
+
+    /**
+     * @brief 记住当前游戏版本
+     * @param edition 切换到的版本（Java 版不额外加锁，随时可切回）
+     */
+    void setCurrentGameEdition(GameEdition edition);
+
     /**
      * @brief 是否开启「基岩版」实验性功能
      * @return 开启时顶栏显示 Java 版 / 基岩版 切换入口

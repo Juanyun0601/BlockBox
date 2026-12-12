@@ -23,6 +23,7 @@ import org.qtproject.qt.android.bindings.QtActivity;
 public class BlockBoxActivity extends QtActivity {
     /** 游戏画面画布（叠在启动器界面之上，默认不创建） */
     private SurfaceView gameSurfaceView;
+    private FrameLayout gameSurfaceContainer;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -34,7 +35,9 @@ public class BlockBoxActivity extends QtActivity {
     @Override
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        // 应用已运行：再次点桌面快捷方式会走到这里，直接推给 C++
+        // 换了新 Intent：后续 getIntent() 要拿到最新的（快捷方式载荷 / blockbox:// 回跳链接）
+        setIntent(intent);
+        // 应用已运行：再次点桌面快捷方式、或浏览器授权完回跳 blockbox:// 会走到这里
         BlockBoxBridge.onNewIntent(this, intent);
     }
 
@@ -45,21 +48,72 @@ public class BlockBoxActivity extends QtActivity {
     public Surface showGameSurface() {
         runOnUiThread(() -> {
             if (gameSurfaceView == null) {
-                gameSurfaceView = new SurfaceView(this);
+                // 优先用 SDL 自己的 SurfaceView：SDL3 的安卓窗口后端会按 SDLSurface 的接口
+                // 去取缓冲区信息，用普通 SurfaceView 时它拿不到，表现为「没有 surface」。
+                SurfaceView sdlView = null;
+                try {
+                    Class<?> cls = Class.forName("org.libsdl.app.SDLSurface");
+                    java.lang.reflect.Constructor<?> ctor =
+                            cls.getDeclaredConstructor(android.content.Context.class);
+                    ctor.setAccessible(true);
+                    sdlView = (SurfaceView) ctor.newInstance(this);
+                } catch (Throwable ignored) {
+                }
+                gameSurfaceView = sdlView != null ? sdlView : new SurfaceView(this);
                 FrameLayout container = new FrameLayout(this);
+                gameSurfaceContainer = container;
                 container.addView(gameSurfaceView, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 addContentView(container, new ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
             gameSurfaceView.setVisibility(SurfaceView.VISIBLE);
+            // 游戏独占屏幕：把 Qt 界面这一层藏起来。
+            // 否则启动器还在重绘，首页那个 3D 皮肤 QOpenGLWidget 会和游戏的 GL 上下文打架，
+            // 真机/模拟器上都出现过 QThreadStorageData::get 空指针崩溃。
+            android.view.View root = getWindow().getDecorView();
+            if (root instanceof android.view.ViewGroup) {
+                android.view.ViewGroup group = (android.view.ViewGroup) root;
+                for (int i = 0; i < group.getChildCount(); ++i) {
+                    android.view.View child = group.getChildAt(i);
+                    if (child != gameSurfaceContainer) {
+                        child.setVisibility(android.view.View.GONE);
+                    }
+                }
+            }
         });
 
         // SurfaceView 的创建/布局是异步的：轮询到 Surface 可用为止（最多 5 秒）
         for (int i = 0; i < 200; ++i) {
             SurfaceView view = gameSurfaceView;
             Surface surface = view == null ? null : view.getHolder().getSurface();
-            if (surface != null && surface.isValid()) {
+            // 画布必须是「有效且已经量好尺寸」的：SDL 建窗口时会直接读宽高，
+            // 尺寸还是 0 会让游戏判定窗口初始化失败。
+            if (surface != null && surface.isValid() && view.getWidth() > 0 && view.getHeight() > 0) {
+                // 把宿主 Activity 和这块画布交给 SDL 的 Java 层：
+                // 游戏（MC 26.x）用的是 SDL3 后端，SDL 原生代码会通过
+                // org.libsdl.app.SDLActivity.getContext()/getNativeSurface() 取画布，
+                // 我们没继承 SDLActivity，所以这里手动外挂进去。
+                try {
+                    // 把这块 SDLSurface 登记成 SDL 的「当前画布」（静态字段），
+                    // SDL 原生层读字段比调方法更直接。
+                    Class<?> sdlCls = Class.forName("org.libsdl.app.SDLSurface");
+                    if (sdlCls.isInstance(view)) {
+                        Class<?> act = Class.forName("org.libsdl.app.SDLActivity");
+                        java.lang.reflect.Field f = act.getDeclaredField("mSurface");
+                        f.setAccessible(true);
+                        f.set(null, view);
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Class<?> sdl = Class.forName("org.libsdl.app.SDLActivity");
+                    sdl.getMethod("setExternalContext", android.app.Activity.class)
+                       .invoke(null, this);
+                    sdl.getMethod("setExternalSurface", Surface.class)
+                       .invoke(null, surface);
+                } catch (Throwable ignored) {
+                }
                 return surface;
             }
             try {
@@ -81,3 +135,9 @@ public class BlockBoxActivity extends QtActivity {
         });
     }
 }
+
+
+
+
+
+

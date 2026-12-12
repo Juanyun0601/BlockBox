@@ -50,7 +50,9 @@ struct RedenSchematicInfo
     QString authorName;
     QString authorAvatar;
     QString summary;      // 简介（列表里常为空）
+    QString description;  // 作者写的详细介绍（列表里常为空，详情接口才有）
     QString imageUrl;     // 封面图
+    QStringList images;   // 详情里的预览图（可能为空）
     QString sourceLink;   // 作者原帖（B 站 / Discord 等，可能为空）
     QStringList versions; // 适配的游戏版本
     QStringList tags;     // 特性标签（世界吞噬者…）
@@ -85,6 +87,7 @@ public:
 
     using ListCallback = std::function<void(const QList<RedenSchematicInfo> &items, int total,
                                             int page, int pageSize)>;
+    using DetailCallback = std::function<void(const RedenSchematicInfo &item)>;
     using FailCallback = std::function<void(const QString &message, int httpStatus)>;
 
     /** 下载时要用户去网页端收尾（网盘 / 参数生成）时用的状态码 */
@@ -102,6 +105,15 @@ public:
     void fetchAttachments(const RedenSchematicInfo &item,
                           std::function<void(const QList<RedenAttachmentInfo> &)> done,
                           FailCallback fail = nullptr);
+
+    /**
+     * @brief 拉一份投影的完整信息（详细介绍 / 预览图 / 文件清单 / 统计）
+     *
+     * 列表接口只给封面和标签，详情接口才有作者介绍和截图；
+     * 拿不到时把列表里的那份原样回调回去，页面至少还能显示基础信息。
+     */
+    void fetchDetail(const RedenSchematicInfo &item, DetailCallback done,
+                     FailCallback fail = nullptr);
 
     /**
      * @brief 下载一份附件到 targetPath

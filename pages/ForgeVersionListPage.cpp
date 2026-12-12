@@ -23,6 +23,7 @@
 #include "utils/SettingsManager.h"
 #include "utils/ThemeManager.h"
 #include "utils/forge/ForgeInstaller.h"
+#include "utils/fabric/FabricInstaller.h"
 #include "utils/optifine/OptiFineInstaller.h"
 #include "utils/LiteLoaderInstaller.h"
 #include "utils/CleanroomInstaller.h"
@@ -1308,6 +1309,22 @@ void ForgeVersionListPage::onInstallClicked()
         QtConcurrent::run([mcVersion, loaderVersion, fileName, instancePath]() {
             OptiFabricInstaller::instance()->downloadOptiFabric(mcVersion, loaderVersion, fileName, instancePath);
         });
+    } else if (loaderNameLower == "quilt" || loaderNameLower == "legacyfabric") {
+        // Quilt / Legacy Fabric 与 Fabric 的 Meta/profile 结构一致：
+        // 复用 Fabric 安装流程，只是换 Meta 地址、主类与版本目录前缀。
+        FabricInstaller *installer = FabricInstaller::instance();
+        installer->setLoaderFlavor(loaderNameLower == "quilt"
+                                       ? FabricInstaller::LoaderFlavor::Quilt
+                                       : FabricInstaller::LoaderFlavor::LegacyFabric);
+        connect(installer, &FabricInstaller::installCompleted, this, &ForgeVersionListPage::onInstallCompleted);
+        connect(installer, &FabricInstaller::installFailed, this, &ForgeVersionListPage::onInstallFailed);
+        FabricVersionInfo info;
+        info.fabricVersion = m_selectedVersion.version;
+        info.minecraftVersion = m_minecraftVersion;
+        const QString targetInstance = instancePath;
+        QtConcurrent::run([installer, info, targetInstance]() {
+            installer->installFabric(info, targetInstance);
+        });
     } else {
         m_forgeInstaller->setInstancePath(instancePath);
         m_forgeInstaller->setMcVersion(m_minecraftVersion);
@@ -1395,3 +1412,4 @@ void ForgeVersionListPage::onForgeInstallCancelled(const QString &taskId)
     m_statusInfoLabel->style()->unpolish(m_statusInfoLabel);
     m_statusInfoLabel->style()->polish(m_statusInfoLabel);
 }
+

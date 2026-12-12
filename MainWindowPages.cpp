@@ -31,7 +31,9 @@
 #include "components/TopBar.h"
 #include "utils/GameLauncher.h"
 #include "utils/ForumAccountService.h"
+#include "utils/ForumContentService.h"
 #include "pages/AiChatPage.h"
+#include "pages/RustEditionPage.h"
 #include "pages/JavaDownloadPage.h"
 #include "pages/AddAccountPage.h"
 #include "pages/CreationCenterPage.h"
@@ -57,6 +59,7 @@
 #include "pages/ForumPluginListPage.h"
 #include "pages/ForumSchematicListPage.h"
 #include "pages/ShimuPostDetailPage.h"
+#include "pages/ExternalSchematicDetailPage.h"
 #include "pages/CommunitySkinPage.h"
 #include "pages/CommunitySkinDetailPage.h"
 #include "pages/SkinStationPage.h"
@@ -96,6 +99,9 @@
 #include "utils/SettingsManager.h"
 #include "utils/TouchScroll.h"
 #include "utils/VersionDownloader.h"
+#include "utils/horizon/HorizonInstanceManager.h"
+#include "utils/horizon/HorizonPaths.h"
+#include "utils/horizon/HorizonSession.h"
 #include "utils/mod/ModData.h"
 #include "utils/plugin/PluginManager.h"
 
@@ -218,11 +224,10 @@ void MainWindow::initEssentialPages()
             &MainWindow::openAddAccountPage);
     // 首页「官方新闻 · 查看全部」→ 软件内置新闻列表页
     connect(homePage, &HomePage::newsPageRequested, this, &MainWindow::showNewsPage);
-    // 经典模式皮肤面板：启动游戏 / 实例选择 / 实例设置 / 实例助手
+    // 经典模式皮肤面板：启动游戏 / 实例选择 / 实例设置（实例助手入口在启动任务卡上）
     connect(homePage, &HomePage::launchRequested, this, qOverload<>(&MainWindow::onLaunchGameClicked));
     connect(homePage, &HomePage::instanceSelectRequested, this, &MainWindow::onInstanceSelectClicked);
     connect(homePage, &HomePage::instanceSettingsRequested, this, &MainWindow::onInstanceSettingsClicked);
-    connect(homePage, &HomePage::instanceAssistantRequested, this, &MainWindow::openInstanceAssistant);
     connect(homePage, &HomePage::recentPlayCopyNameClicked, this, [this](const QString &name) {
         // 复制存档名到剪贴板
         if (!name.isEmpty()) {
@@ -273,6 +278,53 @@ void MainWindow::initEssentialPages()
     });
     connect(homePage, &HomePage::scriptsClicked, this, [this]() {
         showBedrockContentPage(MainWindow::bedrockClassIdForChildIndex(4));
+    });
+
+    // 首页 Rust 版快捷入口：与侧边栏「资源」走同一套分发
+    connect(homePage, &HomePage::rustInstallVersionRequested, this, [this]() {
+        showResourceChildPage(0);
+    });
+    connect(homePage, &HomePage::rustModpackDownloadRequested, this, [this]() {
+        showResourceChildPage(1);
+    });
+    connect(homePage, &HomePage::rustModpackImportRequested, this, [this]() {
+        showResourceChildPage(2);
+    });
+    connect(homePage, &HomePage::rustModsRequested, this, [this]() {
+        showResourceChildPage(3);
+    });
+    connect(homePage, &HomePage::rustResourcepacksRequested, this, [this]() {
+        showResourceChildPage(4);
+    });
+    connect(homePage, &HomePage::rustShadersRequested, this, [this]() {
+        showResourceChildPage(5);
+    });
+    connect(homePage, &HomePage::rustDatapacksRequested, this, [this]() {
+        showResourceChildPage(6);
+    });
+
+    // 首页 Rust 版实例卡片
+    connect(homePage, &HomePage::rustInstanceLaunchRequested, this,
+            &MainWindow::launchRustInstance);
+    connect(homePage, &HomePage::rustInstancesRequested, this,
+            &MainWindow::showRustInstanceSelectPage);
+    connect(homePage, &HomePage::rustInstanceHealthCheckRequested, this,
+            [this](const QString &instanceId) {
+        showRustInstanceConsole(instanceId, static_cast<int>(RustEditionPage::Section::Logs));
+        if (m_rustEditionPage)
+            m_rustEditionPage->runHealthCheck(instanceId);
+    });
+    connect(homePage, &HomePage::rustInstanceLogsRequested, this,
+            [this](const QString &instanceId) {
+        showRustInstanceConsole(instanceId, static_cast<int>(RustEditionPage::Section::Logs));
+    });
+    connect(homePage, &HomePage::rustInstanceSavesRequested, this,
+            [this](const QString &instanceId) {
+        showRustInstanceConsole(instanceId, static_cast<int>(RustEditionPage::Section::Content));
+    });
+    connect(homePage, &HomePage::rustInstanceFolderRequested, this,
+            [this](const QString &instanceId) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(HorizonPaths::instanceDir(instanceId)));
     });
 
     PerformanceMonitor::instance()->endMeasurement("主页初始化");
@@ -526,6 +578,9 @@ void MainWindow::initEssentialPages()
     QWidget *placeholderShimuPostDetail = new QWidget(this);
     m_stackedWidget->addWidget(placeholderShimuPostDetail);
 
+    QWidget *placeholderExternalSchematicDetail = new QWidget(this);
+    m_stackedWidget->addWidget(placeholderExternalSchematicDetail);
+
     // 手机端：把启动时就存在的各页面内容滚动区统一开启手指拖动滚动
     // （懒加载页面在切换到时由页面切换钩子补挂，见 mainwindow.cpp）
     for (int i = 0; i < m_stackedWidget->count(); ++i)
@@ -670,6 +725,9 @@ void MainWindow::ensurePageInitialized(PageIndex pageIndex)
         break;
     case PageIndex::ShimuPostDetailPage:
         initShimuPostDetailPage();
+        break;
+    case PageIndex::ExternalSchematicDetailPageIndex:
+        initExternalSchematicDetailPage();
         break;
     case PageIndex::QrScanPage:
         initQrScanPage();
@@ -875,6 +933,12 @@ void MainWindow::openAddAccountPage()
     disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
     connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onTopBarBackClicked);
 
+    // Rust 版与 Java 版用同一套添加流程：离线 / 微软正版 / 第三方三种方式都能加；
+    // 区别只在「微软正版」那一页——Rust 版走 Horizon 官方设备码登录
+    m_addAccountPage->setRustMode(m_edition == GameEdition::Rust);
+    // 角色页也按版本摆好「当前正版角色」，登录成功后回去就能看见
+    if (m_forumAccountPage)
+        m_forumAccountPage->setRustMode(m_edition == GameEdition::Rust);
     m_addAccountPage->open();
     m_accountUiStack->setCurrentWidget(m_addAccountPage);
     m_pageAnimator->animateToIndex(static_cast<int>(PageIndex::AccountManagePage));
@@ -886,6 +950,8 @@ void MainWindow::buildForumAccountManagePage()
 
     m_forumAccountPage = new ForumAccountPage(this);
     m_accountUiStack->addWidget(m_forumAccountPage);
+    // 页面建好时先按当前版本示意一次（后续每次进账户页还会再对齐）
+    m_forumAccountPage->setRustMode(m_edition == GameEdition::Rust);
 
     connect(m_forumAccountPage, &ForumAccountPage::backToMainRequested, this, &MainWindow::onBackToMain);
     // 「游玩」页签里的年度报告卡片：打开整页报告，返回落点仍是账户管理页的「游玩」
@@ -893,6 +959,10 @@ void MainWindow::buildForumAccountManagePage()
             &MainWindow::showAnnualReportPage);
     connect(m_forumAccountPage, &ForumAccountPage::accountManagePageOpened,
             this, &MainWindow::onAccountManagePageOpened);
+
+    // 资料卡 / 账户详情页的「购物车」：打开购物车弹窗，勾选后可批量下载
+    connect(m_forumAccountPage, &ForumAccountPage::cartRequested,
+            this, &MainWindow::showContentCartDialog);
 
     // 「我的主题 / 回复 / 收藏 / 通知」点击：在启动器内打开帖子详情，不再跳浏览器
     connect(m_forumAccountPage, &ForumAccountPage::threadOpenRequested, this,
@@ -970,6 +1040,18 @@ void MainWindow::buildForumAccountManagePage()
     connect(m_forumAccountPage, &ForumAccountPage::addGameAccountRequested,
             this, &MainWindow::openAddAccountPage);
 
+    // 角色页上的「Rust 版账号」卡片：点一下去 Rust 版账号页重新登录 / 换微软账号
+    connect(m_forumAccountPage, &ForumAccountPage::rustAccountRequested, this, [this]() {
+        if (m_edition == GameEdition::Rust)
+        {
+            showRustAccountPage();
+            return;
+        }
+        NotificationManager::showInfo(
+            this, tr("这是 Horizon 官方启动器里登录的微软账号。切到微软正版角色时，Rust 版用它做正版校验；"
+                     "要重新登录或换账号，先切到 Rust 版再到「账号」页。"));
+    });
+
     // ── 添加角色页：账户管理页内层的一页，加完回到角色页 ──
     if (!m_addAccountPage)
     {
@@ -989,6 +1071,27 @@ void MainWindow::buildForumAccountManagePage()
                         // 角色页重新拉一遍卡片
                         m_forumAccountPage->refreshAccount();
                     }
+                });
+
+        // Rust 版「微软正版」走的是 Horizon 官方登录：登完顶栏与首页立刻跟着换账号
+        connect(m_addAccountPage, &AddAccountPage::rustAccountSignedIn, this,
+                [this](const QString &accountName) {
+                    if (m_edition != GameEdition::Rust)
+                        return;
+                    refreshRustTopBar();
+                    if (m_homePage && m_homePage->isRustMode())
+                        m_homePage->refresh();
+                    // 登录完回角色页：当前正版角色要在这里一眼看得见
+                    if (m_forumAccountPage && m_accountUiStack)
+                    {
+                        m_accountUiStack->setCurrentWidget(m_forumAccountPage);
+                        m_topBar->setAccountManageTitle();
+                        m_forumAccountPage->setRustMode(m_edition == GameEdition::Rust);
+                        m_forumAccountPage->refreshAccount();
+                    }
+                    if (!accountName.isEmpty())
+                        NotificationManager::showSuccess(this,
+                                                         tr("已登录微软正版：%1").arg(accountName));
                 });
     }
 
@@ -1308,6 +1411,26 @@ void MainWindow::showModDetailPage(const ModInfo &modInfo, const QString &filter
         m_modDownloadPage->curseforgeAPI()->fetchModDetail(modInfo.id);
     } else if (modInfo.source == "modrinth" && !modInfo.id.isEmpty()) {
         m_modDownloadPage->modrinthAPI()->fetchModDetail(modInfo.id);
+    } else if (modInfo.source == QStringLiteral("blockbox") && !modInfo.id.isEmpty()) {
+        // 方块盒子源：从论坛资源接口补全详情（版本列表、展示图、相关链接）
+        const int resourceId = modInfo.id.toInt();
+        ForumContentService::instance()->fetchForumResource(
+            resourceId,
+            [this](const ForumResourceInfo &resource) {
+                if (!m_modDetailPage)
+                    return;
+                const ModInfo detail = forumResourceToModInfo(resource, true);
+                if (detail.isValid())
+                    m_modDetailPage->receiveDetail(detail);
+                else
+                    m_modDetailPage->hideLoading();
+            },
+            [this](const QString &error, int) {
+                if (!m_modDetailPage)
+                    return;
+                m_modDetailPage->hideLoading();
+                NotificationManager::showError(this, tr("获取方块盒子资源详情失败：%1").arg(error));
+            });
     } else {
         // 无可用来源/ID，直接隐藏加载层
         if (m_modDetailPage)
@@ -1388,6 +1511,12 @@ void MainWindow::showAccountManagePage()
     setSideBarVisible(false);
     m_topBar->setAccountManageTitle();
     m_pageAnimator->animateToIndex(static_cast<int>(PageIndex::AccountManagePage));
+    // 角色页按版本摆「当前正版角色」：Rust 版取自 Horizon 登录态，进来时先拉一次最新账号
+    if (m_forumAccountPage)
+    {
+        m_forumAccountPage->setRustMode(m_edition == GameEdition::Rust);
+        HorizonSession::instance()->refreshAccount();
+    }
     // 从别处回到账户页时，内层回到账户总览而不是停在上次的创作中心 / 添加角色页
     if (m_accountUiStack && m_forumAccountPage &&
         m_accountUiStack->currentWidget() != m_forumAccountPage)
@@ -1605,6 +1734,12 @@ void MainWindow::showSearchPage()
 
 void MainWindow::openLocalSearchResult(const LocalSearchHit &hit)
 {
+    // 搜索里的 Rust 入口 / 实例：不在 Rust 模式时先切过去
+    auto ensureRustEdition = [this]() {
+        if (m_edition != GameEdition::Rust)
+            switchEdition(GameEdition::Rust);
+    };
+
     switch (hit.action) {
     case LocalSearchHit::Feature:
         break;
@@ -1616,6 +1751,10 @@ void MainWindow::openLocalSearchResult(const LocalSearchHit &hit)
         return;
     case LocalSearchHit::BedrockInstance:
         showBedrockInstanceSelectPage();
+        return;
+    case LocalSearchHit::RustInstance:
+        ensureRustEdition();
+        showRustInstanceSelectPage();
         return;
     case LocalSearchHit::LocalMod:
         showLocalModDetailPage(hit.modInfo);
@@ -1675,6 +1814,50 @@ void MainWindow::openLocalSearchResult(const LocalSearchHit &hit)
         } else {
             showInstanceManageTab(m_currentInstancePath, 0);
         }
+        return;
+    }
+    if (id == QLatin1String("rust_overview")) {
+        // Rust 版首页 = Java 版首页：直接回去，不再进控制台
+        ensureRustEdition();
+        onParentNavClicked(0);
+        return;
+    }
+    if (id == QLatin1String("rust_builds")) {
+        ensureRustEdition();
+        showRustEditionPage();
+        if (m_rustEditionPage)
+            m_rustEditionPage->showSection(RustEditionPage::Section::Builds);
+        return;
+    }
+    if (id == QLatin1String("rust_instances")) {
+        ensureRustEdition();
+        showRustInstanceSelectPage();
+        return;
+    }
+    if (id == QLatin1String("rust_account")) {
+        ensureRustEdition();
+        showRustEditionPage();
+        if (m_rustEditionPage)
+            m_rustEditionPage->showSection(RustEditionPage::Section::Account);
+        return;
+    }
+    if (id == QLatin1String("rust_logs")) {
+        ensureRustEdition();
+        showRustEditionPage();
+        if (m_rustEditionPage)
+            m_rustEditionPage->showSection(RustEditionPage::Section::Logs);
+        return;
+    }
+    if (id == QLatin1String("rust_content")) {
+        ensureRustEdition();
+        showRustEditionPage();
+        if (m_rustEditionPage)
+            m_rustEditionPage->showSection(RustEditionPage::Section::Content);
+        return;
+    }
+    if (id == QLatin1String("rust_settings")) {
+        ensureRustEdition();
+        onInstanceSettingsClicked();
         return;
     }
     if (id == QLatin1String("instance_child")) {
@@ -2055,6 +2238,7 @@ void MainWindow::initSettingsPage()
     auto *settingsPage = new SettingsPage(this);
     // 设置页按当前版本模式裁剪（基岩版模式下隐藏 Java 专属设置项）
     settingsPage->setBedrockMode(FavoritesManager::instance()->isBedrockMode());
+    settingsPage->setRustMode(m_edition == GameEdition::Rust);
     scrollArea->setWidget(settingsPage);
     m_stackedWidget->removeWidget(placeholder);
     m_stackedWidget->insertWidget(static_cast<int>(PageIndex::SettingsPage), scrollArea);
@@ -2596,6 +2780,18 @@ void MainWindow::initForumSchematicListPage()
                 m_forumReturnAction = [this]() { showForumSchematicListPage(); };
                 showShimuPostDetail(post);
             });
+    // Reden 投影卡：进应用内的投影详情页（返回键回到投影列表）
+    connect(m_forumSchematicListPage, &ForumSchematicListPage::redenItemOpenRequested, this,
+            [this](const RedenSchematicInfo &item) {
+                m_forumReturnAction = [this]() { showForumSchematicListPage(); };
+                showRedenSchematicDetail(item);
+            });
+    // BuildSchematics 投影卡：进应用内的投影详情页（返回键回到投影列表）
+    connect(m_forumSchematicListPage, &ForumSchematicListPage::buildSchematicOpenRequested, this,
+            [this](const BuildSchematicInfo &item) {
+                m_forumReturnAction = [this]() { showForumSchematicListPage(); };
+                showBuildSchematicDetail(item);
+            });
     // 「去发布」：直接进投影发布页
     connect(m_forumSchematicListPage, &ForumSchematicListPage::composeRequested, this,
             &MainWindow::showPublishSchematicCompose);
@@ -2653,6 +2849,35 @@ void MainWindow::initShimuPostDetailPage()
     m_pageInitialized[PageIndex::ShimuPostDetailPage] = true;
 }
 
+void MainWindow::initExternalSchematicDetailPage()
+{
+    QMutexLocker locker(&m_initMutex);
+    if (m_pageInitialized[PageIndex::ExternalSchematicDetailPageIndex]) { return; }
+
+    QWidget *placeholder =
+        m_stackedWidget->widget(static_cast<int>(PageIndex::ExternalSchematicDetailPageIndex));
+    m_externalSchematicDetailPage = new ExternalSchematicDetailPage(this);
+    // 下载直接存进当前实例的 schematics
+    m_externalSchematicDetailPage->setInstancePath(m_currentInstancePath);
+    m_stackedWidget->removeWidget(placeholder);
+    m_stackedWidget->insertWidget(static_cast<int>(PageIndex::ExternalSchematicDetailPageIndex),
+                                  m_externalSchematicDetailPage);
+    delete placeholder;
+
+    // 投影存进了当前实例：实例管理里的投影列表跟着刷新
+    connect(m_externalSchematicDetailPage, &ExternalSchematicDetailPage::projectionSaved, this,
+            [this]() {
+                if (m_instanceManagePage
+                    && m_instanceManagePage->currentInstancePath() == m_currentInstancePath)
+                    m_instanceManagePage->refreshProjectionPage();
+            });
+    // 实例还没有投影目录：自动装投影模组（Litematica）
+    connect(m_externalSchematicDetailPage, &ExternalSchematicDetailPage::projectionModMissing, this,
+            &MainWindow::ensureProjectionModForDownload);
+
+    m_pageInitialized[PageIndex::ExternalSchematicDetailPageIndex] = true;
+}
+
 void MainWindow::showForumSchematicListPage()
 {
     ensurePageInitialized(PageIndex::ForumSchematicListPage);
@@ -2690,6 +2915,40 @@ void MainWindow::presentShimuPostDetail()
     disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
     connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onForumPageBack);
     m_pageAnimator->animateToIndex(static_cast<int>(PageIndex::ShimuPostDetailPage));
+}
+
+void MainWindow::showRedenSchematicDetail(const RedenSchematicInfo &item)
+{
+    ensurePageInitialized(PageIndex::ExternalSchematicDetailPageIndex);
+    presentExternalSchematicDetail();
+    if (m_externalSchematicDetailPage)
+    {
+        m_externalSchematicDetailPage->setInstancePath(m_currentInstancePath);
+        m_externalSchematicDetailPage->openRedenItem(item);
+    }
+}
+
+void MainWindow::showBuildSchematicDetail(const BuildSchematicInfo &item)
+{
+    ensurePageInitialized(PageIndex::ExternalSchematicDetailPageIndex);
+    presentExternalSchematicDetail();
+    if (m_externalSchematicDetailPage)
+    {
+        m_externalSchematicDetailPage->setInstancePath(m_currentInstancePath);
+        m_externalSchematicDetailPage->openBuildSchematicItem(item);
+    }
+}
+
+void MainWindow::presentExternalSchematicDetail()
+{
+    setSideBarVisible(false);
+    m_topBar->setTitle(tr("资源 > 投影详情"));
+    m_topBar->setAccountSelected(false);
+    m_topBar->setInstanceSelectSelected(false);
+    m_topBar->setInstanceSettingsSelected(false);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onForumPageBack);
+    m_pageAnimator->animateToIndex(static_cast<int>(PageIndex::ExternalSchematicDetailPageIndex));
 }
 
 void MainWindow::initCommunitySkinPage()
@@ -2741,6 +3000,10 @@ void MainWindow::initCommunitySkinDetailPage()
             m_forumAccountPage->openLoginForm();
     });
 
+    // 「同作者的其他作品」：点卡片直接翻到那件作品的详情
+    connect(m_communitySkinDetailPage, &CommunitySkinDetailPage::itemRequested, this,
+            &MainWindow::showCommunitySkinDetail);
+
     m_pageInitialized[PageIndex::CommunitySkinDetailPage] = true;
 }
 
@@ -2766,6 +3029,17 @@ void MainWindow::showCommunitySkinDetail(const SkinLibraryItem &item)
     m_topBar->setTitle(tr("资源>皮肤>作品详情"));
     disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
     connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onTopBarBackClicked);
+
+    // 已经在详情页里点「同作者的其他作品」：直接换成那件作品，
+    // 不再做整页切换动画（动画的透明效果会把 3D 预览打断一次）
+    if (m_stackedWidget
+        && m_stackedWidget->currentIndex() == static_cast<int>(PageIndex::CommunitySkinDetailPage))
+    {
+        if (m_communitySkinDetailPage)
+            m_communitySkinDetailPage->openItem(item);
+        return;
+    }
+
     animatedSwitchToPage(PageIndex::CommunitySkinDetailPage);
     if (m_communitySkinDetailPage)
         m_communitySkinDetailPage->openItem(item);
@@ -3034,10 +3308,13 @@ void MainWindow::initPublishPlatformPage()
 
     // 投影选「方块盒子」：就在启动器里发帖上传；返回键回到平台选择页，还能改发到拾木空间
     connect(m_publishPlatformPage, &PublishPlatformPage::composeRequested, this, [this]() {
-        showPublishSchematicCompose();
-        m_forumReturnAction = [this]() {
-            showPublishPlatformPage(PublishKit::ResourceKind::Schematic);
-        };
+        const PublishKit::ResourceKind kind =
+            m_publishPlatformPage ? m_publishPlatformPage->kind() : PublishKit::ResourceKind::Schematic;
+        if (kind == PublishKit::ResourceKind::Schematic)
+            showPublishSchematicCompose();
+        else
+            showPublishForumResourceCompose(kind);
+        m_forumReturnAction = [this, kind]() { showPublishPlatformPage(kind); };
     });
 
     m_pageInitialized[PageIndex::PublishPlatformPage] = true;
@@ -3587,6 +3864,8 @@ void MainWindow::handleShimuOAuthCallback(const QString &url)
 void MainWindow::showPublishResourcePage()
 {
     ensurePageInitialized(PageIndex::PublishResourcePage);
+    if (m_publishResourcePage)
+        m_publishResourcePage->setRustEdition(m_edition == GameEdition::Rust);
 
     setSideBarVisible(true);
     if (m_sideBar)
@@ -3614,7 +3893,10 @@ void MainWindow::showPublishPlatformPage(PublishKit::ResourceKind kind)
 {
     ensurePageInitialized(PageIndex::PublishPlatformPage);
     if (m_publishPlatformPage)
+    {
+        m_publishPlatformPage->setRustEdition(m_edition == GameEdition::Rust);
         m_publishPlatformPage->setKind(kind);
+    }
 
     setSideBarVisible(true);
     if (m_sideBar)
@@ -3674,7 +3956,10 @@ void MainWindow::showPublishPluginCompose()
     ensurePageInitialized(PageIndex::ForumComposerPage);
     presentForumComposer();
     if (m_forumComposerPage)
+    {
+        m_forumComposerPage->setRustEdition(false);
         m_forumComposerPage->startNewResource(QStringLiteral("plugin"));
+    }
 }
 
 void MainWindow::showPublishSchematicCompose()
@@ -3685,7 +3970,34 @@ void MainWindow::showPublishSchematicCompose()
     ensurePageInitialized(PageIndex::ForumComposerPage);
     presentForumComposer();
     if (m_forumComposerPage)
+    {
+        m_forumComposerPage->setRustEdition(false);
         m_forumComposerPage->startNewResource(QStringLiteral("schematic"));
+    }
+}
+
+void MainWindow::showPublishForumResourceCompose(PublishKit::ResourceKind kind)
+{
+    // 模组 / 资源包 / 光影包 / 数据包：发布详情页切到「资源」模式并预选对应分类，
+    // 返回落点是资源类型页（还能改发到 CurseForge / Modrinth）
+    QString kindSlug = QStringLiteral("mod");
+    switch (kind)
+    {
+    case PublishKit::ResourceKind::Mod:          kindSlug = QStringLiteral("mod"); break;
+    case PublishKit::ResourceKind::ResourcePack: kindSlug = QStringLiteral("resourcepack"); break;
+    case PublishKit::ResourceKind::ShaderPack:   kindSlug = QStringLiteral("shader"); break;
+    case PublishKit::ResourceKind::DataPack:     kindSlug = QStringLiteral("datapack"); break;
+    default: break;
+    }
+    m_forumReturnAction = [this, kind]() { showPublishPlatformPage(kind); };
+    m_forumComposerTopTitle = tr("发布>%1").arg(PublishKit::kindName(kind));
+    ensurePageInitialized(PageIndex::ForumComposerPage);
+    presentForumComposer();
+    if (m_forumComposerPage)
+    {
+        m_forumComposerPage->setRustEdition(m_edition == GameEdition::Rust);
+        m_forumComposerPage->startNewResource(kindSlug);
+    }
 }
 
 void MainWindow::showPublishPostCompose(const QString &boardSlug)
@@ -3751,7 +4063,11 @@ void MainWindow::showForumThread(int threadId)
     ensurePageInitialized(PageIndex::ForumThreadDetailPage);
     presentForumThreadDetail();
     if (m_forumThreadDetailPage)
+    {
+        // 每次打开都同步当前实例：资源 / 投影帖的下载落点按它决定
+        m_forumThreadDetailPage->setInstancePath(m_currentInstancePath);
         m_forumThreadDetailPage->openThread(threadId);
+    }
 }
 
 void MainWindow::showForumBoard(const QString &slug, const QString &boardName)
@@ -4117,7 +4433,7 @@ void MainWindow::onOnboardingFinished()
     refreshHomeRecentPlays();
     onBackToMain();
 
-    // 首次启动：通知主程序做引导之后的动作（入站答题提醒 / 检查更新）
+    // 首次启动：通知主程序做引导之后的动作（检查更新等）
     if (firstRun)
         emit onboardingFinished(true);
 }
@@ -4135,7 +4451,7 @@ void MainWindow::onOnboardingBackRequested()
         disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
         connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
         onBackToMain();
-        // 引导之外的启动后续动作（入站答题提醒 / 检查更新）照常进行
+        // 引导之外的启动后续动作（检查更新等）照常进行
         emit onboardingFinished(true);
         return;
     }

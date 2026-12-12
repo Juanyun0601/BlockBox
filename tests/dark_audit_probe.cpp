@@ -10,13 +10,18 @@
  */
 
 #include "mainwindow.h"
+#include "pages/PluginPage.h"
+#include "pages/SkinEditorPage.h"
 
 #include <QApplication>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QMetaObject>
 #include <QSettings>
+#include <QTimer>
+#include <QVBoxLayout>
 #include <QWidget>
 
 #include <cstdio>
@@ -42,6 +47,27 @@ void settle(int ms)
     t.start();
     while (t.elapsed() < ms)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+
+/// 截图巡检时把「人机验证」等模态弹窗自动关掉，否则 exec() 会一直卡住
+void dismissModalsForever()
+{
+    static QTimer *timer = nullptr;
+    if (timer)
+        return;
+    timer = new QTimer(qApp);
+    timer->setInterval(250);
+    QObject::connect(timer, &QTimer::timeout, []() {
+        QWidget *modal = QApplication::activeModalWidget();
+        if (!modal)
+            return;
+        std::fprintf(stderr, "[probe] dismiss modal: %s\n",
+                     qUtf8Printable(modal->windowTitle()));
+        modal->close();
+        if (auto *dlg = qobject_cast<QDialog *>(modal))
+            dlg->reject();
+    });
+    timer->start();
 }
 
 QString outDir()
@@ -72,6 +98,7 @@ int main(int argc, char *argv[])
     MainWindow w;
     w.resize(1360, 860);
     w.show();
+    dismissModalsForever();
     settle(2500);
     shot(&w, QStringLiteral("00_startup.png"));
 
@@ -112,6 +139,29 @@ int main(int argc, char *argv[])
                                   Q_ARG(int, i));
         settle(1200);
         shot(&w, QStringLiteral("30_resources_%1.png").arg(i));
+    }
+
+    // 皮肤编辑器 / 插件页（不经过主窗口子导航，单独起一个窗口截图）
+    {
+        // 用深色宿主窗口模拟主窗口内容区，避免独立顶层窗口的浅色默认底干扰判断
+        QWidget host;
+        host.setObjectName(QStringLiteral("skinHost"));
+        host.setStyleSheet(QStringLiteral("QWidget#skinHost { background: #1a1a1a; }"));
+        auto *hostLayout = new QVBoxLayout(&host);
+        hostLayout->setContentsMargins(0, 0, 0, 0);
+        auto *skin = new SkinEditorPage(&host);
+        hostLayout->addWidget(skin);
+        host.resize(1280, 800);
+        host.show();
+        settle(1500);
+        shot(&host, QStringLiteral("40_skin_editor.png"));
+    }
+    {
+        PluginPage plugins;
+        plugins.resize(1280, 800);
+        plugins.show();
+        settle(1200);
+        shot(&plugins, QStringLiteral("41_plugins_page.png"));
     }
 
     // 浅色主题回归：确认改动没影响亮色观感

@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QNetworkAccessManager>
 #include <QMap>
+#include <QStringList>
 #include "../utils/mod/CurseForgeAPI.h"
 #include "../utils/mod/ModrinthAPI.h"
 #include "../components/ContentViewSwitch.h"
@@ -23,7 +24,9 @@ class BlurLoadingOverlay;
 class ContentCategoryFilterDialog;
 class MCModAPI;
 class SearchQueryResolver;
+class SearchSuggestPopup;
 class FlowLayout;
+class QTimer;
 
 struct InstanceFilterData {
     QString instanceName;
@@ -96,6 +99,8 @@ private:
     void performSearch(bool append = false);
     /** 关键词可能已由中文解析成英文，这里才真正请求下载源 */
     void issueSearchRequests(const QString &keyword);
+    /** 方块盒子源：搜论坛「资源分享」里的模组帖，映射成统一下载卡片 */
+    void searchBlockBox(const QString &keyword);
     /** 全部来源模式：两源结果齐后按名称合并同名资源并刷出卡片 */
     void flushAllSourceResults();
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -113,6 +118,8 @@ private:
     int columnCount() const;
     void showLoading(bool show);
     void setupConnections();
+    /** 卡片购物车按钮：加入 / 移出购物车并提示 */
+    void toggleCartItem(const ModInfo &info);
     void populateSortCombo(int source);
     void populateVersionLoaderFilter();
     void setFilterCombosVisible(bool visible);
@@ -125,14 +132,26 @@ private:
     /** 第一页磁盘缓存的附加键：把当前分类筛选计入（未筛选时为空） */
     QString categoryFilterCacheKey() const;
 
+    // ── 搜索联想词 ──
+    /** 把联想词弹窗挂到搜索框上（initUI 里调用一次） */
+    void setupSearchSuggestions();
+    /** 按当前输入重建候选：最近搜索 → 当前列表 → 内置名称表 */
+    void refreshSearchSuggestions();
+    /** 记一条搜索词（最近搜索落盘） */
+    void rememberSearchKeyword(const QString &keyword);
+
     static constexpr const char *MCIM_BASE = "https://mod.mcimirror.top";
     static constexpr const char *CF_BASE = "https://api.curseforge.com";
     static constexpr const char *MODRINTH_BASE = "https://api.modrinth.com";
 
-    enum SourceType { CurseForge = 0, Modrinth = 1, AllSources = 2 };
+    enum SourceType { CurseForge = 0, Modrinth = 1, AllSources = 2, BlockBox = 3 };
     enum InstanceComboType { InstanceAny = -1, InstanceCustom = -2 };
 
     QLineEdit *m_searchEdit;
+    /** 搜索框的联想词下拉（最近搜索 / 当前列表 / 内置名称表） */
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
+    QStringList m_recentSearches;
     QComboBox *m_sourceCombo;
     QComboBox *m_instanceCombo;
     QComboBox *m_sortCombo;

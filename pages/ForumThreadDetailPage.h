@@ -128,7 +128,9 @@ private:
     {
         None,
         Plugin,
-        Projection
+        Projection,
+        /// 方块盒子资源帖（模组 / 资源包 / 光影包 / 数据包）
+        ForumResource
     };
     ResourceKind resourceKind() const;
     bool isResourceThread() const { return resourceKind() != ResourceKind::None; }
@@ -191,6 +193,12 @@ private:
     void appendPluginDownloadCard();
     /** 投影帖左栏：下载卡片（保存到所选位置） */
     void appendSchematicDownloadCard();
+    /** 资源帖左栏：版本下拉 + 下载卡片（模组 / 资源包 / 光影包 / 数据包） */
+    void appendResourceDownloadCard();
+    /** 资源帖左栏：类型 / 版本 / 支持版本 / 许可证等信息卡 */
+    void appendResourceInfoCard();
+    /** 下载选中的资源版本：有实例就进对应目录，没有就弹保存框 */
+    void downloadResourceVersion();
     /** 插件帖左栏：版本 / 插件 ID / 作者 / 大小 / 下载次数 + 浏览回复等 */
     void appendPluginInfoCard();
     /** 左栏「相关链接」卡：作者绑定的官网 / 仓库 / 反馈等入口（无链接不显示） */
@@ -246,6 +254,13 @@ private:
     QVBoxLayout *addRailCard(const QString &title);
     /** 侧栏「同版块主题」卡（列表异步回填） */
     void appendRailThreadsCard();
+    /**
+     * @brief 侧栏「所属合集」卡：作品挂了合集时，把同系列的其他作品列出来
+     *
+     * 合集信息只随帖子带 id 与标题，作品清单要再拉一次；结果缓存在
+     * m_collectionWorks 里，翻页 / 重绘左栏不用重复请求。
+     */
+    void appendCollectionRailCard();
 
     // ── 交互 ──
     void setReplyTarget(const ForumPost &post);
@@ -316,7 +331,6 @@ private:
     /** 作者编辑轮播：增删调序后整体提交，成功后重新拉取详情 */
     void editThreadCarousel();
     void reportPost(const ForumPost &post);
-    void openQuizDialog();
     void updateReplyBoxState();
     void updateReplyCount();
     void handleContentLink(const QUrl &url);
@@ -417,6 +431,12 @@ private:
     bool m_schematicBusy = false;
     QString m_instancePath;   ///< 当前实例（预览时取其客户端材质）
 
+    // 资源帖左栏的下载卡（appendResourceDownloadCard 填充）
+    QComboBox *m_resourceVersionCombo = nullptr;
+    QPushButton *m_resourceDownloadButton = nullptr;
+    QLabel *m_resourceStatusLabel = nullptr;
+    bool m_resourceBusy = false;
+
     // 楼层
     QVBoxLayout *m_floorsLayout = nullptr;
     ForumKit::ForumPager *m_pager = nullptr;
@@ -447,4 +467,8 @@ private:
     QWidget *m_railThreadHost = nullptr;
     QVBoxLayout *m_railThreadList = nullptr;
     QHash<QWidget *, int> m_railThreadIds;   ///< 侧栏主题行 -> 主题 id（整行点击）
+
+    // 右栏「所属合集」：0 = 还没拉，正数 = 已拉到的合集 id，负数 = 拉取失败（本次打开不再重试）
+    QVector<ForumThreadInfo> m_collectionWorks;
+    int m_collectionWorksFor = 0;
 };

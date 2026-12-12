@@ -1,12 +1,19 @@
 /*
- * bb_glfw.cpp —— GLFW 兼容层实现。
+ * bb_glfw.cpp —— GLFW 兼容层实现（鸿蒙 / 安卓共用同一份源码）。
  *
- * 两个后端：
+ * 三个后端：
+ *   - Android（定义 __ANDROID__）：EGL + ANativeWindow，窗口由启动器经
+ *     bb_glfw_android_set_window() 交进来（对应 Activity 上的 SurfaceView）；
  *   - OHOS（默认）：EGL + OHNativeWindow，窗口 surface 由宿主（方块盒子 Qt 侧）给定；
  *   - 主机测试（定义 BB_GLFW_HOST_TEST）：不碰 EGL，只跑窗口/输入/回调状态机。
  *
  * 目标不是「实现完整 GLFW」，而是「Minecraft 用到的部分行为正确」：
  * 窗口尺寸与帧缓冲、键鼠状态与回调、光标模式、时间、交换缓冲。
+ *
+ * 输入两条路：
+ *   - 鸿蒙宿主直接调 bb_glfw_inject_*（立即派发回调）；
+ *   - 安卓宿主跑在 Qt 线程，不能直接进游戏的渲染线程，所以用
+ *     bb_glfw_android_* 把事件排进队列，由游戏线程在 glfwPollEvents 里取走派发。
  */
 #include "bb_glfw.h"
 
@@ -17,16 +24,45 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #ifndef BB_GLFW_HOST_TEST
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
+#if defined(BB_GLFW_ANDROID_API)
+// 安卓：窗口是一块 ANativeWindow（由启动器把 Activity 的 SurfaceView 交过来），
+// 与鸿蒙的 OHNativeWindow 只差一层类型，EGL 那条路完全一样。
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+#else
 #include <native_window/external_window.h>
+#endif
 #endif
 
 namespace {
+
+#ifndef BB_GLFW_HOST_TEST
+#if defined(BB_GLFW_ANDROID_API)
+typedef ANativeWindow BBNativeWindow;
+#else
+typedef OHNativeWindow BBNativeWindow;
+#endif
+
+/** 释放一块原生窗口（两个平台的 API 名字不同，这里统一掉） */
+void ReleaseNativeWindow(BBNativeWindow* window)
+{
+    if (window == nullptr) {
+        return;
+    }
+#if defined(BB_GLFW_ANDROID_API)
+    ANativeWindow_release(window);
+#else
+    OH_NativeWindow_DestroyNativeWindow(window);
+#endif
+}
+#endif  // BB_GLFW_HOST_TEST
 
 // ── 窗口与状态 ───────────────────────────────────────────────
 struct WindowState {
@@ -71,7 +107,7 @@ struct WindowState {
     GLFWdropfun dropCb = nullptr;
 
 #ifndef BB_GLFW_HOST_TEST
-    OHNativeWindow* nativeWindow = nullptr;
+    BBNativeWindow* nativeWindow = nullptr;
     EGLSurface eglSurface = EGL_NO_SURFACE;
     EGLContext eglContext = EGL_NO_CONTEXT;
 #endif
@@ -110,6 +146,45 @@ int g_sizeHintHeight = 0;
 
 std::mutex g_mutex;
 
+#if defined(BB_GLFW_ANDROID_API)
+// 启动器交进来的画布（引用由本层持有，换画布时释放上一块）
+BBNativeWindow* g_androidWindow = nullptr;
+// 安卓宿主跑在 Qt 线程：输入先排队，游戏线程在 glfwPollEvents 里取走派发
+std::mutex g_inputMutex;
+struct PendingInput {
+    enum class Kind {
+        Key,
+        Char,
+        MouseButton,
+        CursorPos,
+        Scroll,
+        Framebuffer,
+        Focus,
+        ShouldClose
+    };
+    Kind kind = Kind::Key;
+    int i0 = 0;
+    int i1 = 0;
+    int i2 = 0;
+    double d0 = 0.0;
+    double d1 = 0.0;
+};
+std::vector<PendingInput> g_inputQueue;
+// 视角拖动按增量给：这里累加成虚拟光标位置，游戏照它算差值
+double g_virtualCursorX = 0.0;
+double g_virtualCursorY = 0.0;
+
+void EnqueueInput(const PendingInput& event)
+{
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    // 队列封顶：手指狂点时宁可丢最早的，也不让内存一直涨
+    if (g_inputQueue.size() >= 1024) {
+        g_inputQueue.erase(g_inputQueue.begin());
+    }
+    g_inputQueue.push_back(event);
+}
+#endif
+
 void SetError(int code, const char* message)
 {
     g_errorCode = code;
@@ -138,6 +213,141 @@ void bb_glfw_set_window_size_hint(int width, int height)
     g_sizeHintWidth = width;
     g_sizeHintHeight = height;
 }
+
+#if defined(BB_GLFW_ANDROID_API)
+// ── 安卓宿主接口 ─────────────────────────────────────────────
+// 启动器在起 JVM 之前把 Activity 上那块 SurfaceView 的 ANativeWindow 交进来，
+// glfwCreateWindow 时直接用它做 EGL 窗口表面。
+void bb_glfw_android_set_window(ANativeWindow* window)
+{
+    ANativeWindow* previous = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        previous = g_androidWindow;
+        g_androidWindow = window;
+        if (window != nullptr) {
+            ANativeWindow_acquire(window);
+        }
+    }
+    if (previous != nullptr) {
+        ANativeWindow_release(previous);
+    }
+    if (window != nullptr) {
+        bb_glfw_set_window_size_hint(ANativeWindow_getWidth(window), ANativeWindow_getHeight(window));
+    }
+}
+
+/** 屏幕尺寸变了（旋转 / 分屏）：交给游戏线程按帧缓冲变化处理 */
+void bb_glfw_android_resize(int width, int height)
+{
+    bb_glfw_set_window_size_hint(width, height);
+    PendingInput event;
+    event.kind = PendingInput::Kind::Framebuffer;
+    event.i0 = width;
+    event.i1 = height;
+    EnqueueInput(event);
+}
+
+/** 按下 / 抬起一个键（参数是 GLFW 键值，可用 bb_glfw_android_keycode 从名字转） */
+void bb_glfw_android_inject_key(int key, int action)
+{
+    PendingInput event;
+    event.kind = PendingInput::Kind::Key;
+    event.i0 = key;
+    event.i1 = action;
+    EnqueueInput(event);
+}
+
+/** 鼠标按键（MC：0 左键攻击 / 1 右键使用） */
+void bb_glfw_android_inject_mouse_button(int button, int action)
+{
+    PendingInput event;
+    event.kind = PendingInput::Kind::MouseButton;
+    event.i0 = button;
+    event.i1 = action;
+    EnqueueInput(event);
+}
+
+/** 视角拖动：按像素增量累加成虚拟光标位置 */
+void bb_glfw_android_inject_cursor_delta(double dx, double dy)
+{
+    PendingInput event;
+    event.kind = PendingInput::Kind::CursorPos;
+    event.d0 = dx;
+    event.d1 = dy;
+    EnqueueInput(event);
+}
+
+/** 触屏拖拽产生的滚轮（背包翻页等） */
+void bb_glfw_android_inject_scroll(double dx, double dy)
+{
+    PendingInput event;
+    event.kind = PendingInput::Kind::Scroll;
+    event.d0 = dx;
+    event.d1 = dy;
+    EnqueueInput(event);
+}
+
+/** 文字输入（聊天框）：码点直接进 char 回调 */
+void bb_glfw_android_inject_char(unsigned int codepoint, int mods)
+{
+    PendingInput event;
+    event.kind = PendingInput::Kind::Char;
+    event.i0 = static_cast<int>(codepoint);
+    event.i1 = mods;
+    EnqueueInput(event);
+}
+
+/**
+ * @brief 名字 → GLFW 键值
+ *
+ * 触屏键位里存的是 "W" / "Space" / "Shift" 这种可读名字，
+ * 这里转成 GLFW 的键值（与 GLFW 3.3 常量一致），找不到返回 -1。
+ */
+int bb_glfw_android_keycode(const char* name)
+{
+    if (name == nullptr) {
+        return -1;
+    }
+    std::string key(name);
+    if (key.size() == 1) {
+        const char c = key[0];
+        if (c >= 'A' && c <= 'Z') {
+            return static_cast<int>(c);          // GLFW_KEY_A = 65
+        }
+        if (c >= 'a' && c <= 'z') {
+            return static_cast<int>(c - 'a' + 'A');
+        }
+        if (c >= '0' && c <= '9') {
+            return static_cast<int>(c);          // GLFW_KEY_0 = 48
+        }
+    }
+    struct NamedKey { const char* name; int code; };
+    static const NamedKey kNames[] = {
+        {"Space", 32}, {"Apostrophe", 39}, {"Comma", 44}, {"Minus", 45},
+        {"Period", 46}, {"Slash", 47}, {"Semicolon", 59}, {"Equal", 61},
+        {"LeftBracket", 91}, {"Backslash", 92}, {"RightBracket", 93},
+        {"GraveAccent", 96}, {"Escape", 256}, {"Enter", 257}, {"Tab", 258},
+        {"Backspace", 259}, {"Insert", 260}, {"Delete", 261}, {"Right", 262},
+        {"Left", 263}, {"Down", 264}, {"Up", 265}, {"PageUp", 266},
+        {"PageDown", 267}, {"Home", 268}, {"End", 269}, {"CapsLock", 280},
+        {"ScrollLock", 281}, {"NumLock", 282}, {"PrintScreen", 283},
+        {"Pause", 284}, {"F1", 290}, {"F2", 291}, {"F3", 292}, {"F4", 293},
+        {"F5", 294}, {"F6", 295}, {"F7", 296}, {"F8", 297}, {"F9", 298},
+        {"F10", 299}, {"F11", 300}, {"F12", 301}, {"LeftShift", 340},
+        {"Shift", 340}, {"LeftControl", 341}, {"Ctrl", 341},
+        {"Control", 341}, {"LeftAlt", 342}, {"Alt", 342},
+        {"LeftSuper", 343}, {"RightShift", 344}, {"RightControl", 345},
+        {"RightAlt", 346},
+    };
+    for (const NamedKey& entry : kNames) {
+        if (key == entry.name) {
+            return entry.code;
+        }
+    }
+    return -1;
+}
+#endif  // BB_GLFW_ANDROID_API
 
 int bb_glfw_is_initialized(void)
 {
@@ -259,6 +469,56 @@ void bb_glfw_inject_should_close(void)
     }
 }
 
+#if defined(BB_GLFW_ANDROID_API)
+/**
+ * @brief 把排队中的输入派发成 GLFW 回调（只在游戏线程的 glfwPollEvents 里调用）
+ *
+ * 跨线程直接回调 MC 的输入处理会踩渲染线程，所以 Qt 侧只入队，
+ * 真正的状态更新与回调都留在这里。
+ */
+void DispatchPendingInput()
+{
+    std::vector<PendingInput> pending;
+    {
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        if (g_inputQueue.empty()) {
+            return;
+        }
+        pending.swap(g_inputQueue);
+    }
+    for (const PendingInput& event : pending) {
+        switch (event.kind) {
+        case PendingInput::Kind::Key:
+            bb_glfw_inject_key(event.i0, 0, event.i1, 0);
+            break;
+        case PendingInput::Kind::Char:
+            bb_glfw_inject_char(static_cast<unsigned int>(event.i0), event.i1);
+            break;
+        case PendingInput::Kind::MouseButton:
+            bb_glfw_inject_mouse_button(event.i0, event.i1, 0);
+            break;
+        case PendingInput::Kind::CursorPos:
+            g_virtualCursorX += event.d0;
+            g_virtualCursorY += event.d1;
+            bb_glfw_inject_cursor_pos(g_virtualCursorX, g_virtualCursorY);
+            break;
+        case PendingInput::Kind::Scroll:
+            bb_glfw_inject_scroll(event.d0, event.d1);
+            break;
+        case PendingInput::Kind::Framebuffer:
+            bb_glfw_inject_framebuffer_size(event.i0, event.i1);
+            break;
+        case PendingInput::Kind::Focus:
+            bb_glfw_inject_focus(event.i0);
+            break;
+        case PendingInput::Kind::ShouldClose:
+            bb_glfw_inject_should_close();
+            break;
+        }
+    }
+}
+#endif  // BB_GLFW_ANDROID_API
+
 // ── 初始化 / 收尾 ────────────────────────────────────────────
 int glfwInit(void)
 {
@@ -291,7 +551,7 @@ void glfwTerminate(void)
 #ifndef BB_GLFW_HOST_TEST
     if (g_state) {
         if (g_state->nativeWindow) {
-            OH_NativeWindow_DestroyNativeWindow(g_state->nativeWindow);
+            ReleaseNativeWindow(g_state->nativeWindow);
             g_state->nativeWindow = nullptr;
         }
         delete g_state;
@@ -321,7 +581,11 @@ void glfwGetVersion(int* major, int* minor, int* rev)
 
 const char* glfwGetVersionString(void)
 {
+#if defined(BB_GLFW_ANDROID_API)
+    return "3.3.8 BlockBox-Android";
+#else
     return "3.3.8 BlockBox-OHOS";
+#endif
 }
 
 int glfwGetError(const char** description)
@@ -418,6 +682,23 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title, GLFWmonit
     state->cursorMode = BBGLFW_CURSOR_NORMAL;
 
 #ifndef BB_GLFW_HOST_TEST
+#if defined(BB_GLFW_ANDROID_API)
+    // 安卓：画布由启动器交进来（SurfaceView 的 ANativeWindow）。
+    // 没交也能建「逻辑窗口」，但交换缓冲会失败——先允许，让游戏把窗口对象建出来，
+    // 真正出画面的问题在 swap 阶段报错更直观。
+    if (g_androidWindow != nullptr) {
+        state->nativeWindow = g_androidWindow;
+        ANativeWindow_acquire(state->nativeWindow);
+        const int windowWidth = ANativeWindow_getWidth(state->nativeWindow);
+        const int windowHeight = ANativeWindow_getHeight(state->nativeWindow);
+        if (windowWidth > 0 && windowHeight > 0) {
+            state->width = windowWidth;
+            state->height = windowHeight;
+            state->fbWidth = windowWidth;
+            state->fbHeight = windowHeight;
+        }
+    }
+#else
     if (g_surfaceId == 0) {
         // 没有 surface 时也能建「逻辑窗口」，但交换缓冲会失败——先允许，
         // 让游戏能把窗口对象建出来，真正画面问题在 swap 阶段报错更直观。
@@ -432,6 +713,7 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title, GLFWmonit
         }
         state->nativeWindow = window;
     }
+#endif
 
     EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     const EGLint cfgAttribs[] = {
@@ -456,7 +738,7 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title, GLFWmonit
                                                    reinterpret_cast<EGLNativeWindowType>(state->nativeWindow), nullptr);
         if (state->eglSurface == EGL_NO_SURFACE) {
             SetError(0x00010001, "eglCreateWindowSurface 失败");
-            OH_NativeWindow_DestroyNativeWindow(state->nativeWindow);
+            ReleaseNativeWindow(state->nativeWindow);
             delete state;
             return nullptr;
         }
@@ -478,12 +760,21 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title, GLFWmonit
             eglDestroySurface(display, state->eglSurface);
         }
         if (state->nativeWindow) {
-            OH_NativeWindow_DestroyNativeWindow(state->nativeWindow);
+            ReleaseNativeWindow(state->nativeWindow);
         }
         delete state;
         return nullptr;
     }
     eglMakeCurrent(display, state->eglSurface, state->eglSurface, state->eglContext);
+    // 若进程里装了 gl4es（NO_INIT_CONSTRUCTOR 构建），在上下文就绪后替它调一次初始化，
+    // 否则游戏第一次调用 GL 就会在 gl4es 内部空指针崩溃。
+    if (auto gl4esInit = reinterpret_cast<void (*)()>(::dlsym(RTLD_DEFAULT, "initialize_gl4es"))) {
+        static bool gl4esInitialized = false;
+        if (!gl4esInitialized) {
+            gl4esInitialized = true;
+            gl4esInit();
+        }
+    }
 #endif
 
     g_state = state;
@@ -508,7 +799,7 @@ void glfwDestroyWindow(GLFWwindow* window)
         eglDestroySurface(display, g_state->eglSurface);
     }
     if (g_state->nativeWindow) {
-        OH_NativeWindow_DestroyNativeWindow(g_state->nativeWindow);
+        ReleaseNativeWindow(g_state->nativeWindow);
     }
 #endif
     delete g_state;
@@ -604,6 +895,20 @@ void glfwSetWindowAspectRatio(GLFWwindow* window, int numer, int denom)
 void glfwGetFramebufferSize(GLFWwindow* window, int* width, int* height)
 {
     (void)window;
+#if defined(BB_GLFW_ANDROID_API)
+    // 画布可能在游戏运行中变过大小（旋转 / 分屏）：直接问 ANativeWindow，
+    // 免得游戏一直按开局那次的尺寸画，画面被拉伸
+    if (g_state && g_state->nativeWindow != nullptr) {
+        const int liveWidth = ANativeWindow_getWidth(g_state->nativeWindow);
+        const int liveHeight = ANativeWindow_getHeight(g_state->nativeWindow);
+        if (liveWidth > 0 && liveHeight > 0) {
+            g_state->width = liveWidth;
+            g_state->height = liveHeight;
+            g_state->fbWidth = liveWidth;
+            g_state->fbHeight = liveHeight;
+        }
+    }
+#endif
     if (width) {
         *width = g_state ? g_state->fbWidth : 0;
     }
@@ -805,11 +1110,25 @@ BB_DEFINE_CB_SETTER(DropCallback, dropCb, GLFWdropfun)
 #undef BB_DEFINE_CB_SETTER
 
 // ── 事件轮询（事件由宿主注入，这里只留节流）──────────────────
-void glfwPollEvents(void) {}
-void glfwWaitEvents(void) {}
+void glfwPollEvents(void)
+{
+#if defined(BB_GLFW_ANDROID_API)
+    // 安卓：宿主（Qt 线程）只负责入队，真正的回调在这里、在游戏线程上派发
+    DispatchPendingInput();
+#endif
+}
+void glfwWaitEvents(void)
+{
+#if defined(BB_GLFW_ANDROID_API)
+    DispatchPendingInput();
+#endif
+}
 void glfwWaitEventsTimeout(double timeout)
 {
     (void)timeout;
+#if defined(BB_GLFW_ANDROID_API)
+    DispatchPendingInput();
+#endif
 }
 void glfwPostEmptyEvent(void) {}
 

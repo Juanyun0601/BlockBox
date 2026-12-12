@@ -8,7 +8,9 @@
 #include "MicrosoftLoginDialog.h"
 
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -28,6 +30,9 @@
 #include "utils/AuthManager.h"
 #include "utils/IconHelper.h"
 #include "utils/SettingsManager.h"
+#include "utils/horizon/HorizonPaths.h"
+#include "utils/horizon/HorizonRuntimeService.h"
+#include "utils/horizon/HorizonSession.h"
 
 namespace {
 
@@ -89,6 +94,14 @@ AddAccountPage::AddAccountPage(QWidget *parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("addAccountPage"));
     buildUi();
+
+    // Rust 版登录走 Horizon 单例的信号：连一次就够，处理函数里再按 m_rustMode 过滤，
+    // 免得每次进页面都重复 connect
+    if (auto *session = HorizonSession::instance())
+    {
+        connect(session, &HorizonSession::signInCodeReady, this, &AddAccountPage::onRustSignInCode);
+        connect(session, &HorizonSession::signInFinished, this, &AddAccountPage::onRustSignInFinished);
+    }
 }
 
 void AddAccountPage::open()
@@ -178,16 +191,16 @@ void AddAccountPage::buildUi()
     columnLayout->setContentsMargins(24, 22, 24, 24);
     columnLayout->setSpacing(0);
 
-    auto *titleLabel = new QLabel(tr("添加角色"), m_column);
-    titleLabel->setObjectName(QStringLiteral("loginTitle"));
-    titleLabel->setAlignment(Qt::AlignCenter);
-    columnLayout->addWidget(titleLabel);
+    m_titleLabel = new QLabel(tr("添加角色"), m_column);
+    m_titleLabel->setObjectName(QStringLiteral("loginTitle"));
+    m_titleLabel->setAlignment(Qt::AlignCenter);
+    columnLayout->addWidget(m_titleLabel);
 
-    auto *subtitleLabel = new QLabel(tr("选择一种登录方式，把新账户加入方块盒子"), m_column);
-    subtitleLabel->setObjectName(QStringLiteral("loginSubtitle"));
-    subtitleLabel->setAlignment(Qt::AlignCenter);
-    subtitleLabel->setWordWrap(true);
-    columnLayout->addWidget(subtitleLabel);
+    m_subtitleLabel = new QLabel(tr("选择一种登录方式，把新账户加入方块盒子"), m_column);
+    m_subtitleLabel->setObjectName(QStringLiteral("loginSubtitle"));
+    m_subtitleLabel->setAlignment(Qt::AlignCenter);
+    m_subtitleLabel->setWordWrap(true);
+    columnLayout->addWidget(m_subtitleLabel);
     columnLayout->addSpacing(16);
 
     // 分段控件：三个登录方式等宽铺满（QTabWidget 自带 TabBar 高度不随容器拉伸，隐藏后自绘）
@@ -198,7 +211,7 @@ void AddAccountPage::buildUi()
     segLayout->setSpacing(4);
 
     const QStringList segLabels = {tr("离线"), tr("微软正版"), tr("第三方")};
-    QList<QPushButton *> segButtons;
+    m_segButtons.clear();
     for (int i = 0; i < segLabels.size(); ++i)
     {
         auto *segBtn = new QPushButton(segLabels.at(i), segBar);
@@ -208,7 +221,7 @@ void AddAccountPage::buildUi()
         segBtn->setCursor(Qt::PointingHandCursor);
         segBtn->setChecked(i == 0);
         segLayout->addWidget(segBtn, 1);
-        segButtons.append(segBtn);
+        m_segButtons.append(segBtn);
     }
     columnLayout->addWidget(segBar);
     columnLayout->addSpacing(12);
@@ -260,20 +273,28 @@ void AddAccountPage::buildUi()
     heroDesc->setAlignment(Qt::AlignCenter);
     heroDesc->setWordWrap(true);
     microsoftLayout->addWidget(heroDesc);
+    m_microsoftHeroDesc = heroDesc;
 
+    // 特性标签放在自己的容器里：Rust 版没有皮肤 / 成就那套，切过去时整条收起来
+    auto *chipBar = new QWidget(microsoftTab);
+    auto *chipBarLayout = new QVBoxLayout(chipBar);
+    chipBarLayout->setContentsMargins(0, 0, 0, 0);
+    chipBarLayout->setSpacing(0);
     auto *chipRow = new QHBoxLayout();
     chipRow->setSpacing(8);
     chipRow->addStretch();
     const QStringList featureChips = {tr("正版联机"), tr("皮肤同步"), tr("成就同步")};
     for (const QString &chipText : featureChips)
     {
-        auto *chip = new QLabel(chipText, microsoftTab);
+        auto *chip = new QLabel(chipText, chipBar);
         chip->setObjectName(QStringLiteral("loginChip"));
         chip->setAlignment(Qt::AlignCenter);
         chipRow->addWidget(chip);
     }
     chipRow->addStretch();
-    microsoftLayout->addLayout(chipRow);
+    chipBarLayout->addLayout(chipRow);
+    microsoftLayout->addWidget(chipBar);
+    m_featureChipBar = chipBar;
     microsoftLayout->addSpacing(4);
 
     m_microsoftProgress = new QProgressBar(microsoftTab);
@@ -290,6 +311,15 @@ void AddAccountPage::buildUi()
     m_microsoftStatus->setWordWrap(true);
     microsoftLayout->addWidget(m_microsoftStatus);
 
+    // Rust 版：Horizon 设备码登录时显示「打开哪个网址、输入哪串码」，可选中复制
+    m_rustCodeLabel = new QLabel(microsoftTab);
+    m_rustCodeLabel->setObjectName(QStringLiteral("microsoftStatusLabel"));
+    m_rustCodeLabel->setAlignment(Qt::AlignCenter);
+    m_rustCodeLabel->setWordWrap(true);
+    m_rustCodeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_rustCodeLabel->setVisible(false);
+    microsoftLayout->addWidget(m_rustCodeLabel);
+
     microsoftLayout->addStretch();
     const QString microsoftBtnLabel = tr("使用 Microsoft 账户登录");
     m_microsoftLoginBtn = new QPushButton(microsoftBtnLabel, microsoftTab);
@@ -299,6 +329,14 @@ void AddAccountPage::buildUi()
     microsoftLayout->addWidget(m_microsoftLoginBtn);
 
     connect(m_microsoftLoginBtn, &QPushButton::clicked, this, [=]() {
+        // Rust 版：正版账号由 Horizon 官方启动器的设备码登录完成，不经过这里那条
+        // 尚未开放的微软 OAuth，所以先分流出去
+        if (m_rustMode)
+        {
+            startRustSignIn();
+            return;
+        }
+
         // 登录 API 还没批下来：先统一提示，不进浏览器授权流程
         if (MicrosoftLoginDialog::isLoginUnavailable())
         {
@@ -714,19 +752,192 @@ void AddAccountPage::buildUi()
     m_tabs->addTab(thirdPartyTab, tr("第三方"));
 
     // 分段控件 <-> 登录方式页 双向同步
-    for (int i = 0; i < segButtons.size(); ++i)
+    for (int i = 0; i < m_segButtons.size(); ++i)
     {
-        QPushButton *segBtn = segButtons.at(i);
+        QPushButton *segBtn = m_segButtons.at(i);
         connect(segBtn, &QPushButton::clicked, this, [this, i]() { m_tabs->setCurrentIndex(i); });
     }
-    connect(m_tabs, &QTabWidget::currentChanged, this, [segButtons](int index) {
-        for (int i = 0; i < segButtons.size(); ++i)
-            segButtons.at(i)->setChecked(i == index);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        for (int i = 0; i < m_segButtons.size(); ++i)
+            m_segButtons.at(i)->setChecked(i == index);
     });
     // 换登录方式后按新表单重算卡片高度
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) { updateColumnHeight(); });
 
     updateColumnWidth();
+    updateColumnHeight();
+}
+
+void AddAccountPage::setRustMode(bool rust)
+{
+    m_rustMode = rust;
+    applyRustModeUi();
+}
+
+void AddAccountPage::applyRustModeUi()
+{
+    if (m_microsoftLoginBtn)
+    {
+        m_microsoftLoginBtn->setEnabled(true);
+        m_microsoftLoginBtn->setText(m_rustMode ? tr("用微软账号登录")
+                                                : tr("使用 Microsoft 账户登录"));
+    }
+
+    if (m_microsoftHeroDesc)
+    {
+        m_microsoftHeroDesc->setText(
+            m_rustMode
+                ? tr("Rust 版的正版账号由 Horizon 官方启动器校验：点下面的按钮取得验证码，"
+                     "在浏览器里输一次，之后所有 Rust 版实例共用这个账号。")
+                : tr("跳转浏览器完成授权，登录后自动同步正版皮肤、成就与联机身份。"));
+    }
+
+    // Rust 版没有 Java 的皮肤 / 成就那套，标签条整条收起来
+    if (m_featureChipBar)
+        m_featureChipBar->setVisible(!m_rustMode);
+
+    if (m_rustCodeLabel)
+    {
+        m_rustCodeLabel->clear();
+        m_rustCodeLabel->hide();
+    }
+    if (m_microsoftProgress)
+    {
+        m_microsoftProgress->setVisible(false);
+        m_microsoftProgress->setRange(0, 100);
+        m_microsoftProgress->setValue(0);
+    }
+    if (m_microsoftStatus)
+    {
+        m_microsoftStatus->clear();
+        if (m_rustMode)
+        {
+            auto *session = HorizonSession::instance();
+            if (session && session->hasAccount())
+                m_microsoftStatus->setText(
+                    tr("已登录：%1。重新登录会换成另一个账号。").arg(session->accountName()));
+        }
+    }
+
+    updateColumnHeight();
+}
+
+void AddAccountPage::startRustSignIn()
+{
+    auto *session = HorizonSession::instance();
+    if (!session)
+        return;
+
+    // 正在登录时再点一次＝取消，结束后由 onRustSignInFinished 统一复位
+    if (session->isSigningIn())
+    {
+        if (m_microsoftStatus)
+            m_microsoftStatus->setText(tr("正在结束这次登录…"));
+        session->cancelSignIn();
+        return;
+    }
+
+    if (!HorizonRuntimeService::instance()->isReady())
+    {
+        // 运行时探测是异步的：没检测过就顺手测一次，别把「还没检测」当成「没装」
+        auto *runtime = HorizonRuntimeService::instance();
+        if (runtime->state() == HorizonRuntimeService::State::Unknown)
+            runtime->refresh();
+
+        const QString launcher = runtime->launcherPath().isEmpty() ? HorizonPaths::launcherExe()
+                                                                  : runtime->launcherPath();
+        if (launcher.isEmpty() || !QFileInfo::exists(launcher))
+        {
+            if (m_microsoftStatus)
+                m_microsoftStatus->setText(
+                    tr("Rust 版运行时还没装好：登录要用它自带的官方启动器，"
+                       "先到「版本与更新」把运行时装上再回来。"));
+            NotificationManager::showInfo(this, tr("先装好 Rust 版运行时再登录。"));
+            return;
+        }
+        // 文件在、只是自检还没跑完：照常往下走，Horizon 自己会校验
+    }
+
+    if (m_microsoftLoginBtn)
+        m_microsoftLoginBtn->setText(tr("取消这次登录"));
+    if (m_microsoftProgress)
+    {
+        m_microsoftProgress->setRange(0, 0); // 不确定进度：设备码要等浏览器那头
+        m_microsoftProgress->setVisible(true);
+    }
+    if (m_rustCodeLabel)
+    {
+        m_rustCodeLabel->clear();
+        m_rustCodeLabel->hide();
+    }
+    if (m_microsoftStatus)
+        m_microsoftStatus->setText(tr("正在向微软申请设备码…"));
+
+    updateColumnHeight();
+    session->startSignIn();
+}
+
+void AddAccountPage::onRustSignInCode(const QString &url, const QString &code)
+{
+    if (!m_rustMode)
+        return;
+
+    if (m_rustCodeLabel)
+    {
+        m_rustCodeLabel->setText(tr("在浏览器打开 %1 ，输入验证码 %2").arg(url, code));
+        m_rustCodeLabel->show();
+    }
+    if (m_microsoftStatus)
+        m_microsoftStatus->setText(tr("正在等待你在浏览器里完成授权，完成后这里会自动继续。"));
+
+    // 直接替用户打开一次浏览器，少一步复制粘贴
+    QDesktopServices::openUrl(QUrl(url));
+    updateColumnHeight();
+}
+
+void AddAccountPage::onRustSignInFinished(bool ok, const QString &message)
+{
+    if (!m_rustMode)
+        return;
+
+    if (m_microsoftProgress)
+    {
+        m_microsoftProgress->setVisible(false);
+        m_microsoftProgress->setRange(0, 100);
+        m_microsoftProgress->setValue(ok ? 100 : 0);
+    }
+    if (m_rustCodeLabel)
+    {
+        m_rustCodeLabel->clear();
+        m_rustCodeLabel->hide();
+    }
+
+    auto *session = HorizonSession::instance();
+    const QString name = session ? session->accountName() : QString();
+
+    if (m_microsoftLoginBtn)
+    {
+        m_microsoftLoginBtn->setEnabled(true);
+        m_microsoftLoginBtn->setText(ok ? tr("重新登录微软账号") : tr("用微软账号登录"));
+    }
+
+    if (ok)
+    {
+        if (m_microsoftStatus)
+            m_microsoftStatus->setText(
+                tr("登录成功：%1。切到微软正版角色时，Rust 版就用这个账号做正版校验。")
+                    .arg(name.isEmpty() ? tr("微软账号") : name));
+        // 结果就写在按钮下面，不再另弹提示：Rust 版那一页也连着同一个信号，
+        // 两边各弹一次会叠出两张一样的卡片
+        emit rustAccountSignedIn(name);
+    }
+    else
+    {
+        if (m_microsoftStatus)
+            m_microsoftStatus->setText(message.isEmpty() ? tr("登录没有完成，可以再试一次。")
+                                                        : message);
+    }
+
     updateColumnHeight();
 }
 
@@ -745,6 +956,7 @@ void AddAccountPage::resetForm()
     if (m_microsoftProgress)
     {
         m_microsoftProgress->setVisible(false);
+        m_microsoftProgress->setRange(0, 100);
         m_microsoftProgress->setValue(0);
     }
     if (m_microsoftStatus)
@@ -752,7 +964,13 @@ void AddAccountPage::resetForm()
     if (m_microsoftLoginBtn)
     {
         m_microsoftLoginBtn->setEnabled(true);
-        m_microsoftLoginBtn->setText(tr("使用 Microsoft 账户登录"));
+        m_microsoftLoginBtn->setText(m_rustMode ? tr("用微软账号登录")
+                                               : tr("使用 Microsoft 账户登录"));
+    }
+    if (m_rustCodeLabel)
+    {
+        m_rustCodeLabel->clear();
+        m_rustCodeLabel->hide();
     }
     if (m_thirdPartyLoginBtn)
     {
@@ -768,6 +986,10 @@ void AddAccountPage::resetForm()
     {
         m_serverCombo->setCurrentIndex(0);
     }
+
+    // Rust 版：清完表单后按当前登录状态补一行说明
+    if (m_rustMode)
+        applyRustModeUi();
 }
 
 void AddAccountPage::updateColumnWidth()

@@ -6,7 +6,7 @@
  *
  * 从反馈列表页点反馈卡片进入（整页，侧边栏隐藏，顶栏返回回反馈列表）。
  * 正文与管理员的公开回复直接展示，评论区支持刷新、发表和删除；
- * 发表需要登录论坛账号并通过入站答题，和网页论坛一致。
+ * 发表需要登录论坛账号，和网页论坛一致。
  */
 #pragma once
 
@@ -49,7 +49,6 @@ private:
     void submitComment();
     void deleteComment(const FeedbackComment &comment);
     void setCommentStatus(const QString &text, bool error = false);
-    void openQuizDialog();
 
     PublicFeedbackItem m_item;
 
@@ -77,7 +76,7 @@ private:
     bool m_commentQueued = false;    ///< 拉取中又要求刷新（刚发完 / 刚删完）
     bool m_commentFailed = false;
     bool m_commentSubmitting = false;
-    QString m_composerState;         ///< 输入区当前对应的登录 / 答题状态
+    QString m_composerState;         ///< 输入区当前对应的登录状态
     QString m_rowsSignature;         ///< 评论行渲染签名（内容没变不重画）
     QString m_draft;                 ///< 重建输入区前收起来的半截评论
 };

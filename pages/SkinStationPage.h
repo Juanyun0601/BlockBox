@@ -143,6 +143,11 @@ private:
   void savePreview();
   void openUploadDialog(const QString &initialPath = QString());
   void openProfileDialog();
+  /**
+   * 第一次进皮肤站：论坛昵称里的中文进不了 Minecraft，档案里的玩家名只是系统按昵称拼的自动名
+   * （可能是一串下划线），进游戏前得让本人确认一次。确认后服务端不再提示。
+   */
+  void promptPlayerName(const QString &suggestion = QString());
   /** 编辑当前作品：改名 / 公开状态 / 删除 */
   void openEditDialog();
   void deleteCurrent();
@@ -210,6 +215,13 @@ private:
   QString m_role;
   QString m_currentSkinUrl;
   QString m_currentCapeUrl;
+
+  /** 玩家名还没由本人确认（第一次进皮肤站要提示起名） */
+  bool m_needsName = false;
+  /** 本轮运行里已经提示过起名：再进页面不重复弹，退出登录后重置 */
+  bool m_namePromptShown = false;
+  /** 起名弹窗的预填词（服务端按论坛名算好的，能直接用） */
+  QString m_nameSuggestion;
 
   /** 当前选中作品的详情（/api/textures/:id 返回，选中变化时刷新） */
   int m_detailId = -1;

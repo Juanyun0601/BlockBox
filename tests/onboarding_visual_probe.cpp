@@ -6,6 +6,7 @@
  *   - 浅色、深色各走一遍，截 07 登录 / 08 注册 / 09 找回密码；
  *   - 断言两个页签、密码栏的「忘记密码？」、注册多出的确认密码 / 邮箱 / 验证码、
  *     找回表单的字段，以及空表单提交时的本地校验提示。
+ * 另外覆盖新增的「使用协议」步骤：未勾选同意时「下一步」不可用、「跳过引导」不出现。
  *
  * 论坛接口用本地假服务端顶着（二维码申请 / 扫码状态 / 注册规矩），
  * QSettings 也重定向到临时目录，避免吃到本机真实的登录态。
@@ -16,6 +17,7 @@
 #include "utils/ThemeManager.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -80,6 +82,18 @@ void settle(QWidget *w, int ms = 150)
 void invoke(OnboardingWizard *wiz, const char *slot)
 {
     QMetaObject::invokeMethod(wiz, slot, Qt::DirectConnection);
+}
+
+/** 底部导航里的按钮（完成页也有 obwBtnPrimary，按 objectName 找会先撞到它） */
+QPushButton *footerButton(QWidget *wiz, const QString &objectName)
+{
+    const QList<QPushButton *> buttons = wiz->findChildren<QPushButton *>(objectName);
+    for (QPushButton *button : buttons) {
+        if (button->parentWidget()
+            && button->parentWidget()->objectName() == QStringLiteral("obwFooter"))
+            return button;
+    }
+    return nullptr;
 }
 
 /** 假论坛：只认得新手引导登录步骤会用到的几个接口 */
@@ -231,9 +245,19 @@ QLabel *findVisibleError(QWidget *root, const QString &needle)
     return nullptr;
 }
 
-/** 走完前六步，停在登录步骤（手动填写流程） */
-void gotoLoginStep(OnboardingWizard *wiz)
+/** 走到登录步骤（手动填写流程）：语言 → 协议 → 引导 → 账户 → Java → 文件夹 → 样式
+ *  @param atAgreementStep 为 true 时表示已经停在使用协议页，不用再点一次「下一步」 */
+void gotoLoginStep(OnboardingWizard *wiz, bool atAgreementStep = false)
 {
+    // 第一步语言，第二步是使用协议：先勾选同意，再一路「下一步」到底
+    if (!atAgreementStep) {
+        invoke(wiz, "onNextClicked");
+        settle(wiz, 120);
+    }
+    if (QCheckBox *agree = wiz->findChild<QCheckBox *>(QStringLiteral("obwAgreementCheck"))) {
+        agree->setChecked(true);
+        settle(wiz, 120);
+    }
     for (int i = 0; i < 6; ++i) {
         invoke(wiz, "onNextClicked");
         settle(wiz, 120);
@@ -438,6 +462,15 @@ int main(int argc, char *argv[])
     ThemeManager::instance()->setThemeColor(QStringLiteral("#2E7D32"));
     settle(nullptr, 80);
 
+    // 样式表来自 qrc：先确认打包进去的版本包含协议页样式（旧资源会让新页面没样式）
+    {
+        QFile qssFile(QStringLiteral(":/styles/style.qss"));
+        const bool ok = qssFile.open(QIODevice::ReadOnly);
+        const QByteArray qss = ok ? qssFile.readAll() : QByteArray();
+        expect("样式表包含协议页样式",
+               qss.contains("obwAgreementDocRow") && qss.contains("obwAgreementCheck"));
+    }
+
     // 论坛接口用本地假服务端顶着，别把引导探针打到线上论坛
     FakeForum forum;
     if (forum.listen(QHostAddress::LocalHost, 0))
@@ -447,6 +480,8 @@ int main(int argc, char *argv[])
     // 论坛协议在探针里直接视为已同意，避免提交时弹出模态确认框卡住
     // （键名与 UserAgreementDialog 内部一致：legal/forumAgreementVersion，版本号给个足够大的值）
     SettingsManager::instance()->setProperty(QStringLiteral("legal/forumAgreementVersion"), 99);
+    // 应用本体协议：从「未同意」开始，便于验证协议页在未勾选时卡住下一步
+    SettingsManager::instance()->setProperty(QStringLiteral("legal/appAgreementVersion"), 0);
 
     QWidget host;
     host.setWindowTitle(QStringLiteral("onboarding probe host"));
@@ -462,6 +497,21 @@ int main(int argc, char *argv[])
         wiz->show();
         settle(wiz, 250);
         grab(wiz, outDir + QStringLiteral("/01_lang_light.png"));
+
+        // 第二步「使用协议」：没勾选同意时不能进下一步，也不给跳过入口
+        invoke(wiz, "onNextClicked"); settle(wiz, 160);
+        QCheckBox *agree = wiz->findChild<QCheckBox *>(QStringLiteral("obwAgreementCheck"));
+        QPushButton *nextBtn = footerButton(wiz, QStringLiteral("obwBtnPrimary"));
+        QPushButton *skipBtn = footerButton(wiz, QStringLiteral("obwSkipBtn"));
+        grab(wiz, outDir + QStringLiteral("/01b_agreement_light.png"));
+        expect("协议页有同意勾选框", agree != nullptr);
+        expect("未勾选同意时「下一步」不可用", nextBtn && !nextBtn->isEnabled());
+        expect("未同意协议时「跳过引导」不出现", skipBtn && !skipBtn->isVisible());
+        if (agree) {
+            agree->setChecked(true);
+            settle(wiz, 120);
+        }
+        expect("勾选同意后「下一步」可用", nextBtn && nextBtn->isEnabled());
 
         invoke(wiz, "onNextClicked"); settle(wiz, 160);
         grab(wiz, outDir + QStringLiteral("/02_method_light.png"));
@@ -511,7 +561,9 @@ int main(int argc, char *argv[])
         wiz->show();
         settle(wiz, 250);
         grab(wiz, outDir + QStringLiteral("/11_lang_dark.png"));
-        gotoLoginStep(wiz);
+        invoke(wiz, "onNextClicked"); settle(wiz, 160);
+        grab(wiz, outDir + QStringLiteral("/11b_agreement_dark.png"));
+        gotoLoginStep(wiz, true);
         grab(wiz, outDir + QStringLiteral("/12_login_dark.png"));
         checkLoginPanes(wiz, outDir, QStringLiteral("_dark"));
         wiz->close();

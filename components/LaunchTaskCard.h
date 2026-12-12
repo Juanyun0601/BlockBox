@@ -15,6 +15,8 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+class QPushButton;
+
 class LaunchTaskCard : public QWidget
 {
     Q_OBJECT
@@ -45,6 +47,8 @@ public:
 
 signals:
     void showDetailsPageRequested();
+    /// 点卡片右侧的助手图标：打开该实例的实例助手
+    void instanceAssistantRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -62,6 +66,7 @@ private slots:
 private:
     void initUI();
     void applyChrome();
+    void refreshAssistantIcon();
     void refreshElidedText();
     void updateAnimationState();
     void paintStatusBadge(QPainter &painter);
@@ -74,6 +79,7 @@ private:
     QLabel *m_statusTextLabel;
     QLabel *m_progressLabel;
     QLabel *m_messageLabel;
+    QPushButton *m_assistantBtn;  ///< 卡片右下的实例助手入口
 
     LaunchStatus m_status;
     QString m_name;

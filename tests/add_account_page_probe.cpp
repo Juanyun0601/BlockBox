@@ -71,6 +71,17 @@ int main(int argc, char *argv[])
 
     auto *title = page.findChild<QLabel *>(QStringLiteral("loginTitle"));
     expect("标题是「添加角色」", title && title->text() == QStringLiteral("添加角色"));
+    // Rust 版与 Java 版共用这一页：三种登录方式都不许藏起来
+    expect("三个登录方式分段按钮都可见",
+           [&page]() {
+               int visible = 0;
+               for (auto *b : page.findChildren<QPushButton *>(QStringLiteral("loginSegBtn")))
+                   if (b->isVisibleTo(&page))
+                       ++visible;
+               return visible == 3;
+           }());
+    expect("三个登录方式页签都可见",
+           tabs && tabs->isTabVisible(0) && tabs->isTabVisible(1) && tabs->isTabVisible(2));
     expect("离线页有玩家名输入框", !page.findChildren<QLineEdit *>().isEmpty());
     expect("第三方页有认证服务器下拉框", !page.findChildren<QComboBox *>().isEmpty());
     expect("有「创建离线账户」按钮",

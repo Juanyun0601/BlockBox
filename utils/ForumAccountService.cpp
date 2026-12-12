@@ -35,6 +35,18 @@ constexpr auto kQuizSyncedKey = "quiz/syncedToAccount";
 constexpr auto kHumanTokenKey = "forum/humanToken";
 constexpr auto kHumanExpiresKey = "forum/humanExpires";
 constexpr auto kHumanBaseUrlKey = "forum/humanBaseUrl";
+
+// 还没等到结果的浏览器授权：设备码 + 到期时间 + 授权页地址。
+// 手机端切去浏览器 / 微信的那几分钟里，安卓经常直接把启动器进程回收掉；
+// 只把设备码放在内存里的话，用户回来看到的是一个全新的进程，刚才那次授权就被丢掉了。
+// 存到本地后重开软件能接着等，同一个论坛地址才认，换站点自动作废。
+constexpr auto kPendingOAuthProviderKey = "forum/pendingOAuthProvider";
+constexpr auto kPendingOAuthDeviceKey = "forum/pendingOAuthDeviceCode";
+constexpr auto kPendingOAuthUrlKey = "forum/pendingOAuthUrl";
+constexpr auto kPendingOAuthIntervalKey = "forum/pendingOAuthInterval";
+constexpr auto kPendingOAuthExpiresKey = "forum/pendingOAuthExpires";
+constexpr auto kPendingOAuthBaseUrlKey = "forum/pendingOAuthBaseUrl";
+constexpr auto kPendingOAuthBindKey = "forum/pendingOAuthBind";
 constexpr auto kSessionCookieName = "bbf_sid";
 constexpr auto kHumanHeaderName = "X-Human-Token";
 constexpr int kRequestTimeoutMs = 15000;
@@ -265,11 +277,19 @@ ForumAccountService::ForumAccountService(QObject *parent) : QObject(parent)
                 // 人机验证令牌也是绑站点签发的，换了论坛地址一律作废
                 if (!m_humanToken.isEmpty() && m_humanTokenBaseUrl != baseUrl())
                     clearHumanCheck();
+                // 设备码是上一个站点发的，换站后就换不回来了
+                if (m_oauthBusy)
+                    cancelOAuthLogin();
                 if (m_token.isEmpty() || m_tokenBaseUrl == baseUrl())
                     return;
                 clearSession();
                 emit userChanged(m_user);
-            });}
+            });
+
+    // 上次等浏览器授权时进程被系统回收了：把那次设备码接回来接着等。
+    // 多半用户在微信里已经点了「允许」，重开软件一两秒就能自动登录。
+    restorePendingOAuth();
+}
 
 ForumAccountService::~ForumAccountService() = default;
 
@@ -545,13 +565,10 @@ void ForumAccountService::startOAuthLogin(const QString &provider)
             return;
         }
 
-        m_oauthProvider = provider;
-        m_oauthDeviceCode = deviceCode;
-        m_oauthIntervalMs = qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
+        const int intervalMs = qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
         const int expiresIn = qMax(60, root.value(QStringLiteral("expires_in")).toInt(600));
-        m_oauthRemainingPolls = qMax(1, (expiresIn * 1000) / m_oauthIntervalMs + 1);
-        m_oauthNetworkRetries = 0;
-        m_oauthBusy = true;
+        // 设备码立刻写进本地：手机端点开浏览器 / 微信之后进程随时可能被系统回收
+        rememberDeviceCode(provider, deviceCode, absoluteUrl(verificationUrl), intervalMs, expiresIn);
 
         emit oauthLoginStarted(provider, absoluteUrl(verificationUrl),
                                root.value(QStringLiteral("user_code")).toString(), expiresIn);
@@ -595,8 +612,11 @@ void ForumAccountService::pollOAuthStatus()
 
         if (status == 0)
         {
-            // 轮询偶尔会被网络抖动打断，别立刻报失败：给三次重试机会
-            if (m_oauthNetworkRetries < 3)
+            // 轮询偶尔会被网络抖动打断，别立刻报失败：给几次重试机会。
+            // 刚被系统回收又重开的那次多等一会儿——手机刚开机 / 刚从别的应用回来，
+            // 网络往往还没恢复，这时候把等待清掉就等于让用户重新授权一次。
+            const int maxRetries = m_oauthResumed ? 8 : 3;
+            if (m_oauthNetworkRetries < maxRetries)
             {
                 ++m_oauthNetworkRetries;
                 if (m_oauthTimer)
@@ -679,9 +699,114 @@ void ForumAccountService::stopOAuthPolling()
     m_oauthBusy = false;
     m_oauthProvider.clear();
     m_oauthDeviceCode.clear();
+    m_oauthVerificationUrl.clear();
+    m_oauthExpiresAtMs = 0;
     m_oauthRemainingPolls = 0;
     m_oauthNetworkRetries = 0;
     m_oauthBindMode = false;
+    m_oauthResumed = false;
+    // 这一次已经有结论（登录成功 / 失败 / 取消），本地没等完的痕迹一起抹掉
+    clearPendingOAuth();
+}
+
+void ForumAccountService::rememberDeviceCode(const QString &provider, const QString &deviceCode,
+                                             const QString &verificationUrl, int intervalMs,
+                                             int expiresInSeconds)
+{
+    m_oauthProvider = provider;
+    m_oauthDeviceCode = deviceCode;
+    m_oauthVerificationUrl = verificationUrl;
+    m_oauthIntervalMs = qMax(2000, intervalMs);
+    const int expiresIn = qMax(60, expiresInSeconds);
+    m_oauthExpiresAtMs = QDateTime::currentMSecsSinceEpoch() + qint64(expiresIn) * 1000;
+    m_oauthRemainingPolls = qMax(1, (expiresIn * 1000) / m_oauthIntervalMs + 1);
+    m_oauthNetworkRetries = 0;
+    m_oauthResumed = false;
+    m_oauthBusy = true;
+    // 接下来要离开软件去浏览器 / 微信用一次授权，先把设备码落盘，别等被杀才想起来
+    persistPendingOAuth();
+}
+
+void ForumAccountService::persistPendingOAuth()
+{
+    if (!m_settings)
+        return;
+    if (m_oauthDeviceCode.isEmpty() || m_oauthExpiresAtMs <= 0)
+    {
+        clearPendingOAuth();
+        return;
+    }
+    m_settings->setValue(QString::fromLatin1(kPendingOAuthProviderKey), m_oauthProvider);
+    m_settings->setValue(QString::fromLatin1(kPendingOAuthDeviceKey), m_oauthDeviceCode);
+    m_settings->setValue(QString::fromLatin1(kPendingOAuthUrlKey), m_oauthVerificationUrl);
+    m_settings->setValue(QString::fromLatin1(kPendingOAuthIntervalKey), m_oauthIntervalMs);
+    m_settings->setValue(QString::fromLatin1(kPendingOAuthExpiresKey), m_oauthExpiresAtMs);
+    m_settings->setValue(QString::fromLatin1(kPendingOAuthBaseUrlKey), baseUrl());
+    m_settings->setValue(QString::fromLatin1(kPendingOAuthBindKey), m_oauthBindMode);
+    // 用户这会儿可能已经把软件切走了，进程随时会没：必须立刻落盘
+    m_settings->sync();
+}
+
+void ForumAccountService::clearPendingOAuth()
+{
+    if (!m_settings)
+        return;
+    // 本来就没存着待办（最常见的情况）：不用白写一遍配置
+    if (m_settings->value(QString::fromLatin1(kPendingOAuthDeviceKey)).toString().isEmpty())
+        return;
+    m_settings->remove(QString::fromLatin1(kPendingOAuthProviderKey));
+    m_settings->remove(QString::fromLatin1(kPendingOAuthDeviceKey));
+    m_settings->remove(QString::fromLatin1(kPendingOAuthUrlKey));
+    m_settings->remove(QString::fromLatin1(kPendingOAuthIntervalKey));
+    m_settings->remove(QString::fromLatin1(kPendingOAuthExpiresKey));
+    m_settings->remove(QString::fromLatin1(kPendingOAuthBaseUrlKey));
+    m_settings->remove(QString::fromLatin1(kPendingOAuthBindKey));
+    m_settings->sync();
+}
+
+void ForumAccountService::restorePendingOAuth()
+{
+    if (!m_settings)
+        return;
+
+    const QString deviceCode =
+        m_settings->value(QString::fromLatin1(kPendingOAuthDeviceKey)).toString();
+    if (deviceCode.isEmpty())
+        return; // 本来就没有待办的授权
+
+    const qint64 expiresAt =
+        m_settings->value(QString::fromLatin1(kPendingOAuthExpiresKey)).toLongLong();
+    const QString pendingBaseUrl =
+        m_settings->value(QString::fromLatin1(kPendingOAuthBaseUrlKey)).toString();
+    const bool bindMode = m_settings->value(QString::fromLatin1(kPendingOAuthBindKey)).toBool();
+
+    // 设备码早过期、换过论坛地址、或者绑定时这会儿已经不是那个账号了：留着也用不上
+    if (expiresAt <= QDateTime::currentMSecsSinceEpoch() + 2000 || pendingBaseUrl != baseUrl()
+        || (bindMode && !isLoggedIn()))
+    {
+        clearPendingOAuth();
+        return;
+    }
+
+    m_oauthProvider =
+        m_settings->value(QString::fromLatin1(kPendingOAuthProviderKey)).toString();
+    m_oauthDeviceCode = deviceCode;
+    m_oauthVerificationUrl =
+        m_settings->value(QString::fromLatin1(kPendingOAuthUrlKey)).toString();
+    m_oauthIntervalMs =
+        qBound(2000, m_settings->value(QString::fromLatin1(kPendingOAuthIntervalKey)).toInt(), 30000);
+    m_oauthExpiresAtMs = expiresAt;
+    m_oauthRemainingPolls =
+        qMax(1, int((expiresAt - QDateTime::currentMSecsSinceEpoch()) / m_oauthIntervalMs) + 1);
+    m_oauthNetworkRetries = 0;
+    m_oauthBindMode = bindMode;
+    m_oauthBusy = true;
+    m_oauthResumed = true;
+
+    // 回来第一件事就问一次：用户多半已经在微信 / 浏览器里点完授权了，
+    // 这一问就能直接落到登录状态，不用再等一个轮询间隔。
+    if (m_oauthTimer)
+        m_oauthTimer->start(600);
 }
 
 void ForumAccountService::failOAuth(const QString &message)
@@ -762,13 +887,9 @@ void ForumAccountService::startWebLogin()
             return;
         }
 
-        m_oauthProvider = provider;
-        m_oauthDeviceCode = deviceCode;
-        m_oauthIntervalMs = qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
+        const int intervalMs = qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
         const int expiresIn = qMax(60, root.value(QStringLiteral("expires_in")).toInt(600));
-        m_oauthRemainingPolls = qMax(1, (expiresIn * 1000) / m_oauthIntervalMs + 1);
-        m_oauthNetworkRetries = 0;
-        m_oauthBusy = true;
+        rememberDeviceCode(provider, deviceCode, absoluteUrl(verificationUrl), intervalMs, expiresIn);
 
         emit oauthLoginStarted(provider, absoluteUrl(verificationUrl),
                                root.value(QStringLiteral("user_code")).toString(), expiresIn);
@@ -806,13 +927,12 @@ void ForumAccountService::startOAuthBind(const QString &provider)
                      return;
                  }
 
-                 m_oauthProvider = provider;
-                 m_oauthDeviceCode = deviceCode;
-                 m_oauthIntervalMs = qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
+                 const int intervalMs =
+                     qMax(2000, root.value(QStringLiteral("interval")).toInt(3) * 1000);
                  const int expiresIn = qMax(60, root.value(QStringLiteral("expires_in")).toInt(600));
-                 m_oauthRemainingPolls = qMax(1, (expiresIn * 1000) / m_oauthIntervalMs + 1);
-                 m_oauthNetworkRetries = 0;
-                 m_oauthBusy = true;
+                 // 绑定走的是同一套设备码：进程被回收后也要能接着等，别让用户重扫一次
+                 rememberDeviceCode(provider, deviceCode, absoluteUrl(verificationUrl), intervalMs,
+                                    expiresIn);
 
                  emit oauthBindStarted(provider, absoluteUrl(verificationUrl), expiresIn);
                  if (m_oauthTimer)

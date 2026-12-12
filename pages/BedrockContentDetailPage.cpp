@@ -40,6 +40,7 @@
 #include "utils/ForumAccountService.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/FavoritesManager.h"
+#include "utils/content/ContentData.h"
 #include "utils/IconHelper.h"
 #include "utils/MultiThreadDownloader.h"
 #include "utils/SettingsManager.h"
@@ -560,18 +561,10 @@ void BedrockContentDetailPage::updateDownloadPagination()
     if (m_downloadPrevBtn) {
         m_downloadPrevBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/chevron_left.svg", themeColor, 14));
         m_downloadPrevBtn->setIconSize(QSize(14, 14));
-        m_downloadPrevBtn->setStyleSheet(
-            "QPushButton { border: none; border-radius: 14px; background: #f0f0f0; }"
-            "QPushButton:hover { background: #e0e0e0; }"
-            "QPushButton:disabled { background: #f8f8f8; }");
     }
     if (m_downloadNextBtn) {
         m_downloadNextBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/chevron_right.svg", themeColor, 14));
         m_downloadNextBtn->setIconSize(QSize(14, 14));
-        m_downloadNextBtn->setStyleSheet(
-            "QPushButton { border: none; border-radius: 14px; background: #f0f0f0; }"
-            "QPushButton:hover { background: #e0e0e0; }"
-            "QPushButton:disabled { background: #f8f8f8; }");
     }
 }
 
@@ -1039,9 +1032,12 @@ void BedrockContentDetailPage::startDownloadAndInstall(const ModVersionFile &vf)
     const QString savePath = QDir::cleanPath(dir + QLatin1Char('/') + fileName);
 
     DownloadTaskManager *mgr = DownloadTaskManager::instance();
-    m_activeTaskId = mgr->addTask(fileName, dir, m_modInfo.name,
-                                  QStringList() << QStringLiteral("bedrock"));
-    mgr->updateTaskStatus(m_activeTaskId, DownloadTaskStatus::Downloading, tr("连接中..."));
+    // 基岩版资源下载同样走独立的资源任务类型（不是安装实例），卡片与详情页
+    // 按「资源类别 + 资源名」展示
+    m_activeTaskId = mgr->addContentTask(
+        QFileInfo(m_comMojangDir).fileName(), m_comMojangDir,
+        ContentTypeConfig::getConfig(m_contentType).displayName,
+        m_modInfo.name.isEmpty() ? fileName : m_modInfo.name, fileName);
 
     m_downloader = new MultiThreadDownloader(this);
     connect(m_downloader, &MultiThreadDownloader::downloadProgress, this,

@@ -7,8 +7,10 @@
 #ifndef TASKDETAILPAGE_H
 #define TASKDETAILPAGE_H
 
+#include <QBoxLayout>
 #include <QGridLayout>
 #include <QLabel>
+#include <QList>
 #include <QMap>
 #include <QPlainTextEdit>
 #include <QProgressBar>
@@ -21,6 +23,8 @@
 #include "components/TaskProgressWidgets.h"
 #include "utils/DownloadTaskManager.h"
 
+class QResizeEvent;
+
 /**
  * @class TaskDetailPage
  * @brief 任务详情页（现代化布局）
@@ -28,6 +32,9 @@
  * 布局自上而下：
  *  - 顶栏：返回按钮 + 标题 + 状态胶囊
  *  - 滚动区域（Hero 卡 / 进度卡(阶段步骤条+大进度条) / 文件清单 / 任务信息 / 任务日志 / 操作栏）
+ *
+ * 阶段步条与文案按任务类型切换：在线整合包走「下载压缩包 → 装本体 → 装加载器 →
+ * 下模组 → 解压覆盖 → 完成」，不再是资源下载那两步。
  */
 class TaskDetailPage : public QWidget
 {
@@ -42,6 +49,9 @@ public:
 signals:
     void backToTaskListRequested();
     void taskCancelled(const QString &taskId);
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
 
 private slots:
     void onTaskProgressUpdated(const QString &taskId, double progress);
@@ -59,16 +69,25 @@ private slots:
 private:
     void initUI();
     void applyTaskTypeLayout();
+    /// 整合包的阶段名：没加载器的包少一步，别让步条上挂一个永远不走的阶段
+    QStringList modpackStageNames() const;
+    /// 当前进度落在整合包流水线的第几步
+    int modpackStepForPercent(double percent) const;
     QString currentStageLabel(int stepIndex) const;
     void updateDisplay();
     void updateButtons();
     void updateStatusPill();
     void updateThemeColors();
+    /// 文件清单高度跟着行数走，超过上限就内部滚动，别把整页顶长
+    void updateFileListHeight();
+    /// Hero 卡按宽度换排法：宽窗口左右分栏，窄窗口上下堆叠，避免右侧被切掉
+    void updateHeroLayout();
     void resetFileList();
     void upsertFileRow(const QString &fileName, qint64 received, qint64 total);
     void appendLog(const QString &text, const QString &color = QString());
     QWidget *createCard(QWidget *content, const QString &title, const QString &subtitle = QString(),
-                        const QString &cardTitleObject = QStringLiteral("tdCardTitle"));
+                        const QString &cardTitleObject = QStringLiteral("tdCardTitle"),
+                        QLabel **subLabelOut = nullptr);
     QLabel *createStatTile(const QString &label, const QString &id);
     QLabel *createChip(const QString &text);
     void setPillState(const QString &state);
@@ -78,6 +97,8 @@ private:
     QStringList m_stageNames;
     QString m_typeLabel;
     int m_currentStepIndex = 0;
+    bool m_modpackHasLoader = false;
+    QString m_lastLoggedStep;
     QList<QLabel *> m_heroChips;
     QMap<QString, QLabel *> m_infoLabels;
 
@@ -112,10 +133,14 @@ private:
     QLabel *m_statSize;
     QLabel *m_statEta;
     QLabel *m_statThreads;
+    QBoxLayout *m_heroLayout;
+    QBoxLayout *m_heroRight;
+    bool m_heroStacked = false;
     RingProgressWidget *m_ring;
 
     // 进度卡
     QLabel *m_stageChip;
+    QLabel *m_stageCardSub;
     StageStepperWidget *m_stepper;
     QLabel *m_bigPctLabel;
     QProgressBar *m_bigBar;
@@ -125,6 +150,8 @@ private:
 
     // 文件清单
     QLabel *m_fileCountChip;
+    QLabel *m_filesCardSub;
+    QScrollArea *m_fileScroll;
     QWidget *m_fileListContainer;
     QVBoxLayout *m_fileListLayout;
     QMap<QString, FileRow> m_fileRows;
@@ -141,6 +168,8 @@ private:
     QPushButton *m_pauseButton;
     QPushButton *m_cancelButton;
     QPushButton *m_restartButton;
+    QLabel *m_actionTitle;
+    QLabel *m_actionSub;
 
     QTimer m_animationTimer;
 };

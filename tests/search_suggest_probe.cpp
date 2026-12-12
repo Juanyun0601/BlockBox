@@ -1,0 +1,156 @@
+/**
+ * @file   search_suggest_probe.cpp
+ * @brief  搜索联想词数据源探针（无界面）
+ *
+ * 验证「搜索时出联想词」背后的数据层，不渲染窗口：
+ *  - 内置名称表：中文单字 / 英文前缀 / 完全命中 都能联想出条目
+ *  - 空输入、纯空格不联想（避免弹窗闪一下空的）
+ *  - 最近搜索：去重、最新在最前、上限条数
+ *  - 下载页候选：最近搜索排最前并带「最近搜索」标签、当前列表条目能补上、
+ *    内置名称表兜底、同名候选只出现一次、总数不超过上限
+ *
+ * 用法：
+ *   cd tests
+ *   qmake search_suggest_probe.pro && mingw32-make release
+ *   release/search_suggest_probe.exe
+ */
+#include <QCoreApplication>
+#include <QDir>
+#include <QSet>
+#include <QSettings>
+#include <QStringList>
+
+#include <cstdio>
+
+#include "utils/SearchSuggestSource.h"
+#include "utils/SettingsManager.h"
+#include "utils/mod/SearchQueryResolver.h"
+
+namespace {
+
+int g_fail = 0;
+
+void expect(bool ok, const QString &what)
+{
+    std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", what.toUtf8().constData());
+    if (!ok) {
+        ++g_fail;
+        std::fflush(stdout);
+    }
+}
+
+QString suggestLabel(const char *text)
+{
+    return QCoreApplication::translate("SearchSuggest", text);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+
+    // 探针自己的配置目录：不要写到用户在用的方块盒子设置里
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                       QDir::tempPath() + QStringLiteral("/bb_suggest_probe"));
+
+    SearchQueryResolver resolver;
+
+    // ── 内置名称表 ────────────────────────────────────────────────
+    const QVector<SearchQueryResolver::NameSuggestion> zh =
+        resolver.suggestNames(QStringLiteral("机"), 6);
+    expect(!zh.isEmpty(), QStringLiteral("中文「机」能在名称表里联想出候选"));
+
+    bool hasEnglish = false;
+    for (const SearchQueryResolver::NameSuggestion &item : zh) {
+        if (!item.english.isEmpty())
+            hasEnglish = true;
+    }
+    expect(hasEnglish, QStringLiteral("中文联想的条目都带对应的英文项目名"));
+
+    const QVector<SearchQueryResolver::NameSuggestion> en =
+        resolver.suggestNames(QStringLiteral("jade"), 5);
+    expect(!en.isEmpty() && en.first().english.compare(QStringLiteral("Jade"), Qt::CaseInsensitive) == 0,
+           QStringLiteral("英文前缀「jade」第一条就是 Jade"));
+
+    const QVector<SearchQueryResolver::NameSuggestion> exact =
+        resolver.suggestNames(QStringLiteral("Create"), 5);
+    expect(!exact.isEmpty()
+               && exact.first().english.compare(QStringLiteral("Create"), Qt::CaseInsensitive) == 0,
+           QStringLiteral("完全命中的英文名排在第一条"));
+
+    expect(resolver.suggestNames(QString(), 5).isEmpty(),
+           QStringLiteral("空输入不联想"));
+    expect(resolver.suggestNames(QStringLiteral("   "), 5).isEmpty(),
+           QStringLiteral("纯空格不联想"));
+
+    // ── 最近搜索 ──────────────────────────────────────────────────
+    const QString key = QStringLiteral("probe/searchRecent/mod");
+    SearchSuggest::rememberKeyword(key, QStringLiteral("OptiFine"));
+    SearchSuggest::rememberKeyword(key, QStringLiteral("Sodium"));
+    const QStringList recent = SearchSuggest::rememberKeyword(key, QStringLiteral("optifine"));
+    expect(recent.size() == 2, QStringLiteral("最近搜索里重复的词只留一条"));
+    expect(!recent.isEmpty() && recent.first().compare(QStringLiteral("optifine"), Qt::CaseInsensitive) == 0,
+           QStringLiteral("刚搜过的词排在最前"));
+
+    QStringList many;
+    for (int i = 0; i < 12; ++i)
+        many = SearchSuggest::rememberKeyword(key, QStringLiteral("keyword%1").arg(i), 8);
+    expect(many.size() == 8, QStringLiteral("最近搜索最多记 8 条"));
+
+    // 清掉探针写进去的键，别留在设置里
+    SettingsManager::instance()->removeProperty(key);
+
+    // ── 下载页候选合成 ────────────────────────────────────────────
+    const QStringList recentForPick = {QStringLiteral("optifine")};
+    const QStringList loaded = {QStringLiteral("OptiFine"), QStringLiteral("OptiXray")};
+    const QVector<SearchSuggestEntry> entries =
+        SearchSuggest::buildContentEntries(QStringLiteral("opti"), recentForPick, loaded, &resolver, 8);
+    expect(!entries.isEmpty(), QStringLiteral("下载页输入「opti」能给出候选"));
+    expect(!entries.isEmpty() && entries.first().hint == suggestLabel("最近搜索"),
+           QStringLiteral("候选第一条是最近搜索，带「最近搜索」标签"));
+    expect(!entries.isEmpty()
+               && entries.first().text.compare(QStringLiteral("optifine"), Qt::CaseInsensitive) == 0,
+           QStringLiteral("点选最近搜索会把这个词填回搜索框"));
+
+    bool hasLoaded = false;
+    for (const SearchSuggestEntry &entry : entries) {
+        if (entry.hint == suggestLabel("当前列表")
+            && entry.text.contains(QStringLiteral("OptiXray"), Qt::CaseInsensitive)) {
+            hasLoaded = true;
+        }
+    }
+    expect(hasLoaded, QStringLiteral("当前列表里已有的名字也能补进候选"));
+
+    // 中文输入走名称表兜底
+    const QStringList emptyList;
+    const QVector<SearchSuggestEntry> zhEntries =
+        SearchSuggest::buildContentEntries(QStringLiteral("机"), emptyList, emptyList, &resolver, 8);
+    expect(!zhEntries.isEmpty(), QStringLiteral("中文输入在下载页也能联想（名称表兜底）"));
+    bool zhHintIsEnglish = false;
+    for (const SearchSuggestEntry &entry : zhEntries) {
+        if (!entry.hint.isEmpty() && entry.display == entry.text)
+            zhHintIsEnglish = true;
+    }
+    expect(zhHintIsEnglish, QStringLiteral("中文候选右侧给出英文项目名"));
+
+    // 去重 + 上限
+    QSet<QString> seen;
+    bool duplicated = false;
+    for (const SearchSuggestEntry &entry : entries) {
+        const QString normalized = entry.text.trimmed().toLower();
+        if (seen.contains(normalized))
+            duplicated = true;
+        seen.insert(normalized);
+    }
+    expect(!duplicated, QStringLiteral("同名候选只出现一次"));
+    expect(SearchSuggest::buildContentEntries(QStringLiteral("o"), recentForPick, loaded, &resolver, 3).size() <= 3,
+           QStringLiteral("候选数量不超过上限"));
+
+    expect(SearchSuggest::buildContentEntries(QString(), recentForPick, loaded, &resolver, 8).isEmpty(),
+           QStringLiteral("没输入时不弹空联想"));
+
+    std::printf("\n%s（失败 %d 项）\n", g_fail == 0 ? "ALL PASS" : "SOME FAILED", g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

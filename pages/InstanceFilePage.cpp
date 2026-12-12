@@ -2550,16 +2550,13 @@ void InstanceFilePage::processNextModUpdate()
         }
     }
 
-    // 注册下载任务
+    // 注册下载任务：资源包 / 数据包更新走资源下载任务类型
     QString instanceName = QFileInfo(m_instancePath).fileName();
-    QString taskId = DownloadTaskManager::instance()->addTaskWithType(
-        instanceName, m_instancePath, QString(), QStringList(), TaskType::ContentDownload);
-
+    QString taskId = DownloadTaskManager::instance()->addContentTask(
+        instanceName, m_instancePath, typeDisplayName(), entry.fileName, fileName);
     DownloadTaskManager::instance()->updateTaskStatus(
         taskId, DownloadTaskStatus::Downloading,
         tr("更新%1: ").arg(typeDisplayName()) + entry.fileName);
-    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, fileName);
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
 
     auto *downloader = new ContentDownloader(this);
 

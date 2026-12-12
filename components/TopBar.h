@@ -61,6 +61,8 @@ public:
     bool isJavaEdition() const { return m_edition == GameEdition::Java; }
     /** 切换顶栏显示的版本（主窗口在版本选择弹窗里选完后调用） */
     void setEdition(GameEdition edition, bool animate = true);
+    /** 顶栏游戏卡上显示的 Rust 版实例名（空则显示「Rust 版」） */
+    void setRustInstanceName(const QString &name);
     /** 兼容旧接口：true=Java版，false=基岩版 */
     void setJavaEdition(bool java);
     /** 打开版本选择弹窗（等同点击顶栏版本卡片） */
@@ -71,6 +73,10 @@ public:
     void setGameCardVisible(bool visible);
     /** 单独控制返回键（Rust 版预览页里返回没有去处，直接藏起来） */
     void setBackButtonVisible(bool visible);
+    /** 触发一次返回：安卓返回手势借着它走到当前页面的返回逻辑（等同点顶栏返回键） */
+    void triggerBack();
+    /** 当前页面有没有给返回键接上处理逻辑（没接时安卓返回手势改为回首页兜底） */
+    bool hasBackHandler() const;
 
     const QString &instanceName() const { return m_instanceName; }
     QString accountName() const;
@@ -180,6 +186,7 @@ private:
     QLabel *m_instanceNameLabel;
     QString m_instanceName;
     QString m_bedrockInstanceName;
+    QString m_rustInstanceName;
     QPushButton *m_instanceSelectBtn;
     QPushButton *m_instanceSettingsBtn;
     QPushButton *m_instanceAssistantBtn;

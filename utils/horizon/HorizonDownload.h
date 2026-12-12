@@ -13,6 +13,7 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 class QCryptographicHash;
 
@@ -40,6 +41,15 @@ public:
     void start(const QString &url, const QString &destPath, const QString &expectedSha,
                qint64 expectedSize = 0);
 
+    /**
+     * @brief 多源下载：按顺序尝试候选地址，任一成功即结束
+     *
+     * 典型顺序是「方块盒子镜像 → 官方源」；镜像返回 404、超时或哈希不符时
+     * 自动换下一个，全部失败才报错。
+     */
+    void start(const QStringList &urls, const QString &destPath, const QString &expectedSha,
+               qint64 expectedSize = 0);
+
     void abort();
     bool isRunning() const;
     QString destination() const { return m_destPath; }
@@ -49,6 +59,8 @@ signals:
     void progress(qint64 received, qint64 total);
     /** 成功：文件已在 destPath 且哈希匹配 */
     void finished(bool ok, const QString &error, const QString &destPath);
+    /** 切换到下一个候选源（用于日志里说明「镜像失败，改用官方源」） */
+    void sourceChanged(const QString &url);
 
 private slots:
     void onReadyRead();
@@ -58,16 +70,21 @@ private slots:
 private:
     void cleanup();
     void fail(const QString &message);
+    void beginCurrentUrl();
+    void retryNextUrl(const QString &reason);
 
     QNetworkAccessManager *m_manager = nullptr;
     QNetworkReply *m_reply = nullptr;
     QFile m_file;
     QCryptographicHash *m_hash = nullptr;
+    QStringList m_urls;
+    int m_urlIndex = 0;
     QString m_url;
     QString m_destPath;
     QString m_expectedSha;
     qint64 m_expectedSize = 0;
     qint64 m_received = 0;
+    QString m_lastError;
     bool m_finished = false;
 };
 

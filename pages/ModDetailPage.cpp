@@ -391,6 +391,14 @@ void ModDetailPage::issueProjectMatch()
 
     m_matchedSource = m_modInfo.source;
 
+    // 方块盒子源没有哈希 / 指纹匹配接口：只按本地文件名精确比对
+    if (m_modInfo.source == QLatin1String("blockbox")) {
+        m_hashMatches.clear();
+        m_cfFingerprintModIds.clear();
+        applyInstallStates();
+        return;
+    }
+
     // 按当前来源批量匹配在线项目（Modrinth 走 SHA-1，CurseForge 走 MurmurHash2 指纹）
     if (m_modInfo.source == QLatin1String("curseforge")) {
         m_hashMatches.clear();
@@ -1229,18 +1237,10 @@ void ModDetailPage::updateDownloadPagination()
     if (m_downloadPrevBtn) {
         m_downloadPrevBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/chevron_left.svg", themeColor, 14));
         m_downloadPrevBtn->setIconSize(QSize(14, 14));
-        m_downloadPrevBtn->setStyleSheet(
-            "QPushButton { border: none; border-radius: 14px; background: #f0f0f0; }"
-            "QPushButton:hover { background: #e0e0e0; }"
-            "QPushButton:disabled { background: #f8f8f8; }");
     }
     if (m_downloadNextBtn) {
         m_downloadNextBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/chevron_right.svg", themeColor, 14));
         m_downloadNextBtn->setIconSize(QSize(14, 14));
-        m_downloadNextBtn->setStyleSheet(
-            "QPushButton { border: none; border-radius: 14px; background: #f0f0f0; }"
-            "QPushButton:hover { background: #e0e0e0; }"
-            "QPushButton:disabled { background: #f8f8f8; }");
     }
 }
 
@@ -1373,6 +1373,9 @@ void ModDetailPage::rebuildLinkButtons()
         emit translationComposeRequested(m_modInfo);
     });
     m_linksLayout->addWidget(m_translationComposeBtn);
+    // 方块盒子论坛资源本身就是中文，社区翻译接口也只收 CurseForge / Modrinth
+    if (m_modInfo.source == QLatin1String("blockbox"))
+        m_translationComposeBtn->hide();
 
     m_linksLayout->addStretch();
 }
@@ -2410,7 +2413,8 @@ void ModDetailPage::fetchCommunityTranslation()
 {
     // 分享链接进入时 m_modInfo.id 可能是 slug，优先用详情回包带来的规范项目 id
     const QString projectId = currentProjectId();
-    if (projectId.isEmpty() || m_modInfo.source.isEmpty())
+    if (projectId.isEmpty() || m_modInfo.source.isEmpty()
+        || m_modInfo.source == QLatin1String("blockbox"))
         return;
 
     // 记下发起时的资源标识，回包时比对：用户可能已经点了别的资源，别把旧译文串过来

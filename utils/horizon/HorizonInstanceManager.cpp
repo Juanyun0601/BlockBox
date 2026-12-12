@@ -40,7 +40,10 @@ void HorizonInstanceManager::load()
     if (!doc.isObject())
         return;
 
-    const QJsonArray array = doc.object().value(QStringLiteral("instances")).toArray();
+    const QJsonObject root = doc.object();
+    const QString savedActive = root.value(QStringLiteral("activeInstance")).toString();
+
+    const QJsonArray array = root.value(QStringLiteral("instances")).toArray();
     for (const QJsonValue &value : array) {
         const QJsonObject obj = value.toObject();
         HorizonInstance instance;
@@ -51,13 +54,24 @@ void HorizonInstanceManager::load()
         if (instance.name.isEmpty())
             instance.name = instance.id;
         instance.tag = obj.value(QStringLiteral("tag")).toString();
+        instance.iconPath = obj.value(QStringLiteral("iconPath")).toString();
+        if (!instance.iconPath.isEmpty() && !QFile::exists(instance.iconPath))
+            instance.iconPath.clear(); // 图标被用户删掉时不至于卡片空白
+        instance.previousTag = obj.value(QStringLiteral("previousTag")).toString();
         instance.minecraftDir = obj.value(QStringLiteral("minecraftDir")).toString();
+        instance.serverAddress = obj.value(QStringLiteral("serverAddress")).toString();
+        instance.extraArgs = obj.value(QStringLiteral("extraArgs")).toString();
+        instance.autoBackup = obj.value(QStringLiteral("autoBackup")).toBool();
+        instance.closeAfterLaunch = obj.value(QStringLiteral("closeAfterLaunch")).toBool();
         instance.createdAt = QDateTime::fromString(obj.value(QStringLiteral("createdAt")).toString(),
                                                    Qt::ISODate);
         instance.lastPlayed = QDateTime::fromString(obj.value(QStringLiteral("lastPlayed")).toString(),
                                                     Qt::ISODate);
         m_instances.append(instance);
     }
+
+    // 实例列表读完后才能校验激活实例是否还存在
+    m_activeInstanceId = contains(savedActive) ? savedActive : QString();
 }
 
 bool HorizonInstanceManager::save() const
@@ -67,8 +81,14 @@ bool HorizonInstanceManager::save() const
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), instance.id);
         obj.insert(QStringLiteral("name"), instance.name);
+        obj.insert(QStringLiteral("iconPath"), instance.iconPath);
         obj.insert(QStringLiteral("tag"), instance.tag);
+        obj.insert(QStringLiteral("previousTag"), instance.previousTag);
         obj.insert(QStringLiteral("minecraftDir"), instance.minecraftDir);
+        obj.insert(QStringLiteral("serverAddress"), instance.serverAddress);
+        obj.insert(QStringLiteral("extraArgs"), instance.extraArgs);
+        obj.insert(QStringLiteral("autoBackup"), instance.autoBackup);
+        obj.insert(QStringLiteral("closeAfterLaunch"), instance.closeAfterLaunch);
         obj.insert(QStringLiteral("createdAt"), instance.createdAt.toString(Qt::ISODate));
         obj.insert(QStringLiteral("lastPlayed"), instance.lastPlayed.toString(Qt::ISODate));
         array.append(obj);
@@ -76,6 +96,7 @@ bool HorizonInstanceManager::save() const
 
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("activeInstance"), m_activeInstanceId);
     root.insert(QStringLiteral("instances"), array);
 
     QDir().mkpath(HorizonPaths::dataRoot());
@@ -129,11 +150,16 @@ HorizonInstance HorizonInstanceManager::createInstance(const QString &name, cons
 
     QDir().mkpath(HorizonPaths::instanceDir(instance.id));
     for (const QString &sub : {QStringLiteral("logs"), QStringLiteral("saves"),
-                               QStringLiteral("crash-reports")}) {
+                               QStringLiteral("crash-reports"), QStringLiteral("resourcepacks"),
+                               QStringLiteral("shaderpacks"), QStringLiteral("datapacks"),
+                               QStringLiteral("mods"),
+                               QStringLiteral("backups"), QStringLiteral("screenshots")}) {
         QDir().mkpath(HorizonPaths::instanceDir(instance.id) + QLatin1Char('/') + sub);
     }
 
     m_instances.append(instance);
+    if (m_activeInstanceId.isEmpty())
+        m_activeInstanceId = instance.id;
     save();
     emit changed();
     return instance;
@@ -150,6 +176,19 @@ bool HorizonInstanceManager::renameInstance(const QString &id, const QString &ne
     return true;
 }
 
+bool HorizonInstanceManager::setInstanceIcon(const QString &id, const QString &iconPath)
+{
+    const int index = indexOf(id);
+    if (index < 0)
+        return false;
+    if (m_instances[index].iconPath == iconPath)
+        return true;
+    m_instances[index].iconPath = iconPath;
+    save();
+    emit changed();
+    return true;
+}
+
 bool HorizonInstanceManager::removeInstance(const QString &id)
 {
     const int index = indexOf(id);
@@ -161,18 +200,23 @@ bool HorizonInstanceManager::removeInstance(const QString &id)
         return false;
 
     m_instances.removeAt(index);
+    if (m_activeInstanceId == id)
+        m_activeInstanceId = m_instances.isEmpty() ? QString() : m_instances.first().id;
     save();
     emit changed();
     return true;
 }
 
-bool HorizonInstanceManager::setInstanceTag(const QString &id, const QString &tag)
+bool HorizonInstanceManager::setInstanceTag(const QString &id, const QString &tag,
+                                            bool rememberPrevious)
 {
     const int index = indexOf(id);
     if (index < 0)
         return false;
     if (m_instances[index].tag == tag)
         return true;
+    if (rememberPrevious && !m_instances[index].tag.isEmpty())
+        m_instances[index].previousTag = m_instances[index].tag;
     m_instances[index].tag = tag;
     save();
     emit changed();
@@ -188,6 +232,32 @@ bool HorizonInstanceManager::setInstanceMinecraftDir(const QString &id, const QS
     save();
     emit changed();
     return true;
+}
+
+bool HorizonInstanceManager::setLaunchOptions(const QString &id, const QString &serverAddress,
+                                              const QString &extraArgs, bool autoBackup,
+                                              bool closeAfterLaunch)
+{
+    const int index = indexOf(id);
+    if (index < 0)
+        return false;
+    HorizonInstance &instance = m_instances[index];
+    instance.serverAddress = serverAddress.trimmed();
+    instance.extraArgs = extraArgs.trimmed();
+    instance.autoBackup = autoBackup;
+    instance.closeAfterLaunch = closeAfterLaunch;
+    save();
+    emit changed();
+    return true;
+}
+
+void HorizonInstanceManager::setActiveInstanceId(const QString &id)
+{
+    if (id == m_activeInstanceId)
+        return;
+    m_activeInstanceId = contains(id) ? id : QString();
+    save();
+    emit changed();
 }
 
 void HorizonInstanceManager::markLaunched(const QString &id)

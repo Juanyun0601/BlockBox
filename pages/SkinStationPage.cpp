@@ -129,6 +129,25 @@ QIcon capeIcon(const QImage &cape, int size)
     return QIcon(QPixmap::fromImage(canvas));
 }
 
+/** 玩家名能不能进 Minecraft：字母 / 数字 / 下划线，3–16 位，且不能全是下划线 */
+bool isLegalPlayerName(const QString &name)
+{
+    if (name.length() < 3 || name.length() > 16)
+        return false;
+    bool allUnderscore = true;
+    for (const QChar ch : name)
+    {
+        const ushort code = ch.unicode();
+        const bool legal = (code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z')
+                           || (code >= '0' && code <= '9') || code == '_';
+        if (!legal)
+            return false;
+        if (code != '_')
+            allUnderscore = false;
+    }
+    return !allUnderscore;
+}
+
 /** 大数字缩写：和网页版一样 1.2k / 1.2 万 */
 QString compactNumber(qint64 value)
 {
@@ -285,6 +304,10 @@ void SkinStationPage::openPage()
         m_selectedId = -1;
         m_detailId = -1;
         m_role.clear();
+        // 退出登录：下一个账号进来要重新判断要不要提示起名
+        m_needsName = false;
+        m_namePromptShown = false;
+        m_nameSuggestion.clear();
         if (m_siteStatsLabel)
             m_siteStatsLabel->clear();
         if (m_adminBtn)
@@ -874,10 +897,12 @@ void SkinStationPage::showStatus(const QString &text, bool error)
     if (!m_statusLabel)
         return;
     m_statusLabel->setText(text);
+    const bool dark = ThemeManager::instance()->currentTheme() != ThemeManager::LightTheme;
     if (error)
     {
-        m_statusLabel->setStyleSheet(QStringLiteral(
-            "color:#c62828;background:#fdecea;border:1px solid #f3c5c2;border-radius:9px;padding:6px 10px;"));
+        m_statusLabel->setStyleSheet(dark
+            ? QStringLiteral("color:#ff6b6b;background:#5d2d2d;border:1px solid #8d4d4d;border-radius:9px;padding:6px 10px;")
+            : QStringLiteral("color:#c62828;background:#fdecea;border:1px solid #f3c5c2;border-radius:9px;padding:6px 10px;"));
     }
     else
     {
@@ -989,6 +1014,9 @@ void SkinStationPage::loadMe()
         m_playerUuid = profile.value(QStringLiteral("player_uuid")).toString();
         m_model = profile.value(QStringLiteral("model")).toString(QStringLiteral("classic"));
         m_about = profile.value(QStringLiteral("about")).toString();
+        // 玩家名还是系统按论坛昵称拼的自动名：第一次进皮肤站要提示起个名字
+        m_needsName = profile.value(QStringLiteral("needs_name")).toBool(false);
+        m_nameSuggestion = profile.value(QStringLiteral("name_suggestion")).toString();
         m_currentSkinUrl = profile.value(QStringLiteral("skin")).toObject().value(QStringLiteral("url")).toString();
         m_currentCapeUrl = profile.value(QStringLiteral("cape")).toObject().value(QStringLiteral("url")).toString();
 
@@ -1067,6 +1095,15 @@ void SkinStationPage::loadMe()
             fillList();
         showStatus(tr("已连接皮肤站：%1").arg(forumName));
         syncGameAccount();
+
+        // 第一次进皮肤站：先让页面画出来，再弹「给角色起个名字」，
+        // 免得自动名（一串下划线）被当成最终名字同步进游戏账户列表
+        if (m_needsName && !m_namePromptShown)
+        {
+            m_namePromptShown = true;
+            const QString suggestion = m_nameSuggestion;
+            QTimer::singleShot(0, this, [this, suggestion]() { promptPlayerName(suggestion); });
+        }
     });
 }
 
@@ -3070,6 +3107,95 @@ void SkinStationPage::openProfileDialog()
         previewCurrentProfile();
         showStatus(tr("资料已保存"));
         // 玩家名可能变了：重新拉一次档案，把左侧「论坛账户名 / 玩家名」两行一起刷新
+        loadMe();
+    });
+}
+
+void SkinStationPage::promptPlayerName(const QString &suggestion)
+{
+    // 跟着档案状态走：已经起过名（或者在别处改过）就不再打扰
+    if (!m_needsName)
+        return;
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("skinStationPage"));
+    dialog.setStyleSheet(styleSheet());
+    dialog.setWindowTitle(tr("给角色起个名字"));
+    dialog.setMinimumWidth(460);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(18, 16, 18, 14);
+    layout->setSpacing(9);
+
+    auto *title = new QLabel(tr("还没设置角色名"), &dialog);
+    title->setStyleSheet(QStringLiteral("font-size:15px;font-weight:700;"));
+    layout->addWidget(title);
+
+    // 自动名是怎么来的：论坛昵称里的中文在 Minecraft 名字里只能用下划线顶替
+    const QString autoName = m_playerName.isEmpty() ? tr("一串下划线") : m_playerName;
+    auto *explain = new QLabel(
+        tr("论坛昵称里的中文进不了 Minecraft，系统先按昵称拼了个自动名（当前：%1）。起一个吧，"
+           "进游戏显示的就是它，之后在皮肤站「编辑皮肤站资料」里还能改。")
+            .arg(autoName),
+        &dialog);
+    explain->setWordWrap(true);
+    layout->addWidget(explain);
+
+    auto *nameEdit = new QLineEdit(suggestion, &dialog);
+    nameEdit->setMaxLength(16);
+    nameEdit->setPlaceholderText(tr("例如 Steve_2024"));
+    layout->addWidget(nameEdit);
+
+    auto *hint = new QLabel(tr("只能包含字母、数字、下划线（3–16 位，不能用中文）"), &dialog);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color:%1; font-size:11.5px;")
+                            .arg(m_dark ? QStringLiteral("#7d9184") : QStringLiteral("#87998b")));
+    layout->addWidget(hint);
+
+    auto *error = new QLabel(&dialog);
+    error->setWordWrap(true);
+    error->setStyleSheet(QStringLiteral("color:#c62828; font-size:12px;"));
+    error->hide();
+    layout->addWidget(error);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("用这个名字"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("稍后再说"));
+    layout->addWidget(buttons);
+
+    nameEdit->setFocus();
+    if (!nameEdit->text().isEmpty())
+        nameEdit->selectAll();
+
+    // 名字不合法就停在弹窗里改，别直接关掉让人以为保存上了
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+        const QString name = nameEdit->text().trimmed();
+        if (!isLegalPlayerName(name))
+        {
+            error->setText(tr("只能包含字母、数字、下划线，长度 3–16 位，且不能全是下划线"));
+            error->show();
+            nameEdit->setFocus();
+            return;
+        }
+        error->hide();
+        dialog.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(nameEdit, &QLineEdit::returnPressed, buttons->button(QDialogButtonBox::Ok),
+            &QPushButton::click);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    QJsonObject body;
+    body.insert(QStringLiteral("player_name"), nameEdit->text().trimmed());
+    showStatus(tr("正在保存角色名…"));
+    postJson(QStringLiteral("/api/profile"), body, [this](const QJsonObject &root) {
+        const QJsonObject profile = root.value(QStringLiteral("profile")).toObject();
+        m_playerName = profile.value(QStringLiteral("player_name")).toString(m_playerName);
+        m_needsName = profile.value(QStringLiteral("needs_name")).toBool(false);
+        NotificationManager::showSuccess(this, tr("角色名已设置：%1").arg(m_playerName));
+        // 名字变了：重新拉档案，左侧两行、衣柜和游戏账户一起对齐
         loadMe();
     });
 }

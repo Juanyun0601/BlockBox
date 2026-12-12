@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QTimer>
 #include <QUrl>
 
@@ -18,7 +19,21 @@ constexpr qint64 kIoChunkSize = 1024 * 1024;
 constexpr int kSegmentTransferTimeoutMs = 120000;
 // 大小探测（HEAD）重试上限
 constexpr int kMaxHeadRetries = 2;
+// 单次 Range 请求最多要多少字节：商店 CDN 会主动掐断过长的连接，
+// 拆成小块请求后每次都是短连接，断了大不了从断点接着要，不会整段白下。
+constexpr qint64 kMaxChunkBytes = 8 * 1024 * 1024;
+
+QString humanSize(qint64 bytes)
+{
+    if (bytes < 1024)
+        return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < 1024LL * 1024)
+        return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+    if (bytes < 1024LL * 1024 * 1024)
+        return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
+    return QStringLiteral("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
+} // namespace
 
 MultiThreadDownloader::MultiThreadDownloader(QObject *parent)
     : QObject(parent)
@@ -113,12 +128,35 @@ void MultiThreadDownloader::fetchFileSize(int attempt)
 
 void MultiThreadDownloader::startSegmentDownloads()
 {
-    QDir().mkpath(QFileInfo(m_savePath).absolutePath());
+    const QFileInfo saveInfo(m_savePath);
+    const QString targetDir = saveInfo.absolutePath();
+    QDir().mkpath(targetDir);
 
-    QString baseName = QFileInfo(m_savePath).fileName();
-    m_tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-                + "/blockbox_segments_" + baseName + "_" + QString::number(QDateTime::currentMSecsSinceEpoch());
-    QDir().mkpath(m_tempDir);
+    // 分段临时文件放在目标文件所在盘：系统盘（Temp 目录）常常空间紧张，
+    // 把两倍于安装包的数据写到系统盘上很容易下到一半就写失败。
+    const QString baseName = saveInfo.fileName();
+    const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch());
+    m_tempDir = targetDir + QStringLiteral("/.blockbox_parts_") + baseName + QLatin1Char('_') + stamp;
+    if (!QDir().mkpath(m_tempDir)) {
+        m_tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+                    + QStringLiteral("/blockbox_segments_") + baseName + QLatin1Char('_') + stamp;
+        QDir().mkpath(m_tempDir);
+    }
+
+    // 空间预检：整包都要落在目标盘上，空间不够就别下到一半才发现
+    QStorageInfo storage(QFileInfo(m_tempDir).absolutePath());
+    storage.refresh();
+    if (storage.isValid() && storage.isReady()) {
+        const qint64 freeBytes = storage.bytesAvailable();
+        if (freeBytes > 0 && freeBytes < m_fileSize) {
+            failDownload(QStringLiteral("磁盘空间不足：%1 还需要 %2 可用空间，当前只剩 %3，"
+                                        "请换一个保存位置或清理磁盘后重试")
+                             .arg(storage.displayName(),
+                                  humanSize(m_fileSize),
+                                  humanSize(freeBytes)));
+            return;
+        }
+    }
 
     int actualThreads = qMin(m_threadCount, static_cast<int>(m_fileSize / (256 * 1024)));
     if (actualThreads < 1) actualThreads = 1;
@@ -136,6 +174,7 @@ void MultiThreadDownloader::startSegmentDownloads()
         seg.reply = nullptr;
         seg.file = nullptr;
         seg.received = 0;
+        seg.progressMark = 0;
         seg.pendingSkip = 0;
         seg.retries = 0;
     }
@@ -186,10 +225,13 @@ void MultiThreadDownloader::requestSegment(int index)
         return;
     }
 
+    // 每次只请求一小块（服务器常会掐断长连接），下一块从续传点接着要
+    const qint64 chunkEnd = qMin(seg.end, from + kMaxChunkBytes - 1);
+
     QNetworkRequest request(m_url);
     request.setHeader(QNetworkRequest::UserAgentHeader, m_userAgent);
     request.setRawHeader("Accept", "*/*");
-    request.setRawHeader("Range", QString("bytes=%1-%2").arg(from).arg(seg.end).toUtf8());
+    request.setRawHeader("Range", QString("bytes=%1-%2").arg(from).arg(chunkEnd).toUtf8());
     request.setTransferTimeout(kSegmentTransferTimeoutMs);
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 
@@ -308,22 +350,28 @@ void MultiThreadDownloader::onSegmentFinished()
     const QNetworkReply::NetworkError err = reply->error();
     QString errorStr = reply->errorString();
 
-    // 把尚在缓冲的数据落盘
-    if (err == QNetworkReply::NoError) {
-        if (!consumeReplyData(segIndex, reply, status))
-            return;
-    }
+    // 不管是正常结束还是被服务器提前断开，都先把已经到达的数据落盘（否则每次断线都白丢一截）
+    if (!consumeReplyData(segIndex, reply, status))
+        return;
     reply->deleteLater();
 
     const qint64 segLen = segmentLength(segIndex);
     seg.lastError = (err == QNetworkReply::NoError) ? QStringLiteral("传输不完整") : errorStr;
 
-    if (err == QNetworkReply::NoError && seg.received >= segLen) {
+    if (seg.received >= segLen) {
         finalizeSegment(segIndex);
         return;
     }
 
-    // 分段失败：从断点续传重试，而不是拖垮整个下载
+    // 这次连接有进展：说明断线只是 CDN 掐长连接，直接接着要下一块，不算失败
+    if (seg.received > seg.progressMark) {
+        seg.progressMark = seg.received;
+        seg.retries = 0;
+        requestSegment(segIndex);
+        return;
+    }
+
+    // 一点数据都没拿到：才计入失败次数，退避后断点续传重试
     retrySegment(segIndex, seg.lastError);
 }
 
@@ -409,6 +457,15 @@ void MultiThreadDownloader::mergeSegments()
         segFile.close();
     }
     outFile.close();
+
+    // 合并结果必须和服务器声明的大小一致，否则不能当成下载成功（宁可失败重下，也别装坏包）
+    const qint64 written = QFileInfo(m_savePath).size();
+    if (written != m_fileSize) {
+        QFile::remove(m_savePath);
+        failDownload(QStringLiteral("文件大小不一致（期望 %1，实际 %2），下载已作废，请重试")
+                         .arg(humanSize(m_fileSize), humanSize(written)));
+        return;
+    }
 
     cleanup();
 

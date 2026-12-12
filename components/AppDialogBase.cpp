@@ -89,11 +89,21 @@ int AppDialogBase::exec()
     }
     QEventLoop loop;
     m_execLoop = &loop;
-    connect(this, &QDialog::finished, &loop, &QEventLoop::quit);
+    // 结果码必须自己接住：finished(int) 直接连到 QEventLoop::quit 会丢掉参数
+    // （quit() 固定 exit(0)），于是安卓上每个弹窗都被当成「取消」——用户点了
+    // 「同意并继续」「确定」也照样返回未同意 / 未确认，表现为协议确认反复出现、
+    // 确认框点了没反应。这里取 done() 传来的结果码，再带着它退出事件循环。
+    int exitCode = Rejected;
+    const auto finishedConnection =
+        connect(this, &QDialog::finished, &loop, [&loop, &exitCode](int result) {
+            exitCode = result;
+            loop.exit(result);
+        });
     show();
-    const int ret = loop.exec(QEventLoop::DialogExec);
+    loop.exec(QEventLoop::DialogExec);
+    disconnect(finishedConnection);
     m_execLoop = nullptr;
-    return ret;
+    return exitCode;
 #else
     return QDialog::exec();
 #endif

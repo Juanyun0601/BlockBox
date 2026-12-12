@@ -63,6 +63,14 @@ public:
     void onViewModeChanged(ContentViewSwitch::ViewMode mode);
     bool eventFilter(QObject *watched, QEvent *event) override;
 
+    /**
+     * @brief 全局坐标落在哪张实例卡片上
+     * @return 实例路径；没落在卡片上（或本页不可见）返回空
+     *
+     * 供万能拖判断「用户是把文件拖到某个实例上，还是拖到窗口空白处」。
+     */
+    QString instancePathAtGlobalPos(const QPoint &globalPos) const;
+
 protected:
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;

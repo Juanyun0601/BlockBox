@@ -599,7 +599,7 @@ QMap<QString, QString> ThemeManager::buildTokenTable() const
 
     // 主色 rgba（box-shadow / 半透明背景共用）
     static const QStringList primaryAlphas = {
-        "8", "10", "12", "15", "18", "20", "26", "30", "31", "38", "40",
+        "8", "10", "12", "15", "16", "18", "20", "26", "30", "31", "38", "40",
         "46", "51", "56", "64", "76", "89", "102", "0.1", "0.15", "0.2"
     };
     for (const QString& a : primaryAlphas) {

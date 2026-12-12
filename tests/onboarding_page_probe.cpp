@@ -5,16 +5,17 @@
  * 链接主程序全部目标文件（仅替换 main.cpp），构建真实 MainWindow：
  *   1. 首页截图（基线）；
  *   2. showOnboardingPage(true)：截图确认侧边栏隐藏、顶栏标题为「新手引导」；
- *   3. 点页面里的「跳过引导」→ 完成页截图（「跳过引导」应隐藏）；
+ *   3. 先在「使用协议」页勾选同意（不勾选时跳过入口不出现），再点「跳过引导」→ 完成页截图；
  *   4. 点「开始使用方块盒子」→ 应回到首页并恢复侧边栏；
  *   5. showOnboardingPage(false)（模拟设置页入口）再次进入 → 第一步截图。
  *
- * 只读取设置，不改动账户 / Java / 实例文件夹（仅 onboarding/completed 会被置位）。
+ * 只读取设置，不改动账户 / Java / 实例文件夹（仅 onboarding/completed 与使用协议同意标记会被置位）。
  */
 
 #include "mainwindow.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
@@ -100,6 +101,14 @@ int main(int argc, char *argv[])
     qInfo() << "skipBtn visible:" << (skip && skip->isVisible())
             << " startBtn found:" << (start != nullptr)
             << " doneBack found:" << (doneBack != nullptr);
+
+    // 使用协议步：未勾选时「下一步」不可用、跳过入口不出现；勾选后才允许走完引导
+    QCheckBox *agree = page->findChild<QCheckBox *>(QStringLiteral("obwAgreementCheck"));
+    qInfo() << "agreementCheck found:" << (agree != nullptr)
+            << " checked:" << (agree && agree->isChecked());
+    if (agree)
+        agree->setChecked(true);
+    pump(&w, 200);
 
     // ---- 跳过引导 → 完成页 ----
     if (skip) skip->click();

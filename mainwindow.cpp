@@ -44,6 +44,9 @@
 #include <QInputMethod>
 #include <QUrl>
 #include <QUuid>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 
 #include "components/BackgroundWidget.h"
 #include "components/AppDialogBase.h"
@@ -88,6 +91,14 @@
 #include "pages/LoaderDetailPage.h"
 #include "pages/ResourcesPage.h"
 #include "pages/RustEditionPage.h"
+#include "pages/RustInstanceSelectPage.h"
+#include "pages/RustResourcesPage.h"
+#include "components/AppInputDialog.h"
+#include "utils/horizon/HorizonHealth.h"
+#include "utils/horizon/HorizonInstanceManager.h"
+#include "utils/horizon/HorizonPaths.h"
+#include "utils/horizon/HorizonModsService.h"
+#include "utils/horizon/HorizonSession.h"
 #include "pages/SettingsPage.h"
 #include "pages/TaskDetailPage.h"
 #include "pages/ModDownloadPage.h"
@@ -118,11 +129,13 @@
 #include "pages/ForumSchematicListPage.h"
 #include "pages/CommunityForumPage.h"
 #include "utils/ForumAccountService.h"
+#include "utils/ForumContentService.h"
 #include "utils/ForumImageStore.h"
 #include "components/CreatePluginDialog.h"
 #include "utils/plugin/PluginManager.h"
 #include "utils/plugin/PluginSafetyGuard.h"
 #include "components/FavoriteFolderDialog.h"
+#include "components/ContentCartDialog.h"
 #include "utils/GameLauncher.h"
 #include "utils/GameAchievementService.h"
 #include "utils/PlaytimeStats.h"
@@ -161,6 +174,10 @@
 #include <memory>
 
 namespace {
+// 定义在文件后半段（一键安装挑选最新正式版）：Rust 版安装方块盒子资源也要用
+ModVersionFile pickLatestRelease(const QList<ModVersionFile> &files, const QString &gameVersion,
+                                 const QString &loader, bool *fallbackNonRelease);
+
 // MultiMC net 层：单文件资源下载（镜像回退 + SHA1 校验 + .part 原子落盘）
 void startResourceDownload(QObject *context, const QStringList &candidateUrls,
                            const QString &destPath, const QString &expectedSha1,
@@ -301,6 +318,15 @@ MainWindow::MainWindow(QWidget *parent)
     // 接受外部拖入的方块盒子更新安装包（setup/portable 等），松开即走安装流程
     setAcceptDrops(true);
 
+    // Rust 版资源安装由官方启动器执行：全局给一次结果提示
+    connect(HorizonModsService::instance(), &HorizonModsService::installFinished, this,
+            [this](bool ok, const QString &message) {
+        if (ok)
+            NotificationManager::showSuccess(this, message);
+        else
+            NotificationManager::showError(this, message);
+    });
+
     // 初始化页面初始化状态跟踪
     m_pageInitialized[PageIndex::InstanceSelectPage] = false;
     m_pageInitialized[PageIndex::AccountManagePage] = false;
@@ -431,6 +457,16 @@ MainWindow::MainWindow(QWidget *parent)
     auto *forumAccount = ForumAccountService::instance();
     connect(forumAccount, &ForumAccountService::userChanged, this,
             [this](const ForumUser &) { syncTopBarAccount(); });
+    // 第三方登录在后台等到结果时提示一句：多半是安卓上切成浏览器 / 微信授权时进程被
+    // 系统回收，重开软件把那次授权接回来才登上的。账号页还没建出来时由这里说话，
+    // 已经建出来时账号页自己会提示，别弹两条。
+    connect(forumAccount, &ForumAccountService::oauthLoginSucceeded, this,
+            [this](const ForumUser &user) {
+                if (m_forumAccountPage)
+                    return;
+                NotificationManager::showSuccess(
+                    this, tr("已登录方块盒子论坛：%1").arg(user.displayName));
+            });
     connect(forumAccount, &ForumAccountService::sessionExpired, this,
             [this]() { syncTopBarAccount(); });
     // 论坛开了人机验证：请求被拦下来就弹滑块，验完再继续
@@ -450,9 +486,9 @@ MainWindow::MainWindow(QWidget *parent)
     // 加载保存的实例路径
     loadCurrentInstancePath();
 
-    // 基岩版实验功能：顶栏当前若停在基岩版模式，启动时恢复基岩版界面
-    if (!m_topBar->isJavaEdition())
-        applyBedrockEdition(true);
+    // 上次停在哪个游戏版本就按哪个版本起来：安卓上进程经常被系统回收，
+    // 只在内存里记着版本的话，重开就退回 Java 版，用户会以为「切不过去」。
+    restoreGameEdition(SettingsManager::instance()->currentGameEdition());
 
     // 初始化剪贴板监听
     m_clipboardMonitor = new ClipboardMonitor(this);
@@ -1059,6 +1095,14 @@ void MainWindow::initUI()
 
 namespace {
 
+/// Rust 版启动任务在任务栏里的卡片键：实例 ID 前加 rust: 前缀。
+/// Java / 基岩版的启动卡片直接用实例目录当键，点击卡片进的是启动详情页；
+/// Rust 版凭这个前缀改去它的运行日志分区。
+QString rustLaunchTaskKey(const QString &instanceId)
+{
+    return QStringLiteral("rust:") + instanceId;
+}
+
 /// 页面 → 匿名统计 / 崩溃现场用的短标识（只描述页面，不带实例名、账号等内容）
 QString pageDiagnosticKey(PageIndex index)
 {
@@ -1121,6 +1165,9 @@ QString pageDiagnosticKey(PageIndex index)
     case PageIndex::LanTransferPageIndex: return QStringLiteral("lan_transfer");
     case PageIndex::MemoryOptimizePageIndex: return QStringLiteral("memory_optimize");
     case PageIndex::MultiThreadDownloadPageIndex: return QStringLiteral("multi_thread_download");
+    case PageIndex::ShimuPostDetailPage: return QStringLiteral("shimu_post_detail");
+    case PageIndex::ExternalSchematicDetailPageIndex:
+        return QStringLiteral("external_schematic_detail");
     }
     return QStringLiteral("page_%1").arg(static_cast<int>(index));
 }
@@ -1136,6 +1183,8 @@ void MainWindow::trackPageForDiagnostics(PageIndex index)
 
 void MainWindow::animatedSwitchToPage(PageIndex index)
 {
+    // 换页了，之前那次「再按一次退出」的提示就不算数了
+    m_lastBackExitPromptMs = 0;
     trackPageForDiagnostics(index);
     if (m_pageAnimator)
     {
@@ -1155,6 +1204,8 @@ void MainWindow::animatedSwitchToPage(PageIndex index)
 
 void MainWindow::animatedSwitchToPageDirectional(PageIndex index, int fromSidebarIndex, int toSidebarIndex)
 {
+    // 换页了，之前那次「再按一次退出」的提示就不算数了
+    m_lastBackExitPromptMs = 0;
     trackPageForDiagnostics(index);
     if (!m_pageAnimator)
     {
@@ -1322,10 +1373,57 @@ void MainWindow::openInterfaceSettings()
 
 void MainWindow::onParentNavClicked(int parentIndex)
 {
-    // Rust 版预览里侧边栏是收起的，快捷键（Ctrl+1..）误触时仍停留在预览页
+    // Rust 版：首页与资源走 Rust 自己的数据，设置、社区这些启动器级页面保持原样。
     if (m_edition == GameEdition::Rust) {
-        showRustEditionPage();
-        return;
+#ifdef Q_OS_ANDROID
+        // 安卓端 Rust 版跑的是社区移植版（Starling），桌面那套实例、资源准备、
+        // 模组下载在手机上都不适用：首页 / 资源 / 实例管理统一进 Rust 版控制台，
+        // 由那一页负责检测、下载安装包与启动手机版。
+        if (parentIndex == 0 || parentIndex == 1 || parentIndex == 4) {
+            m_subNavPanel->hidePanel();
+            m_sideBar->setSelectedIndex(0);
+            disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+            connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+            m_topBar->setAccountCardVisible(true);
+            m_topBar->setWindowControlCardVisible(true);
+            showRustEditionPage();
+            m_lastSidebarIndex = 0;
+            return;
+        }
+#endif
+        if (parentIndex == 0) {
+            // 首页与 Java 版一致：同一套首页，只把实例卡片与快捷入口换成 Rust 版
+            m_subNavPanel->hidePanel();
+            m_sideBar->setSelectedIndex(0);
+            disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+            connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+            if (m_homePage) {
+                m_homePage->setRustMode(true);
+                refreshRustTopBar();
+                m_homePage->refresh();
+            }
+            animatedSwitchToPageDirectional(PageIndex::HomePage, m_lastSidebarIndex, parentIndex);
+            m_topBar->setMainTitle();
+            m_topBar->setBackButtonVisible(false);
+            m_topBar->setAccountCardVisible(true);
+            m_topBar->setWindowControlCardVisible(true);
+            m_lastSidebarIndex = parentIndex;
+            return;
+        }
+        if (parentIndex == 1) {
+            m_sideBar->setSelectedIndex(1);
+            showContentDownloadPage(ContentType::Modpack);
+            m_subNavPanel->showForParent(1, false);
+            m_topBar->setTitle(tr("资源"));
+            m_lastSidebarIndex = parentIndex;
+            return;
+        }
+        if (parentIndex == 4) {
+            m_subNavPanel->hidePanel();
+            showRustInstanceSelectPage();
+            m_lastSidebarIndex = parentIndex;
+            return;
+        }
     }
 
     // Reset back button to main
@@ -1405,6 +1503,50 @@ void MainWindow::onChildNavClicked(int parentIndex, int childIndex)
     }
 
     if (parentIndex == 1) { // Resources child
+        // ── Rust 版子导航：0版本与更新 / 1实例管理 / 2账号与登录 / 3日志与诊断 / 4存档与内容 ──
+        if (m_edition == GameEdition::Rust) {
+            // 与侧边栏顺序一致：0 安装新实例 / 1 下载整合包 / 2 导入整合包 /
+            // 3 模组 / 4 资源包 / 5 光影包 / 6 数据包
+            const QStringList titles = {
+                tr("资源>安装新实例"), tr("资源>下载整合包"), tr("资源>导入整合包"),
+                tr("资源>模组"), tr("资源>资源包"), tr("资源>光影包"), tr("资源>数据包")
+            };
+            if (childIndex >= 0 && childIndex < titles.size())
+                m_topBar->setTitle(titles[childIndex]);
+
+            if (childIndex == 0) {
+                // 安装新实例：先进「版本与更新」（运行时 / 版本安装 / 准备资源），
+                // 装完在实例管理里新建实例
+                restoreSideBarWithSubNav(1, 0);
+                showRustEditionPage();
+                m_rustEditionPage->showSection(RustEditionPage::Section::Builds);
+                m_topBar->setTitle(tr("资源>安装新实例"));
+                m_topBar->setBackButtonVisible(false);
+                return;
+            }
+
+            ContentType content = ContentType::Mod;
+            switch (childIndex) {
+            case 1: content = ContentType::Modpack; break;
+            case 3: content = ContentType::Mod; break;
+            case 4: content = ContentType::ResourcePack; break;
+            case 5: content = ContentType::ShaderPack; break;
+            case 6: content = ContentType::DataPack; break;
+            default: break;
+            }
+
+            if (childIndex == 2) {
+                showRustResourcesPage(static_cast<int>(RustResourcesPage::Category::Modpacks));
+                restoreSideBarWithSubNav(1, childIndex);
+                if (m_rustResourcesPage)
+                    m_rustResourcesPage->openModpackImport();
+                return;
+            }
+
+            showContentDownloadPage(content);
+            return;
+        }
+
         // ── 基岩版子导航：0安装新实例 / 1资源包 / 2材质包 / 3地图 / 4脚本 / 5附加包 / 6新建收藏夹 / 7+收藏夹
         //    （childIndex 10 兼容资源主页「附加包」分组卡入口） ──
         if (FavoritesManager::instance()->isBedrockMode()) {
@@ -1763,9 +1905,9 @@ void MainWindow::onResourcesNavItemClicked(int index)
 
 void MainWindow::onBackToMain()
 {
-    // Rust 版预览：返回键停在本页，不把用户丢回 Java 版首页（要离开请点版本入口）
+    // Rust 版：返回键回首页（和 Java 版一样，不是回控制台）
     if (m_edition == GameEdition::Rust) {
-        showRustEditionPage();
+        onParentNavClicked(0);
         return;
     }
 
@@ -1833,9 +1975,12 @@ void MainWindow::onGameLaunchPageBackRequested()
 
 void MainWindow::onInstanceSelectClicked()
 {
-    // Rust 版预览下没有实例可选：停在预览页
+    // Rust 版：进 Rust 实例列表（卡片式，和 Java / 基岩版实例页同一套布局）
     if (m_edition == GameEdition::Rust) {
-        showRustEditionPage();
+        m_topBar->setAccountSelected(false);
+        m_topBar->setInstanceSettingsSelected(false);
+        m_topBar->setInstanceSelectSelected(true);
+        showRustInstanceSelectPage();
         return;
     }
 
@@ -1852,9 +1997,10 @@ void MainWindow::onInstanceSelectClicked()
 
 void MainWindow::openInstanceAssistant()
 {
-    // Rust 版预览下没有实例助手：停在预览页
+    // Rust 版：实例助手 = 控制台的日志与诊断分区（体检、日志、崩溃报告都在那儿）
     if (m_edition == GameEdition::Rust) {
-        showRustEditionPage();
+        showRustInstanceConsole(HorizonInstanceManager::instance()->activeInstanceId(),
+                                static_cast<int>(RustEditionPage::Section::Logs));
         return;
     }
 
@@ -1940,7 +2086,6 @@ void MainWindow::openInstanceAssistantFor(const QString &instancePath)
                             this, tr("发布到社区服务器导航要先登录方块盒子账号。"));
                         openForumAccountLogin();
                     } else {
-                        // 没过入站答题也没关系：发帖页自己会显示答题入口
                         showPublishServerNavigationCompose(title, content, tags, address);
                         if (localOnlyAddress(address)) {
                             NotificationManager::showInfo(
@@ -1986,6 +2131,20 @@ void MainWindow::syncInstanceManagePageContext()
 
 void MainWindow::onInstanceSettingsClicked()
 {
+    // Rust 版：进控制台的「实例设置」分区（与 Java 版同一套实例设置界面）
+    if (m_edition == GameEdition::Rust) {
+        HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+        const QString targetId = manager->activeInstanceId();
+        if (targetId.isEmpty() || !manager->contains(targetId)) {
+            NotificationManager::showInfo(this,
+                tr("还没有 Rust 版实例，先在「实例管理」里新建一个。"));
+            showRustInstanceSelectPage();
+            return;
+        }
+        showRustInstanceConsole(targetId, static_cast<int>(RustEditionPage::Section::Settings));
+        return;
+    }
+
     // 基岩版模式：进基岩版实例助手的「设置」标签（实例专属启动设置与数据统计）
     if (m_bedrockEdition) {
         BedrockInstanceManager *mgr = BedrockInstanceManager::instance();
@@ -2175,6 +2334,15 @@ QString MainWindow::findFirstVersionInGameRoot(const QString &gameRootPath) cons
 
 void MainWindow::onShowDetailsPage(const QString &instancePath)
 {
+    // Rust 版启动卡片：点开看的是这次启动的运行日志，不是 Java 版的启动详情页
+    if (instancePath.startsWith(QStringLiteral("rust:"))) {
+        const QString instanceId = instancePath.mid(QStringLiteral("rust:").size());
+        // 在别的版本里点 Rust 的启动卡片：先把界面切到 Rust 版，再进它的日志分区
+        if (m_edition != GameEdition::Rust)
+            switchEdition(GameEdition::Rust);
+        showRustInstanceConsole(instanceId, static_cast<int>(RustEditionPage::Section::Logs));
+        return;
+    }
     // 启动卡片点击：详情页聚焦到该卡片所属实例的启动会话
     if (!instancePath.isEmpty())
         m_focusedLaunchSession = instancePath;
@@ -2200,6 +2368,7 @@ void MainWindow::onAccountManageClicked()
     m_topBar->setInstanceSelectSelected(false);
     m_topBar->setInstanceSettingsSelected(false);
     m_topBar->setAccountSelected(true);
+    // 账户管理页与 Java 版一致；Rust 模式只是把角色页过滤成正版卡片
     showAccountManagePage();
 }
 
@@ -2538,13 +2707,33 @@ bool MainWindow::handleAndroidBack()
         return true;
     }
 
-    // 6. 主界面：弹窗确认后才退出，避免误触返回直接丢掉整个应用
-    const AppMessageBox::StandardButton answer = AppMessageBox::question(
-        this, tr("退出 BlockBox"),
-        tr("确定要退出 BlockBox 吗？"),
-        AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
-    if (answer == AppMessageBox::Yes)
+    // 6. 不在首页：按一次返回等于点一下顶栏返回键，交给当前页面自己的返回逻辑
+    //    （安装页回安装页、任务页回任务列表、论坛页回社区……各页不一样）。
+    //    以前这里直接问「确定退出吗」，跟顶栏返回键的行为对不上，也让人以为软件要关了。
+    //    极少数页面把返回键藏起来、也没接返回逻辑（例如 Rust 版预览页），就回首页兜底。
+    if (m_stackedWidget && m_topBar
+        && m_stackedWidget->currentIndex() != static_cast<int>(PageIndex::HomePage))
+    {
+        if (m_topBar->hasBackHandler())
+            m_topBar->triggerBack();
+        else
+            onBackToMain();
+        return true;
+    }
+
+    // 7. 已在首页：第一次只提示，2 秒内再按一次才退出。
+    //    手机上从屏幕边缘往内滑就是返回，误触太常见；弹窗确认要抬手去点按钮，
+    //    手势返回时反而不顺手，换成「再按一次」的轻提示，滑错一下就没事了。
+    static constexpr qint64 kBackExitWindowMs = 2000;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_lastBackExitPromptMs > 0 && nowMs - m_lastBackExitPromptMs <= kBackExitWindowMs)
+    {
         QCoreApplication::quit();
+        return true;
+    }
+
+    m_lastBackExitPromptMs = nowMs;
+    NotificationManager::showInfo(this, tr("再按一次返回退出方块盒子"), 2000);
     return true;
 }
 
@@ -2930,6 +3119,16 @@ void MainWindow::initGameLauncher()
     // Connect launch task card signals via task bar
     if (m_taskBar) {
         connect(m_taskBar, &TaskBar::launchTaskCardClicked, this, &MainWindow::onShowDetailsPage);
+        // 启动任务卡右下的助手入口：入口只在任务卡上，按卡片所属实例开助手
+        connect(m_taskBar, &TaskBar::launchCardAssistantRequested, this,
+                [this](const QString &instancePath) {
+            // 基岩版 / Rust 版没有实例级的助手窗口，走各自入口
+            if (m_bedrockEdition || m_edition == GameEdition::Rust) {
+                openInstanceAssistant();
+                return;
+            }
+            openInstanceAssistantFor(instancePath);
+        });
     }
 
     // 联机大厅「正在游玩」上报：进游戏后每 40 秒续一次，2 分钟没上报服务端就当人已经走了
@@ -3490,6 +3689,18 @@ bool MainWindow::ensureLaunchPrerequisites()
     // 启动前置校验：账户没就绪就直说并带用户去补，而不是进启动流程后
     // 让预检失败（旧流程会把配置错误当崩溃处理，连发多条错误通知）。
     if (SettingsManager::instance()->getDefaultAccount().username.isEmpty()) {
+        // 调试/自动化（仅自编测试包，正式包里这段代码不存在）：数据目录里放
+        // offline_launch.flag 时自动建一个离线账户继续启动，用于验证启动链路。
+#if !defined(BLOCKBOX_OFFICIAL_BUILD)
+        const QString offlineFlag = Platform::getDataDirectory()
+                                    + QStringLiteral("/offline_launch.flag");
+        if (QFileInfo::exists(offlineFlag)) {
+            SettingsManager::instance()->addAccount(QStringLiteral("DebugPlayer"),
+                                                    QStringLiteral("offline"), QString(), true);
+            qWarning() << "[AndroidLaunch] 已按 offline_launch.flag 创建离线账户";
+            return true;
+        }
+#endif
         NotificationManager::showInfo(this, tr("尚未登录账户，请先添加账户后再启动游戏"));
         // 没有账户就是来加账户的：直接进「添加角色」页，加好再回来启动
         openAddAccountPage();
@@ -3500,10 +3711,9 @@ bool MainWindow::ensureLaunchPrerequisites()
 
 void MainWindow::onLaunchGameClicked()
 {
-    // Rust 版：启动入口在版本页里（选实例后启动），这里只把页面带回来
+    // Rust 版：直接启动当前激活实例；没有实例时回实例列表
     if (m_edition == GameEdition::Rust) {
-        showRustEditionPage();
-        NotificationManager::showInfo(this, tr("在 Rust 版页面里选好实例后点「启动游戏」。"));
+        launchRustInstance();
         return;
     }
 
@@ -3533,6 +3743,15 @@ void MainWindow::onLaunchGameClicked(const QString &instancePath)
         updateCurrentInstance(instancePath);
     }
     onLaunchGameClicked();
+}
+
+void MainWindow::debugLaunchInstance(const QString &instancePath)
+{
+    if (instancePath.isEmpty()) {
+        return;
+    }
+    updateCurrentInstance(instancePath);
+    startInstanceLaunch(instancePath);
 }
 
 QString MainWindow::instanceDisplayName(const QString &instancePath)
@@ -3599,6 +3818,16 @@ bool MainWindow::startInstanceLaunch(const QString &instancePath, const QStringL
 
     if (!ensureLaunchPrerequisites())
         return false;
+
+#if defined(Q_OS_ANDROID)
+    // 安卓：起游戏前先释放首页的 3D 皮肤预览控件。
+    // 它是个 QOpenGLWidget，游戏起来后在同一个进程里各自操作 GL 上下文，
+    // 真机/模拟器上都出现过 QOpenGLContext::makeCurrent 里的空指针崩溃。
+    if (m_homePage) {
+        m_homePage->releaseSkinGlPreview();
+        QCoreApplication::processEvents();
+    }
+#endif
 
     // 选会话对象：主单例空闲则复用（既有信号接线与行为保持不变），
     // 否则为并行启动新造一个会话对象，按实例路径接线
@@ -3972,6 +4201,13 @@ void MainWindow::handleExternalJoinUrl(const QString &url)
         handleShimuOAuthCallback(url);
         return;
     }
+
+    // blockbox://login/… 、blockbox://app/…：只是把软件从浏览器 / 微信那边叫回前台。
+    // 第三方登录本身靠设备码轮询收尾，这里不用再做别的（窗口已经由调用方拉到前面）。
+    // 这类地址不是联机链接，别往下走解析、弹「链接无效」。
+    if (url.startsWith(QStringLiteral("blockbox://login"), Qt::CaseInsensitive)
+        || url.startsWith(QStringLiteral("blockbox://app"), Qt::CaseInsensitive))
+        return;
 
     LobbyShareLink::LinkTarget target;
     QString error;
@@ -4737,12 +4973,10 @@ void MainWindow::onModDownloadRequested(const ModInfo &modInfo, const ModVersion
     QDir().mkpath(destDir);
 
     QString instanceName = QFileInfo(instancePath).fileName();
-    QString taskId = DownloadTaskManager::instance()->addTask(
-        instanceName, instancePath, QString(), QStringList());
-    DownloadTaskManager::instance()->updateTaskStatus(
-        taskId, DownloadTaskStatus::Downloading, tr("下载模组: ") + modInfo.name);
-    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, fileName);
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
+    // 资源下载走独立的任务类型：任务栏与详情页显示「模组 · 资源名」，
+    // 不再套用安装新实例的阶段与文案
+    QString taskId = DownloadTaskManager::instance()->addContentTask(
+        instanceName, instancePath, tr("模组"), modInfo.name, fileName);
 
     startResourceDownload(this, {versionFile.downloadUrl}, destPath, QString(),
         [this, taskId, fileName, modInfo](bool success) {
@@ -4796,12 +5030,10 @@ void MainWindow::onModConvertRequested(const ModInfo &modInfo, const ModVersionF
     QDir().mkpath(destDir);
 
     QString instanceName = QFileInfo(instancePath).fileName();
-    QString taskId = DownloadTaskManager::instance()->addTask(
-        instanceName, instancePath, QString(), QStringList());
+    QString taskId = DownloadTaskManager::instance()->addContentTask(
+        instanceName, instancePath, tr("模组"), modInfo.name, fileName);
     DownloadTaskManager::instance()->updateTaskStatus(
         taskId, DownloadTaskStatus::Downloading, tr("转换模组: ") + modInfo.name);
-    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, fileName);
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
 
     // 下载完成后删掉旧版本文件（含 .disabled 残留），完成版本转换
     auto removeOldFiles = [destPath](const QStringList &oldFiles) {
@@ -4961,6 +5193,8 @@ void MainWindow::switchEdition(GameEdition edition)
         settings->setExperimentalRustEnabled(true);
 
     applyEdition(edition);
+    // 记住这个版本：下次启动直接按它起来（安卓进程随时可能被回收）
+    settings->setCurrentGameEdition(edition);
 
     switch (edition) {
     case GameEdition::Java:
@@ -4975,48 +5209,229 @@ void MainWindow::switchEdition(GameEdition edition)
     }
 }
 
-void MainWindow::applyEdition(GameEdition edition)
+void MainWindow::restoreGameEdition(GameEdition edition)
+{
+    if (edition == GameEdition::Java || edition == m_edition)
+        return;
+
+    // 停在实验性版本就必须是开着实验开关的状态，否则设置页显示「关闭」、
+    // 界面却在基岩版 / Rust 版，两边对不上；这里补开一次（已经开着时不会触发信号）
+    SettingsManager *settings = SettingsManager::instance();
+    if (edition == GameEdition::Bedrock && !settings->isExperimentalBedrockEnabled())
+        settings->setExperimentalBedrockEnabled(true);
+    if (edition == GameEdition::Rust && !settings->isExperimentalRustEnabled())
+        settings->setExperimentalRustEnabled(true);
+
+    // 只把界面切到该版本，不跳页、不弹「已切换到…」：启动时用户还在首页
+    applyEdition(edition, false);
+}
+
+void MainWindow::applyEdition(GameEdition edition, bool navigate)
 {
     const GameEdition previous = m_edition;
     if (previous == edition)
         return;
 
     m_edition = edition;
-    // Rust 版暂无启动链路，其余逻辑按 Java 版兜底；基岩版沿用原来的布尔开关
     m_bedrockEdition = (edition == GameEdition::Bedrock);
     m_topBar->setEdition(edition);
 
     if (edition == GameEdition::Rust) {
-        // 实验性预览：收起侧边栏与实例卡，主区域只留玩法说明和「切回 Java 版」
-        setSideBarVisible(false);
-        m_topBar->setGameCardVisible(false);
-        showRustEditionPage();
+        // Rust 版已经是完整的一版：保留侧边栏、实例卡与启动按钮，
+        // 资源子导航换成 Rust 专用入口（版本 / 实例 / 账号 / 日志 / 存档）。
+        applyBedrockEdition(false);
+        m_bedrockEdition = false;
+        if (SettingsPage *settingsPage = settingsPageWidget()) {
+            settingsPage->setRustMode(true);
+            refreshSearchSettingsRows();
+        }
+        m_sideBar->setRustMode(true);
+        setSideBarVisible(true);
+        m_topBar->setGameCardVisible(true);
+        m_topBar->updateGameCardForEdition();
+        // 首页与 Java 版一致：同一个首页，实例卡片 / 快捷入口 / 启动面板换成 Rust 版
+        if (m_homePage) {
+            m_homePage->setRustMode(true);
+            refreshRustTopBar();
+        }
+        // 角色页上的「当前正版角色」跟着版本走：Rust 版把 Horizon 的微软账号摆出来
+        if (m_forumAccountPage) {
+            m_forumAccountPage->setRustMode(true);
+            HorizonSession::instance()->refreshAccount();
+        }
+        if (navigate) {
+            m_sideBar->setSelectedIndex(0);
+            onParentNavClicked(0);
+        }
         return;
     }
 
     // Java / 基岩版：沿用原来的导航、收藏夹、资源主页与设置页重建
+    m_sideBar->setRustMode(false);
+    if (m_homePage) {
+        // 从 Rust 版切回来：首页恢复 Java 版入口与 Java 实例名
+        m_homePage->setRustMode(false);
+        m_homePage->setCurrentInstanceName(
+            m_currentInstancePath.isEmpty() ? QString() : instanceDisplayName(m_currentInstancePath));
+    }
+    // 角色页的正版角色卡片退回「登录记录」的样子，不再标成当前
+    if (m_forumAccountPage)
+        m_forumAccountPage->setRustMode(false);
+    if (SettingsPage *settingsPage = settingsPageWidget()) {
+        settingsPage->setRustMode(false);
+        refreshSearchSettingsRows();
+    }
     applyBedrockEdition(m_bedrockEdition);
 
     m_topBar->setGameCardVisible(true);
     m_topBar->updateGameCardForEdition();
 
     // 从 Rust 预览回来：把侧边栏放回，并从首页重新开始
-    if (previous == GameEdition::Rust) {
+    if (navigate && previous == GameEdition::Rust) {
         setSideBarVisible(true);
         onParentNavClicked(0);
     }
 }
 
+namespace {
+QString rustSectionTitle(RustEditionPage::Section section)
+{
+    switch (section) {
+    case RustEditionPage::Section::Builds:  return QObject::tr("Rust 版>安装新实例");
+    case RustEditionPage::Section::Account: return QObject::tr("Rust 版>账号");
+    case RustEditionPage::Section::Logs:    return QObject::tr("Rust 版>日志");
+    case RustEditionPage::Section::Content: return QObject::tr("Rust 版>存档");
+    case RustEditionPage::Section::Settings:return QObject::tr("Rust 版>实例设置");
+    case RustEditionPage::Section::Overview:
+    default:                                return QObject::tr("Rust 版");
+    }
+}
+} // namespace
+
+void MainWindow::ensureRustEditionPage()
+{
+    if (m_rustEditionPage)
+        return;
+    m_rustEditionPage = new RustEditionPage(this);
+    m_stackedWidget->addWidget(m_rustEditionPage);
+    connect(m_rustEditionPage, &RustEditionPage::backToJavaRequested, this, [this]() {
+        switchEdition(GameEdition::Java);
+    });
+    connect(m_rustEditionPage, &RustEditionPage::instanceListRequested, this,
+            &MainWindow::showRustInstanceSelectPage);
+    connect(m_rustEditionPage, &RustEditionPage::instanceChanged, this,
+            [this](const QString &) { refreshRustTopBar(); });
+    // 实例设置了「启动后自动关闭启动器」：游戏真正跑起来后再退出发送器（与基岩版一致）
+    connect(m_rustEditionPage, &RustEditionPage::closeLauncherRequested, this, []() {
+        QTimer::singleShot(0, qApp, &QApplication::quit);
+    });
+    connect(m_rustEditionPage, &RustEditionPage::sectionChanged, this, [this](int section) {
+        const auto rustSection = static_cast<RustEditionPage::Section>(section);
+        m_topBar->setTitle(rustSectionTitle(rustSection));
+        // 控制台各分区都是独立入口：返回键直接回首页（和 Java 版一致）
+        disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+        connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+        m_topBar->setBackButtonVisible(rustSection != RustEditionPage::Section::Overview);
+    });
+
+    // ── 启动任务：启动 Rust 版时在任务栏挂一张卡片、任务列表里加一条 ──
+    // 和 Java 版一致：启动中 → 游戏运行中 → 退出/失败；卡片点开去这次启动的日志
+    connect(m_rustEditionPage, &RustEditionPage::launchTaskStarted, this,
+            [this](const QString &instanceId, const QString &instanceName) {
+        const QString key = rustLaunchTaskKey(instanceId);
+        if (m_taskBar) {
+            m_taskBar->ensureLaunchCard(key, instanceName);
+            m_taskBar->showLaunchCard(key, true);
+            m_taskBar->updateLaunchCardStatus(key, LaunchTaskCard::Launching);
+            m_taskBar->updateLaunchCardProgress(key, 15);
+            m_taskBar->updateLaunchCardMessage(key, tr("准备启动游戏..."));
+        }
+        if (m_taskListPage) {
+            m_taskListPage->setLaunchTaskInfo(instanceName, LaunchTaskCard::Launching, 15,
+                                              tr("准备启动游戏..."));
+        }
+    });
+    connect(m_rustEditionPage, &RustEditionPage::launchTaskRunning, this,
+            [this](const QString &instanceId, const QString &instanceName) {
+        const QString key = rustLaunchTaskKey(instanceId);
+        if (m_taskBar) {
+            m_taskBar->ensureLaunchCard(key, instanceName);
+            m_taskBar->showLaunchCard(key, true);
+            m_taskBar->updateLaunchCardStatus(key, LaunchTaskCard::Running);
+            m_taskBar->updateLaunchCardProgress(key, 100);
+            m_taskBar->updateLaunchCardMessage(key, tr("游戏运行中"));
+        }
+        if (m_taskListPage) {
+            m_taskListPage->setLaunchTaskInfo(instanceName, LaunchTaskCard::Running, 100,
+                                              tr("游戏运行中"));
+        }
+    });
+    connect(m_rustEditionPage, &RustEditionPage::launchTaskFailed, this,
+            [this](const QString &instanceId, const QString &instanceName,
+                   const QString &message) {
+        const QString key = rustLaunchTaskKey(instanceId);
+        if (m_taskBar) {
+            m_taskBar->ensureLaunchCard(key, instanceName);
+            m_taskBar->showLaunchCard(key, true);
+            m_taskBar->updateLaunchCardStatus(key, LaunchTaskCard::Failed);
+            m_taskBar->updateLaunchCardProgress(key, 100);
+            m_taskBar->updateLaunchCardMessage(key, message);
+        }
+        if (m_taskListPage) {
+            m_taskListPage->setLaunchTaskInfo(instanceName, LaunchTaskCard::Failed, 100, message);
+        }
+    });
+    connect(m_rustEditionPage, &RustEditionPage::launchTaskStopped, this,
+            [this](const QString &instanceId, const QString &instanceName,
+                   const QString &message) {
+        // 正常退出 / 玩家手动停止：卡片先报一句终态，过一会儿自动收起；
+        // 任务列表里那条直接清掉，不留一堆「游戏已停止」
+        const QString key = rustLaunchTaskKey(instanceId);
+        if (m_taskBar) {
+            m_taskBar->updateLaunchCardStatus(key, LaunchTaskCard::Stopped);
+            m_taskBar->updateLaunchCardProgress(key, 100);
+            m_taskBar->updateLaunchCardMessage(key, message);
+        }
+        if (m_taskListPage) {
+            m_taskListPage->setLaunchTaskInfo(instanceName, LaunchTaskCard::Idle, 0);
+        }
+    });
+    // 实例被重命名 / 删除 / 切换后，顶栏游戏卡上的名字跟着变
+    connect(HorizonInstanceManager::instance(), &HorizonInstanceManager::changed,
+            this, [this]() {
+        if (m_edition == GameEdition::Rust)
+            refreshRustTopBar();
+    });
+}
+
+void MainWindow::showRustInstanceConsole(const QString &instanceId, int section)
+{
+    ensureRustEditionPage();
+    if (!instanceId.isEmpty())
+        m_rustEditionPage->setActiveInstance(instanceId);
+    showRustEditionPage();
+    m_rustEditionPage->showSection(static_cast<RustEditionPage::Section>(section));
+}
+
+void MainWindow::showRustBuildsPage()
+{
+    showRustInstanceConsole(QString(),
+                            static_cast<int>(RustEditionPage::Section::Builds));
+}
+
+void MainWindow::showRustAccountPage()
+{
+    m_subNavPanel->hidePanel();
+    showRustInstanceConsole(QString(),
+                            static_cast<int>(RustEditionPage::Section::Account));
+}
+
 void MainWindow::showRustEditionPage()
 {
-    if (!m_rustEditionPage) {
-        m_rustEditionPage = new RustEditionPage(this);
-        m_stackedWidget->addWidget(m_rustEditionPage);
-        connect(m_rustEditionPage, &RustEditionPage::backToJavaRequested, this, [this]() {
-            switchEdition(GameEdition::Java);
-        });
-    }
+    ensureRustEditionPage();
 
+    setSideBarVisible(true);
+    m_topBar->setGameCardVisible(true);
     m_rustEditionPage->refresh();
 
     if (m_pageAnimator)
@@ -5025,8 +5440,141 @@ void MainWindow::showRustEditionPage()
         m_stackedWidget->setCurrentWidget(m_rustEditionPage);
 
     m_topBar->setTitle(tr("Rust 版"));
-    // 预览页没有上一层可回：返回键藏起来，离开版本靠顶栏版本入口
     m_topBar->setBackButtonVisible(false);
+    refreshRustTopBar();
+}
+
+
+
+void MainWindow::showRustInstanceSelectPage()
+{
+#ifdef Q_OS_ANDROID
+    // 安卓端的实例由手机版 App 自己管，没有方块盒子侧的实例列表可看
+    showRustEditionPage();
+    return;
+#endif
+
+    if (!m_rustInstanceSelectPage) {
+        m_rustInstanceSelectPage = new RustInstanceSelectPage(this);
+        m_stackedWidget->addWidget(m_rustInstanceSelectPage);
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::launchRequested, this,
+                [this](const QString &instanceId) { launchRustInstance(instanceId); });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::manageBuildsRequested,
+                this, &MainWindow::showRustBuildsPage);
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::healthCheckRequested, this,
+                [this](const QString &instanceId) {
+            if (m_rustEditionPage) {
+                m_rustEditionPage->runHealthCheck(instanceId);
+            } else {
+                showRustEditionPage();
+                m_rustEditionPage->runHealthCheck(instanceId);
+            }
+        });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::logsRequested, this,
+                [this](const QString &instanceId) {
+            showRustInstanceConsole(instanceId, static_cast<int>(RustEditionPage::Section::Logs));
+        });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::savesRequested, this,
+                [this](const QString &instanceId) {
+            showRustInstanceConsole(instanceId, static_cast<int>(RustEditionPage::Section::Content));
+        });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::settingsRequested, this,
+                [this](const QString &instanceId) {
+            showRustInstanceConsole(instanceId,
+                                    static_cast<int>(RustEditionPage::Section::Settings));
+        });
+    } else if (m_stackedWidget->indexOf(m_rustInstanceSelectPage) < 0) {
+        m_stackedWidget->addWidget(m_rustInstanceSelectPage);
+    }
+
+    setSideBarVisible(true);
+    // 实例管理是独立入口：收起资源 / 设置的子导航面板
+    m_subNavPanel->hidePanel();
+    if (m_sideBar) {
+        m_sideBar->clearSelection();
+        m_sideBar->setExpandButtonVisible(false);
+    }
+    m_topBar->setTitle(tr("实例管理"));
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+
+    if (m_pageAnimator)
+        m_pageAnimator->animateToWidget(m_rustInstanceSelectPage);
+    else
+        m_stackedWidget->setCurrentWidget(m_rustInstanceSelectPage);
+    m_rustInstanceSelectPage->refresh();
+}
+
+void MainWindow::showRustResourcesPage(int category)
+{
+    if (!m_rustResourcesPage) {
+        m_rustResourcesPage = new RustResourcesPage(this);
+        m_stackedWidget->addWidget(m_rustResourcesPage);
+    } else if (m_stackedWidget->indexOf(m_rustResourcesPage) < 0) {
+        m_stackedWidget->addWidget(m_rustResourcesPage);
+    }
+
+    setSideBarVisible(true);
+    if (m_sideBar) {
+        m_sideBar->setSelectedIndex(1);
+        m_sideBar->setExpandButtonVisible(false);
+    }
+    m_subNavPanel->hidePanel();
+
+    const auto kind = static_cast<RustResourcesPage::Category>(category);
+    QString title;
+    switch (kind) {
+    case RustResourcesPage::Category::Modpacks:     title = tr("资源>整合包"); break;
+    case RustResourcesPage::Category::Mods:         title = tr("资源>模组"); break;
+    case RustResourcesPage::Category::ResourcePacks:title = tr("资源>资源包"); break;
+    case RustResourcesPage::Category::ShaderPacks:  title = tr("资源>光影包"); break;
+    case RustResourcesPage::Category::DataPacks:    title = tr("资源>数据包"); break;
+    }
+    m_topBar->setTitle(title);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+
+    m_rustResourcesPage->setCategory(kind);
+    m_rustResourcesPage->refresh();
+
+    if (m_pageAnimator)
+        m_pageAnimator->animateToWidget(m_rustResourcesPage);
+    else
+        m_stackedWidget->setCurrentWidget(m_rustResourcesPage);
+}
+
+void MainWindow::launchRustInstance(const QString &instanceId)
+{
+    // 控制在后台当启动引擎用：首页点启动时不再把用户拽到控制台页面，
+    // 体检不通过 / 启动失败的对话框由控制台页面弹出，日志也留在那里可回看
+    ensureRustEditionPage();
+
+    QString target = instanceId;
+    if (target.isEmpty()) {
+        target = HorizonInstanceManager::instance()->activeInstanceId();
+        if (target.isEmpty())
+            target = m_rustEditionPage ? m_rustEditionPage->activeInstanceId() : QString();
+    }
+    if (target.isEmpty()) {
+        NotificationManager::showInfo(this, tr("还没有 Rust 版实例，先新建一个。"));
+        showRustInstanceSelectPage();
+        return;
+    }
+
+    m_rustEditionPage->launchInstance(target);
+    refreshRustTopBar();
+}
+
+void MainWindow::refreshRustTopBar()
+{
+    if (!m_topBar)
+        return;
+    HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+    const HorizonInstance instance = manager->instanceById(manager->activeInstanceId());
+    m_topBar->setRustInstanceName(instance.id.isEmpty() ? QString() : instance.name);
+    // 首页启动卡片上的实例名跟着 Rust 实例走
+    if (m_homePage)
+        m_homePage->setCurrentInstanceName(instance.id.isEmpty() ? QString() : instance.name);
 }
 
 void MainWindow::showBedrockContentPage(int classId)
@@ -5160,6 +5708,9 @@ void MainWindow::showBedrockVersionDetailPage(const BedrockVersionEntry &entry)
     {
         m_bedrockVersionDetailPage = new BedrockVersionDetailPage(this);
         m_stackedWidget->addWidget(m_bedrockVersionDetailPage);
+        // 安装完成并建好实例后，直接带到实例管理页，不用再让用户自己找
+        connect(m_bedrockVersionDetailPage, &BedrockVersionDetailPage::instanceCreateRequested,
+                this, &MainWindow::showBedrockInstanceSelectPage);
     }
 
     setSideBarVisible(true);
@@ -5271,6 +5822,54 @@ void MainWindow::showContentDownloadPage(ContentType type)
 {
     ContentTypeConfig config = ContentTypeConfig::getConfig(type);
 
+    if (m_edition == GameEdition::Rust) {
+        if (m_contentDownloadPage) {
+            m_stackedWidget->removeWidget(m_contentDownloadPage);
+            m_contentDownloadPage->deleteLater();
+            m_contentDownloadPage = nullptr;
+        }
+
+        m_contentDownloadPage = new ContentDownloadPage(type, this);
+        m_contentDownloadPage->setRustMode(true);
+        m_stackedWidget->addWidget(m_contentDownloadPage);
+        if (m_pageAnimator)
+            m_pageAnimator->animateToWidget(m_contentDownloadPage);
+        else
+            m_stackedWidget->setCurrentWidget(m_contentDownloadPage);
+
+        int childIndex = 3; // Mods
+        switch (type) {
+        case ContentType::Modpack:      childIndex = 1; break;
+        case ContentType::Mod:          childIndex = 3; break;
+        case ContentType::ResourcePack: childIndex = 4; break;
+        case ContentType::ShaderPack:   childIndex = 5; break;
+        case ContentType::DataPack:     childIndex = 6; break;
+        case ContentType::World:        childIndex = 1; break;
+        }
+        restoreSideBarWithSubNav(1, childIndex);
+        m_topBar->setTitle(tr("资源>%1").arg(config.displayName));
+
+        m_contentDownloadPage->loadInstances();
+        m_contentDownloadPage->setRustInstanceId(
+            HorizonInstanceManager::instance()->activeInstanceId());
+        m_contentDownloadPage->loadInitialMods();
+
+        connect(m_contentDownloadPage, &ContentDownloadPage::contentClicked, this,
+                [this, type](const ModInfo &info) {
+            // 方块盒子资源有完整详情页（和 Java 版资源详情同一套版面）；
+            // Modrinth 结果仍交给 Horizon 官网看
+            if (info.source == QStringLiteral("blockbox")) {
+                showRustContentDetailPage(info, type);
+                return;
+            }
+            if (!info.pageUrl.isEmpty())
+                QDesktopServices::openUrl(QUrl(info.pageUrl));
+        });
+        connect(m_contentDownloadPage, &ContentDownloadPage::cardDownloadRequested, this,
+                [this, type](const ModInfo &info) { installRustContent(info, type); });
+        return;
+    }
+
     // Create or reuse the content download page
     if (m_contentDownloadPage)
     {
@@ -5314,6 +5913,262 @@ void MainWindow::showContentDownloadPage(ContentType type)
         const QString loader = m_contentDownloadPage ? m_contentDownloadPage->selectedLoader() : QString();
         onCardDownloadRequested(info, type, 0, gameVersion, loader);
     });
+}
+
+void MainWindow::installRustContent(const ModInfo &info, ContentType type)
+{
+    if (info.id.isEmpty()) {
+        NotificationManager::showError(this, tr("这个资源没有可安装的项目 ID。"));
+        return;
+    }
+
+    // 方块盒子资源不在 Modrinth：先补全论坛详情拿到文件地址，再下载后交给 Horizon 本地安装
+    if (info.source == QStringLiteral("blockbox")) {
+        if (!info.versionFiles.isEmpty()) {
+            bool fallback = false;
+            const ModVersionFile latest = pickLatestRelease(info.versionFiles, QString(), QString(), &fallback);
+            installRustBlockBoxVersion(info, latest, type);
+            return;
+        }
+        ForumContentService::instance()->fetchForumResource(
+            info.id.toInt(),
+            [this, info, type](const ForumResourceInfo &resource) {
+                ModInfo detail = forumResourceToModInfo(resource, true);
+                if (detail.versionFiles.isEmpty()) {
+                    NotificationManager::showError(
+                        this, tr("%1 暂无可安装的版本").arg(info.name));
+                    return;
+                }
+                bool fallback = false;
+                const ModVersionFile latest =
+                    pickLatestRelease(detail.versionFiles, QString(), QString(), &fallback);
+                installRustBlockBoxVersion(detail, latest, type);
+            },
+            [this, info](const QString &error, int) {
+                NotificationManager::showError(
+                    this, tr("获取 %1 详情失败：%2").arg(info.name, error));
+            });
+        return;
+    }
+
+    HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+    QString instanceId = m_contentDownloadPage && m_contentDownloadPage->isRustMode()
+                             ? m_contentDownloadPage->rustInstanceId()
+                             : QString();
+    if (instanceId.isEmpty())
+        instanceId = manager->activeInstanceId();
+    if (instanceId.isEmpty()) {
+        NotificationManager::showInfo(this, tr("先在实例管理里选择一个 Rust 实例。"));
+        return;
+    }
+
+    HorizonModsService::Kind kind = HorizonModsService::Kind::Mod;
+    switch (type) {
+    case ContentType::Modpack:      kind = HorizonModsService::Kind::Modpack; break;
+    case ContentType::Mod:          kind = HorizonModsService::Kind::Mod; break;
+    case ContentType::ResourcePack: kind = HorizonModsService::Kind::ResourcePack; break;
+    case ContentType::ShaderPack:   kind = HorizonModsService::Kind::ShaderPack; break;
+    case ContentType::DataPack:     kind = HorizonModsService::Kind::DataPack; break;
+    case ContentType::World:        kind = HorizonModsService::Kind::Modpack; break;
+    }
+
+    QString world;
+    if (kind == HorizonModsService::Kind::DataPack) {
+        const QStringList worlds = HorizonMaintenance::worldNames(instanceId);
+        if (worlds.isEmpty()) {
+            NotificationManager::showInfo(
+                this, tr("这个实例还没有存档；先创建一个世界再装数据包。"));
+            return;
+        }
+        bool ok = false;
+        world = AppInputDialog::getItem(this, tr("安装数据包"), tr("装进哪个存档"),
+                                        worlds, 0, false, &ok);
+        if (!ok || world.isEmpty())
+            return;
+    }
+
+    HorizonModItem item;
+    item.id = info.id;
+    item.title = info.name;
+    item.summary = info.description;
+    item.author = info.author;
+    item.page = info.pageUrl;
+    item.downloads = info.downloadCount;
+    // Horizon 注册表与 Modrinth 的项目 ID 不通用，安装要用搜索时的同一个源
+    item.source = (info.source == QStringLiteral("horizon")) ? QStringLiteral("horizon")
+                                                             : QStringLiteral("modrinth");
+
+    NotificationManager::showInfo(
+        this, kind == HorizonModsService::Kind::Modpack
+                  ? tr("正在通过 Horizon 官方启动器下载整合包…")
+                  : tr("正在通过 Horizon 官方启动器下载并安装…"));
+    HorizonModsService::instance()->install(item, kind, instanceId, world, item.source);
+}
+
+void MainWindow::installRustBlockBoxVersion(const ModInfo &info,
+                                            const ModVersionFile &versionFile,
+                                            ContentType type)
+{
+    if (versionFile.downloadUrl.isEmpty()) {
+        NotificationManager::showError(this, tr("%1 这个版本没有可用的下载链接").arg(info.name));
+        return;
+    }
+
+    HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+    QString instanceId = m_contentDownloadPage && m_contentDownloadPage->isRustMode()
+                             ? m_contentDownloadPage->rustInstanceId()
+                             : QString();
+    if (instanceId.isEmpty())
+        instanceId = manager->activeInstanceId();
+    if (instanceId.isEmpty()) {
+        NotificationManager::showInfo(this, tr("先在实例管理里选择一个 Rust 实例。"));
+        return;
+    }
+
+    HorizonMaintenance::ContentKind kind = HorizonMaintenance::ContentKind::Mod;
+    switch (type) {
+    case ContentType::Modpack:      kind = HorizonMaintenance::ContentKind::Mod; break;
+    case ContentType::Mod:          kind = HorizonMaintenance::ContentKind::Mod; break;
+    case ContentType::ResourcePack: kind = HorizonMaintenance::ContentKind::ResourcePack; break;
+    case ContentType::ShaderPack:   kind = HorizonMaintenance::ContentKind::ShaderPack; break;
+    case ContentType::DataPack:     kind = HorizonMaintenance::ContentKind::DataPack; break;
+    case ContentType::World:        kind = HorizonMaintenance::ContentKind::Mod; break;
+    }
+
+    // 数据包要装进某个存档；Horizon 官方安装也是同样的问法
+    QString world;
+    if (type == ContentType::DataPack) {
+        const QStringList worlds = HorizonMaintenance::worldNames(instanceId);
+        if (worlds.isEmpty()) {
+            NotificationManager::showInfo(this, tr("这个实例还没有存档；先创建一个世界再装数据包。"));
+            return;
+        }
+        bool ok = false;
+        world = AppInputDialog::getItem(this, tr("安装数据包"), tr("装进哪个存档"),
+                                        worlds, 0, false, &ok);
+        if (!ok || world.isEmpty())
+            return;
+    }
+
+    QString fileName = versionFile.fileName;
+    if (fileName.isEmpty()) {
+        fileName = info.name + (type == ContentType::Mod ? QStringLiteral(".jar")
+                                                         : QStringLiteral(".zip"));
+    }
+    fileName = Safety::safeFileName(fileName, QStringLiteral("resource.zip"));
+
+    const QString tempDir = QDir::tempPath() + QStringLiteral("/BlockBox/rust-resource");
+    QDir().mkpath(tempDir);
+    const QString tempPath = tempDir + QLatin1Char('/') + fileName;
+
+    NotificationManager::showInfo(
+        this, tr("正在下载方块盒子资源：%1 …").arg(info.name));
+
+    auto *net = new QNetworkAccessManager(this);
+    QNetworkRequest request{QUrl(ForumAccountService::instance()->absoluteUrl(versionFile.downloadUrl))};
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
+    request.setTransferTimeout(120000);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    auto *reply = net->get(request);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, net, tempPath, instanceId, kind, world, type, info]() {
+                reply->deleteLater();
+                net->deleteLater();
+                const QByteArray data = reply->readAll();
+                if (reply->error() != QNetworkReply::NoError || data.isEmpty()) {
+                    NotificationManager::showError(
+                        this, tr("%1 下载失败，请检查网络后再试").arg(info.name));
+                    return;
+                }
+                QFile file(tempPath);
+                if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()) {
+                    NotificationManager::showError(this, tr("资源文件写不进临时目录。"));
+                    return;
+                }
+                file.close();
+
+                QString installedPath;
+                if (type == ContentType::DataPack) {
+                    // 数据包按存档落盘：<存档>/datapacks，和游戏读取的位置一致
+                    const QString dir = HorizonPaths::savesDir(instanceId) + QLatin1Char('/')
+                                        + world + QStringLiteral("/datapacks");
+                    const QString target = dir + QLatin1Char('/') + QFileInfo(tempPath).fileName();
+                    const bool ready = QDir().mkpath(dir);
+                    if (ready && QFileInfo::exists(target))
+                        QFile::remove(target);
+                    if (!ready || !QFile::copy(tempPath, target)) {
+                        NotificationManager::showError(
+                            this, tr("数据包复制失败，检查存档目录权限与磁盘空间。"));
+                        QFile::remove(tempPath);
+                        return;
+                    }
+                    installedPath = target;
+                } else {
+                    QString error;
+                    if (!HorizonMaintenance::installContent(instanceId, kind, tempPath,
+                                                            &installedPath, &error)) {
+                        NotificationManager::showError(
+                            this, tr("安装失败：%1").arg(error));
+                        QFile::remove(tempPath);
+                        return;
+                    }
+                }
+                QFile::remove(tempPath);
+                NotificationManager::showSuccess(
+                    this, tr("已安装到 Rust 实例：%1").arg(QFileInfo(installedPath).fileName()));
+            });
+}
+
+void MainWindow::showRustContentDetailPage(const ModInfo &info, ContentType type)
+{
+    ContentTypeConfig config = ContentTypeConfig::getConfig(type);
+
+    if (m_contentDetailPage) {
+        m_stackedWidget->removeWidget(m_contentDetailPage);
+        m_contentDetailPage->deleteLater();
+        m_contentDetailPage = nullptr;
+    }
+
+    m_contentDetailPage = new ContentDetailPage(type, this);
+    m_stackedWidget->addWidget(m_contentDetailPage);
+    m_stackedWidget->setCurrentWidget(m_contentDetailPage);
+
+    setSideBarVisible(true);
+    m_topBar->setTitle(tr("资源>%1>%2").arg(config.displayName, info.name));
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this,
+            [this, type]() { showContentDownloadPage(type); });
+
+    m_contentDetailPage->setModInfo(info);
+
+    connect(m_contentDetailPage, &ContentDetailPage::downloadRequested, this,
+            [this, type](const ModInfo &modInfo, const ModVersionFile &versionFile) {
+                installRustBlockBoxVersion(modInfo, versionFile, type);
+            });
+    connect(m_contentDetailPage, &ContentDetailPage::installLatestRequested, this,
+            [this, type](const ModInfo &modInfo) {
+                if (modInfo.versionFiles.isEmpty())
+                    return;
+                bool fallback = false;
+                const ModVersionFile latest =
+                    pickLatestRelease(modInfo.versionFiles, QString(), QString(), &fallback);
+                installRustBlockBoxVersion(modInfo, latest, type);
+            });
+    connect(m_contentDetailPage, &ContentDetailPage::backToListRequested, this,
+            [this, type]() { showContentDownloadPage(type); });
+    connect(m_contentDetailPage, &ContentDetailPage::contentClicked, this,
+            [this, type](const ModInfo &modInfo) {
+                if (modInfo.source == QStringLiteral("blockbox"))
+                    showRustContentDetailPage(modInfo, type);
+                else if (!modInfo.pageUrl.isEmpty())
+                    QDesktopServices::openUrl(QUrl(modInfo.pageUrl));
+            });
+    connect(m_contentDetailPage, &ContentDetailPage::askAiRequested,
+            this, &MainWindow::openAiChatWithReference);
+
+    if (m_pageAnimator)
+        m_pageAnimator->animateToWidget(m_contentDetailPage);
 }
 
 void MainWindow::showContentDetailPage(const ModInfo &info, ContentType type,
@@ -5705,7 +6560,7 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
 
     auto *taskManager = DownloadTaskManager::instance();
     const QString taskId = taskManager->addTaskWithType(
-        modInfo.name, QString(), QString(), QStringList(), TaskType::ContentDownload);
+        modInfo.name, QString(), QString(), QStringList(), TaskType::ModpackInstall);
     taskManager->updateTaskStatus(taskId, DownloadTaskStatus::Downloading,
                                   tr("下载整合包: ") + modInfo.name);
     taskManager->updateTaskCurrentFile(taskId, fileName);
@@ -5788,6 +6643,16 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
                                                                            : modInfo.name;
             const QString instanceName = uniqueInstanceName(gameRoot, preferredName);
 
+            // 版本 / 加载器这时才知道：补进任务里，详情页的元信息与阶段步条跟着变
+            QStringList loaderTags;
+            if (!info.loaderType.trimmed().isEmpty())
+            {
+                loaderTags << (info.loaderVersion.trimmed().isEmpty()
+                                   ? info.loaderType
+                                   : QStringLiteral("%1 %2").arg(info.loaderType, info.loaderVersion));
+            }
+            manager->updateTaskMeta(taskId, info.gameVersion, loaderTags);
+
             auto *importer = new modpack::ModpackImporter(this);
             importer->setModpackInfo(info);
             importer->setZipFilePath(zipPath);
@@ -5808,6 +6673,9 @@ void MainWindow::installOnlineModpack(const ModInfo &modInfo, const ModVersionFi
                 tasks->unbindTaskController(taskId);
                 if (importer->wasSuccessful())
                 {
+                    // 实例目录可能落在加载器版本目录下，以导入器实际落点为准
+                    tasks->updateTaskMeta(taskId, QString(), QStringList(),
+                                          importer->installedInstancePath());
                     tasks->updateTaskStage(taskId, DownloadStage::Completed, 100);
                     tasks->updateTaskProgressPercent(taskId, 100);
                     tasks->updateTaskStatus(taskId, DownloadTaskStatus::Completed,
@@ -5906,12 +6774,8 @@ void MainWindow::onContentDownloadRequested(const ModInfo &modInfo, const ModVer
     QDir().mkpath(destDir);
 
     QString instanceName = QFileInfo(instancePath).fileName();
-    QString taskId = DownloadTaskManager::instance()->addTask(
-        instanceName, instancePath, QString(), QStringList());
-    DownloadTaskManager::instance()->updateTaskStatus(
-        taskId, DownloadTaskStatus::Downloading, tr("下载%1: ").arg(config.displayName) + modInfo.name);
-    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, fileName);
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
+    QString taskId = DownloadTaskManager::instance()->addContentTask(
+        instanceName, instancePath, config.displayName, modInfo.name, fileName);
 
     // For worlds, use ContentDownloader to handle extraction
     if (contentType == ContentType::World)
@@ -6024,12 +6888,10 @@ void MainWindow::onContentConvertRequested(const ModInfo &modInfo, const ModVers
     QDir().mkpath(destDir);
 
     QString instanceName = QFileInfo(instancePath).fileName();
-    QString taskId = DownloadTaskManager::instance()->addTask(
-        instanceName, instancePath, QString(), QStringList());
+    QString taskId = DownloadTaskManager::instance()->addContentTask(
+        instanceName, instancePath, config.displayName, modInfo.name, fileName);
     DownloadTaskManager::instance()->updateTaskStatus(
         taskId, DownloadTaskStatus::Downloading, tr("转换%1: ").arg(config.displayName) + modInfo.name);
-    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, fileName);
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
 
     // 下载完成后删掉旧版本文件（含 .disabled 残留），完成版本转换
     auto removeOldFiles = [destPath](const QStringList &oldFiles) {
@@ -6177,8 +7039,13 @@ void MainWindow::onCardDownloadRequested(const ModInfo &modInfo, ContentType con
     const bool isModpack = (contentType == ContentType::Modpack);
     if (depth == 0)
     {
-        m_cardDownloadVisited.clear();
-        m_cardDownloadDetailTried.clear();
+        // 购物车批量下载时由 onCartBatchDownloadRequested 统一维护去重集合，
+        // 每个根资源进来都重置会把前面已处理的前置忘掉
+        if (!m_cartBatchInProgress)
+        {
+            m_cardDownloadVisited.clear();
+            m_cardDownloadDetailTried.clear();
+        }
         // 调用方未指定目标时，按当前实例的游戏版本/加载器挑选兼容版本
         if (targetGameVersion.isEmpty())
             targetGameVersion = m_currentInstanceVersion;
@@ -6285,6 +7152,24 @@ void MainWindow::onCardDownloadRequested(const ModInfo &modInfo, ContentType con
             });
             api->fetchModDetail(modInfo.id);
         }
+        else if (modInfo.source == QStringLiteral("blockbox"))
+        {
+            // 方块盒子源：从论坛资源接口补全版本后继续「一键安装」
+            const int resourceId = modInfo.id.toInt();
+            ForumContentService::instance()->fetchForumResource(
+                resourceId,
+                [this, contentType, depth, modInfo, targetGameVersion, targetLoader](
+                    const ForumResourceInfo &resource) {
+                    ModInfo merged = forumResourceToModInfo(resource, true);
+                    if (merged.name.isEmpty())
+                        merged.name = modInfo.name;
+                    onCardDownloadRequested(merged, contentType, depth, targetGameVersion, targetLoader);
+                },
+                [this, modInfo](const QString &err, int) {
+                    NotificationManager::showError(
+                        this, tr("获取 %1 详情失败: %2").arg(modInfo.name, err));
+                });
+        }
         else
         {
             NotificationManager::showError(this,
@@ -6373,6 +7258,77 @@ void MainWindow::onCardDownloadRequested(const ModInfo &modInfo, ContentType con
         depInfo.name = tr("前置: %1").arg(dep.name);
         onCardDownloadRequested(depInfo, contentType, depth + 1, targetGameVersion, targetLoader);
     }
+}
+
+void MainWindow::showContentCartDialog()
+{
+    ContentCartDialog dlg(this);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    onCartBatchDownloadRequested(dlg.selectedItems());
+}
+
+void MainWindow::onCartBatchDownloadRequested(const QList<CartItem> &items)
+{
+    if (items.isEmpty())
+        return;
+
+    // 整合包会装成独立的新实例，不需要已经选好下载实例；
+    // 其余资源都要落到某个实例的对应文件夹里
+    bool needsInstance = false;
+    for (const CartItem &item : items)
+    {
+        if (item.contentType != ContentType::Modpack)
+        {
+            needsInstance = true;
+            break;
+        }
+    }
+    if (needsInstance && m_currentInstancePath.isEmpty())
+    {
+        NotificationManager::showError(this,
+            tr("请先选择下载实例：用顶部实例按钮或资源页的「下载实例」下拉选择"));
+        return;
+    }
+
+    m_cartDownloadQueue = items;
+    m_cartBatchInProgress = true;
+    m_cardDownloadVisited.clear();
+    m_cardDownloadDetailTried.clear();
+
+    // 勾选的资源已进入下载流程，从购物车里拿走（没勾的继续留着）
+    for (const CartItem &item : items)
+        CartManager::instance()->removeItem(item.info.source, item.info.id);
+
+    NotificationManager::showInfo(this,
+        tr("已提交 %1 个资源的下载任务，进度可以在任务栏里看").arg(items.size()));
+
+    QTimer::singleShot(0, this, &MainWindow::processNextCartDownload);
+}
+
+void MainWindow::processNextCartDownload()
+{
+    if (m_cartDownloadQueue.isEmpty())
+    {
+        m_cartBatchInProgress = false;
+        return;
+    }
+
+    const CartItem item = m_cartDownloadQueue.takeFirst();
+    // 与列表页「一键下载」一致：按当前实例的版本 / 加载器挑兼容的最新正式版；
+    // 整合包内部会忽略这两个参数（它有自己的版本与加载器）
+    onCardDownloadRequested(item.info, item.contentType, 0,
+                            m_currentInstanceVersion, m_currentInstanceLoader);
+
+    if (m_cartDownloadQueue.isEmpty())
+    {
+        m_cartBatchInProgress = false;
+        return;
+    }
+    // 隔开一点再处理下一个：每个资源都要先拉一次详情，太密会同时打满请求，
+    // 也避免多个根资源的「前置去重」互相打断
+    QTimer::singleShot(700, this, &MainWindow::processNextCartDownload);
 }
 
 namespace {

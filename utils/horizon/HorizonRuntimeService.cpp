@@ -25,9 +25,6 @@
 
 namespace {
 
-const char *kReleasesPageUrl = "https://playhorizon.dev/releases";
-const char *kReleasesJsonUrl = "https://dl.playhorizon.dev/releases.json";
-
 QNetworkRequest makeRequest(const QUrl &url)
 {
     QNetworkRequest request(url);
@@ -56,6 +53,9 @@ HorizonRuntimeService::HorizonRuntimeService(QObject *parent)
 {
     connect(m_download, &HorizonDownload::progress, this, &HorizonRuntimeService::onDownloadProgress);
     connect(m_download, &HorizonDownload::finished, this, &HorizonRuntimeService::onDownloadFinished);
+    connect(m_download, &HorizonDownload::sourceChanged, this, [this](const QString &url) {
+        emit logLine(tr("方块盒子镜像不可用，改用：%1").arg(url));
+    });
 }
 
 bool HorizonRuntimeService::isBusy() const
@@ -179,8 +179,14 @@ void HorizonRuntimeService::fetchLatest()
     m_fetchingLatest = true;
     m_latestError.clear();
 
-    m_phase = Phase::Page;
-    m_reply = m_manager->get(makeRequest(QUrl(QString::fromLatin1(kReleasesPageUrl))));
+    // 官方页面只认 playhorizon.dev；用户换了镜像时直接走镜像的 releases.json，
+    // 不再先去撞一个很可能是墙外/不可达的网页。
+    const bool customMirror =
+        HorizonPaths::mirrorBase() != QStringLiteral("https://dl.playhorizon.dev");
+    m_phase = customMirror ? Phase::Json : Phase::Page;
+    const QUrl url(customMirror ? HorizonPaths::releasesJsonUrl()
+                                : HorizonPaths::releasesPageUrl());
+    m_reply = m_manager->get(makeRequest(url));
     connect(m_reply, &QNetworkReply::finished, this, &HorizonRuntimeService::onNetworkFinished);
 }
 
@@ -205,7 +211,7 @@ void HorizonRuntimeService::onNetworkFinished()
         if (phase == Phase::Page) {
             // 官网打不开时退回 GitHub 风格的 release 列表
             m_phase = Phase::Json;
-            m_reply = m_manager->get(makeRequest(QUrl(QString::fromLatin1(kReleasesJsonUrl))));
+            m_reply = m_manager->get(makeRequest(QUrl(HorizonPaths::releasesJsonUrl())));
             connect(m_reply, &QNetworkReply::finished, this, &HorizonRuntimeService::onNetworkFinished);
             return;
         }
@@ -251,8 +257,8 @@ void HorizonRuntimeService::parseReleasesPage(const QByteArray &html)
         QString version = match.captured(1);
         version.remove(QStringLiteral("launcher%40"));
 
-        const QString url = QStringLiteral("https://dl.playhorizon.dev/%1/%2")
-                                .arg(match.captured(1), file);
+        const QString url = HorizonPaths::mirrorBase() + QLatin1Char('/')
+                            + match.captured(1) + QLatin1Char('/') + file;
         const QString sumsUrl = url.left(url.lastIndexOf(QLatin1Char('/')) + 1) + QStringLiteral("SHA256SUMS");
 
         m_latestVersion = version;
@@ -264,7 +270,7 @@ void HorizonRuntimeService::parseReleasesPage(const QByteArray &html)
 
     // 页面上没有本平台的包：退回 release 列表再试一次
     m_phase = Phase::Json;
-    m_reply = m_manager->get(makeRequest(QUrl(QString::fromLatin1(kReleasesJsonUrl))));
+    m_reply = m_manager->get(makeRequest(QUrl(HorizonPaths::releasesJsonUrl())));
     connect(m_reply, &QNetworkReply::finished, this, &HorizonRuntimeService::onNetworkFinished);
 }
 
@@ -435,7 +441,8 @@ void HorizonRuntimeService::beginDownload()
     const QString dest = HorizonPaths::downloadsRoot() + QLatin1Char('/') + fileName;
 
     emit installProgress(tr("下载运行时"), 0);
-    m_download->start(m_latestUrl, dest, m_latestSha);
+    // 方块盒子镜像优先，失败自动回退到官方源
+    m_download->start(HorizonPaths::downloadCandidates(m_latestUrl), dest, m_latestSha);
 }
 
 void HorizonRuntimeService::onDownloadProgress(qint64 received, qint64 total)
@@ -542,10 +549,14 @@ void HorizonRuntimeService::abortInstall()
 {
     if (m_download->isRunning())
         m_download->abort();
-    if (m_reply) {
-        m_reply->abort();
-        m_reply->deleteLater();
-        m_reply = nullptr;
+
+    // 先摘掉 m_reply 再 abort：abort() 会同步发出 finished，onNetworkFinished
+    // 里也会把 m_reply 清空，回头再解引用就成空指针了
+    QNetworkReply *reply = m_reply;
+    m_reply = nullptr;
+    if (reply) {
+        reply->abort();
+        reply->deleteLater();
     }
     m_phase = Phase::Idle;
     m_fetchingLatest = false;

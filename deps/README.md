@@ -28,7 +28,7 @@
 | --- | --- |
 | `id` | 依赖唯一标识，同时作为安装目录名，只能用字母、数字和 `-` |
 | `name` | 显示名称 |
-| `kind` | `java` 表示装到 Java 运行目录（启动器会自动扫描到），`runtime` 表示装到通用运行库目录 |
+| `kind` | `java` 表示装到 Java 运行目录（启动器会自动扫描到），`graphics` 表示图形层包（安卓），`runtime` 表示装到通用运行库目录 |
 | `version` | 最新版本号，客户端用它和本地已安装版本比较 |
 | `required` | 是否必需依赖（仅用于展示上的强调） |
 | `available` | 有没有可下载的包。**没准备好包时必须写 `false`**，客户端会把该项显示成「官方包尚未发布」并不提供安装按钮；不写默认 `true` |
@@ -43,6 +43,8 @@
 
 - `kind: "java"` → `<应用内部目录>/BlockBox/java/<id>`，启动器扫描 Java 时会把这里每个
   子目录都当作候选运行时（要求存在 `bin/java`）。
+- `kind: "graphics"` → `<应用内部目录>/BlockBox/graphics/<id>`，启用后会优先于安装包里
+  内置的那套图形层（见下面「安卓图形层」）。
 - `kind: "runtime"` → `<应用内部目录>/BlockBox/runtime/<id>`。
 
 > **安卓必须装内部目录**（`/data/user/0/<包名>/files`）：放 `/storage/emulated/0`
@@ -65,15 +67,30 @@
 打包工具：鸿蒙用 `deps/pack_harmony_jdk.ps1`，安卓用 `deps/pack_android_jre.ps1`
 （都只认 `.tar.gz` / `.zip`，启动器自带的解压没有 xz 支持）。
 
+## 安卓图形层
+
+安卓没有桌面 OpenGL，Java 版要靠一层「图形层」才能出画面，它由三部分组成：
+
+| 部分 | 文件 | 说明 |
+| --- | --- | --- |
+| 窗口层 | `libglfw.so` | LWJGL 的 GLFW 绑定只认这个名字；源码与鸿蒙版共用 `harmony/glfw/src/bb_glfw.cpp`，安卓后端画在启动器给的 SurfaceView 上 |
+| GL 翻译层 | `libng_gl4es.so`（GL4ES）/ `libMobileGlues.so`（MobileGlues） | 把电脑版 OpenGL 翻译成手机的 OpenGL ES；1.17 起必须 MobileGlues |
+| LWJGL 原生库 | `liblwjgl*.so`、`libopenal.so` | 游戏引擎自己的 native 库 |
+
+- 这套库随安装包内置（`BlockBox.pro` 的 `ANDROID_EXTRA_LIBS`），用户装好启动器就能启动游戏，
+  不需要单独下载。
+- 想换 / 升级图形层时，用 `deps/pack_android_graphics.ps1` 打包，上传到
+  GitHub Releases 后把 `android-runtime.json` 里对应项的 `available` 改成 `true`，
+  用户在「设置 → 图形层」里就能看到更新。
+- 重新编窗口层：`pwsh -File android/glfw/build-glfw-so.ps1 -Abi all`（需要 NDK）。
+- 用户可选的渲染层与画面参数在「设置 → 图形层」，存于 `mobile/graphics/*`，
+  启动时由 `utils/android/AndroidGraphicsLayer` 换算成 JVM 参数与 gl4es 环境变量。
+
 ## 已知限制
 
 - **安卓**：不能 exec 应用数据目录里的二进制（Android 10+ 的 W^X 限制），所以走的是
   **进程内 JVM**——dlopen `lib/jvm` 的 `libjvm.so` + `JNI_CreateJavaVM`，实现在
   `utils/harmony/HarmonyJvmHost.cpp`（鸿蒙与安卓共用）。这条路已在 HONOR X10
   （Android 10 / arm64-v8a）真机上验证：`java.version = 1.8.0_272`、`os.arch = aarch64`。
-- **还差的一块：图形层**。MC 需要 GLFW 窗口 + 桌面 OpenGL 3.x，安卓只有 GLES；
-  要把画布从启动器窗口交给游戏，还需要一套 EGL 版 GLFW（glfw-boat）、GL 翻译层
-  （gl4es / MobileGlues）和 LWJGL3 的安卓原生库。所以清单里运行时可以先放出来，
-  但「点启动真进游戏」还要等这一层接通。
 - **鸿蒙**是 OpenHarmony 的 musl 环境，必须使用专门构建的 ohos JDK，不能直接用安卓或桌面 Linux 的 JDK。
 

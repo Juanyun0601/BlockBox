@@ -16,7 +16,6 @@
 #include "components/ForumPostBrowser.h"
 #include "components/MasonryContentCard.h"
 #include "components/PlayerCountChart.h"
-#include "components/QuizDialog.h"
 #include "components/ShareToFriendDialog.h"
 #include "layouts/FlowLayout.h"
 #include "utils/ForumAccountService.h"
@@ -575,7 +574,7 @@ MultiplayerLobbyDetailPage::MultiplayerLobbyDetailPage(QWidget *parent)
     connect(ThemeManager::instance(), &ThemeManager::themeChanged,
             this, [this](ThemeManager::ThemeType) { applyStyle(); });
 
-    // 登录 / 换账号 / 答题通过后，评论输入区和「删除」按钮都要跟着变
+    // 登录 / 换账号后，评论输入区和「删除」按钮都要跟着变
     connect(ForumAccountService::instance(), &ForumAccountService::userChanged, this,
             [this](const ForumUser &) {
                 m_commentComposerState.clear();
@@ -774,7 +773,7 @@ void MultiplayerLobbyDetailPage::buildUi()
 
     commentsLayout->addWidget(makeInfoDivider(m_commentsCard));
 
-    // 输入区按登录 / 答题状态重建，放在固定的宿主里
+    // 输入区按登录状态重建，放在固定的宿主里
     m_commentComposerHost = new QWidget(m_commentsCard);
     m_commentComposerLayout = new QVBoxLayout(m_commentComposerHost);
     m_commentComposerLayout->setContentsMargins(0, 0, 0, 0);
@@ -2107,12 +2106,10 @@ void MultiplayerLobbyDetailPage::updateCommentComposer()
 
     auto *account = ForumAccountService::instance();
     const bool loggedIn = account->isLoggedIn();
-    const bool quizPassed = account->hasPassedQuiz();
-    const QString state = QStringLiteral("%1|%2|%3|%4")
+    const QString state = QStringLiteral("%1|%2|%3")
                               .arg(m_room.isOnline() ? 1 : 0)
                               .arg(m_commentsUnavailable ? 1 : 0)
-                              .arg(loggedIn ? 1 : 0)
-                              .arg(quizPassed ? 1 : 0);
+                              .arg(loggedIn ? 1 : 0);
     if (state == m_commentComposerState)
     {
         // 状态没变：别重建输入框，只把字数 / 按钮同步一下
@@ -2159,12 +2156,6 @@ void MultiplayerLobbyDetailPage::updateCommentComposer()
     {
         addHint(tr("登录论坛账号后，就能在这里给房主留言：问版本、约时间、提醒缺哪个模组。"));
         addAction(tr("登录 / 注册"), [this]() { emit loginRequested(); });
-        return;
-    }
-    if (!quizPassed)
-    {
-        addHint(tr("评论前需要先通过入站答题，成绩会记在你的账号上，网页论坛同样生效。"));
-        addAction(tr("去答题"), [this]() { openQuizDialog(); });
         return;
     }
 
@@ -2259,11 +2250,6 @@ void MultiplayerLobbyDetailPage::submitComment()
         emit loginRequested();
         return;
     }
-    if (!account->hasPassedQuiz())
-    {
-        openQuizDialog();
-        return;
-    }
 
     const QString content = m_commentEdit->toPlainText().trimmed();
     if (content.isEmpty())
@@ -2345,20 +2331,6 @@ void MultiplayerLobbyDetailPage::setCommentStatus(const QString &text, bool erro
         m_commentStatus->style()->unpolish(m_commentStatus);
         m_commentStatus->style()->polish(m_commentStatus);
     }
-}
-
-void MultiplayerLobbyDetailPage::openQuizDialog()
-{
-    QWidget *host = window();
-    QuizDialog dialog(host);
-    connect(&dialog, &QuizDialog::loginRequested, this,
-            &MultiplayerLobbyDetailPage::loginRequested);
-    dialog.exec();
-    // 通过后 userChanged 会带动输入区重建；这里再兜一次
-    m_commentComposerState.clear();
-    updateCommentComposer();
-    if (m_room.id > 0)
-        requestComments();
 }
 
 void MultiplayerLobbyDetailPage::showEvent(QShowEvent *event)

@@ -9,21 +9,28 @@
 
 #include <QComboBox>
 #include <QColor>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHideEvent>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPair>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShortcut>
+#include <QShowEvent>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -35,10 +42,10 @@
 #include "components/ForumTagEditor.h"
 #include "components/MasonryContentCard.h"
 #include "components/PublishKit.h"
-#include "components/QuizDialog.h"
 #include "components/CommunityAgreementDialog.h"
 #include "utils/CommandAssistant/LitematicReader.h"
 #include "utils/ForumAccountService.h"
+#include "utils/ForumDraftStore.h"
 #include "utils/ForumImageStore.h"
 #include "utils/ForumLobbyService.h"
 #include "utils/plugin/PluginManager.h"
@@ -93,6 +100,25 @@ const QStringList kAttachmentExtensions = {
     QStringLiteral("mp3"), QStringLiteral("wav"), QStringLiteral("ogg"),
 };
 
+/** 资源分享板块：模组 / 资源包 / 光影包 / 数据包 固定发到这里 */
+constexpr auto kResourceShareBoardSlug = "resource-share";
+/** 服务端 maxResourceBytes：资源文件单个上限 300 MB */
+constexpr qint64 kMaxResourceBytes = 300 * 1024 * 1024;
+
+/** 四种方块盒子资源分类的展示名（资源文件卡片 / 发布按钮用） */
+QString forumResourceKindName(const QString &slug)
+{
+    if (slug == QLatin1String("mod"))
+        return QObject::tr("模组");
+    if (slug == QLatin1String("resourcepack"))
+        return QObject::tr("资源包");
+    if (slug == QLatin1String("shader"))
+        return QObject::tr("光影包");
+    if (slug == QLatin1String("datapack"))
+        return QObject::tr("数据包");
+    return QString();
+}
+
 /** 论坛热门标签缓存：发布页反复打开时只拉一次，失败也不反复打扰论坛 */
 QVector<QPair<QString, int>> s_popularTags;
 bool s_popularTagsRequested = false;
@@ -144,30 +170,40 @@ void ForumComposerPage::buildUi()
     loginLayout->addWidget(loginButton, 0, Qt::AlignHCenter);
     layout->addWidget(m_loginHost);
 
-    // ── 未答题态（答题和账号绑定，通过后才能发帖） ──
-    m_quizHost = new QWidget(content);
-    m_quizHost->setAttribute(Qt::WA_StyledBackground, false);
-    auto *quizLayout = new QVBoxLayout(m_quizHost);
-    quizLayout->setContentsMargins(0, 60, 0, 60);
-    quizLayout->setSpacing(12);
-    auto *quizHint = new QLabel(tr("通过入站答题后就可以发帖了，成绩会记在你的账号上"), m_quizHost);
-    quizHint->setObjectName(QStringLiteral("forumStatus"));
-    quizHint->setAlignment(Qt::AlignCenter);
-    quizLayout->addWidget(quizHint);
-    auto *quizButton = new QPushButton(tr("去答题"), m_quizHost);
-    quizButton->setObjectName(QStringLiteral("forumPrimaryButton"));
-    quizButton->setCursor(Qt::PointingHandCursor);
-    quizButton->setFixedHeight(34);
-    connect(quizButton, &QPushButton::clicked, this, &ForumComposerPage::openQuizDialog);
-    quizLayout->addWidget(quizButton, 0, Qt::AlignHCenter);
-    layout->addWidget(m_quizHost);
-
     // ── 表单态 ──
     m_formHost = new QWidget(content);
     m_formHost->setAttribute(Qt::WA_StyledBackground, false);
     auto *formLayout = new QVBoxLayout(m_formHost);
     formLayout->setContentsMargins(0, 0, 0, 0);
     formLayout->setSpacing(10);
+
+    // ── 草稿提示条：上次写了一半没发出去时出现，点一下就能接着写 ──
+    m_draftBanner = ForumKit::makeCard(m_formHost);
+    auto *draftLayout = new QHBoxLayout(m_draftBanner);
+    draftLayout->setContentsMargins(16, 10, 12, 10);
+    draftLayout->setSpacing(10);
+    m_draftBannerLabel = new QLabel(m_draftBanner);
+    m_draftBannerLabel->setObjectName(QStringLiteral("forumStatus"));
+    m_draftBannerLabel->setWordWrap(true);
+    draftLayout->addWidget(m_draftBannerLabel, 1);
+    m_draftRestoreButton = new QPushButton(tr("继续编辑"), m_draftBanner);
+    m_draftRestoreButton->setObjectName(QStringLiteral("forumPrimaryButton"));
+    m_draftRestoreButton->setCursor(Qt::PointingHandCursor);
+    m_draftRestoreButton->setFixedHeight(28);
+    m_draftRestoreButton->setToolTip(tr("把上次存下的内容填回表单，接着往下写"));
+    connect(m_draftRestoreButton, &QPushButton::clicked, this,
+            &ForumComposerPage::restoreDraft);
+    draftLayout->addWidget(m_draftRestoreButton);
+    m_draftDiscardButton = new QPushButton(tr("不要了"), m_draftBanner);
+    m_draftDiscardButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_draftDiscardButton->setCursor(Qt::PointingHandCursor);
+    m_draftDiscardButton->setFixedHeight(28);
+    m_draftDiscardButton->setToolTip(tr("删掉这份草稿，重新写一份"));
+    connect(m_draftDiscardButton, &QPushButton::clicked, this,
+            &ForumComposerPage::discardDraft);
+    draftLayout->addWidget(m_draftDiscardButton);
+    m_draftBanner->setVisible(false);
+    formLayout->addWidget(m_draftBanner);
 
     // ── 顶部「帖子 / 资源 / 教程」切换（分段控件，与登录方式切换同款样式） ──
     m_modeBar = new QWidget(m_formHost);
@@ -265,6 +301,10 @@ void ForumComposerPage::buildUi()
 
     // 分类清单：以后加新资源分类，往这里补一条即可（slug 与 PublishKit::ResourceKind 对齐）
     const QVector<QPair<QString, QString>> resourceKinds = {
+        { QStringLiteral("mod"), tr("模组") },
+        { QStringLiteral("resourcepack"), tr("资源包") },
+        { QStringLiteral("shader"), tr("光影包") },
+        { QStringLiteral("datapack"), tr("数据包") },
         { QStringLiteral("plugin"), tr("插件") },
         { QStringLiteral("schematic"), tr("投影") },
     };
@@ -288,7 +328,8 @@ void ForumComposerPage::buildUi()
     kindRowLayout->addWidget(kindChipsHost);
 
     auto *kindHint = new QLabel(
-        tr("插件帖发到「插件分享」板块、投影帖发到「投影分享」板块：上传对应文件，填好标题和正文就能发布"),
+        tr("模组 / 资源包 / 光影包 / 数据包发到「资源分享」板块，和 Modrinth 一样填简介、分类、许可证与版本信息；"
+           "插件帖发到「插件分享」板块、投影帖发到「投影分享」板块"),
         m_kindRow);
     kindHint->setObjectName(QStringLiteral("forumMuted"));
     kindHint->setWordWrap(true);
@@ -510,6 +551,160 @@ void ForumComposerPage::buildUi()
     m_schematicCard->setVisible(false);
     cardLayout->addWidget(m_schematicCard);
 
+    // ── 资源文件卡片（资源模式的模组 / 资源包 / 光影包 / 数据包才显示） ──
+    m_resourceFileCard = ForumKit::makeCard(formCard);
+    auto *resourceFileLayout = new QHBoxLayout(m_resourceFileCard);
+    resourceFileLayout->setContentsMargins(12, 10, 12, 10);
+    resourceFileLayout->setSpacing(10);
+    auto *resourceFileIcon = new QLabel(QStringLiteral("📦"), m_resourceFileCard);
+    resourceFileIcon->setFixedSize(40, 40);
+    resourceFileIcon->setAlignment(Qt::AlignCenter);
+    resourceFileIcon->setStyleSheet(QStringLiteral(
+        "background:@BG_MUTED@;border:1px solid @BORDER@;border-radius:8px;font-size:20px;"));
+    resourceFileLayout->addWidget(resourceFileIcon);
+    auto *resourceFileTextLayout = new QVBoxLayout();
+    resourceFileTextLayout->setSpacing(2);
+    m_resourceFileNameLabel = new QLabel(m_resourceFileCard);
+    m_resourceFileNameLabel->setObjectName(QStringLiteral("forumStatus"));
+    m_resourceFileNameLabel->setWordWrap(true);
+    resourceFileTextLayout->addWidget(m_resourceFileNameLabel);
+    m_resourceFileMetaLabel = new QLabel(m_resourceFileCard);
+    m_resourceFileMetaLabel->setObjectName(QStringLiteral("forumStatus"));
+    m_resourceFileMetaLabel->setWordWrap(true);
+    resourceFileTextLayout->addWidget(m_resourceFileMetaLabel);
+    m_resourceFileHintLabel = new QLabel(m_resourceFileCard);
+    m_resourceFileHintLabel->setObjectName(QStringLiteral("forumStatus"));
+    m_resourceFileHintLabel->setWordWrap(true);
+    resourceFileTextLayout->addWidget(m_resourceFileHintLabel);
+    resourceFileLayout->addLayout(resourceFileTextLayout, 1);
+    m_resourceFileRemoveButton = new QPushButton(tr("移除"), m_resourceFileCard);
+    m_resourceFileRemoveButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_resourceFileRemoveButton->setCursor(Qt::PointingHandCursor);
+    m_resourceFileRemoveButton->setFixedHeight(26);
+    connect(m_resourceFileRemoveButton, &QPushButton::clicked,
+            this, &ForumComposerPage::clearResourceFile);
+    resourceFileLayout->addWidget(m_resourceFileRemoveButton);
+    m_resourceFileAddButton = new QPushButton(tr("选择文件…"), m_resourceFileCard);
+    m_resourceFileAddButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_resourceFileAddButton->setCursor(Qt::PointingHandCursor);
+    m_resourceFileAddButton->setFixedHeight(26);
+    connect(m_resourceFileAddButton, &QPushButton::clicked,
+            this, &ForumComposerPage::pickResourceFile);
+    resourceFileLayout->addWidget(m_resourceFileAddButton);
+    m_resourceFileCard->setVisible(false);
+    cardLayout->addWidget(m_resourceFileCard);
+
+    // ── 资源信息卡片：字段与 Modrinth 的项目 + 版本对齐 ──
+    m_resourceMetaCard = ForumKit::makeCard(formCard);
+    auto *metaLayout = new QVBoxLayout(m_resourceMetaCard);
+    metaLayout->setContentsMargins(12, 10, 12, 10);
+    metaLayout->setSpacing(8);
+    auto *metaTitle = new QLabel(tr("资源信息"), m_resourceMetaCard);
+    metaTitle->setObjectName(QStringLiteral("forumSectionTitle"));
+    metaLayout->addWidget(metaTitle);
+
+    m_resourceSummaryEdit = new QLineEdit(m_resourceMetaCard);
+    m_resourceSummaryEdit->setObjectName(QStringLiteral("forumField"));
+    m_resourceSummaryEdit->setPlaceholderText(tr("一句话简介，资源列表卡片上会显示（可空）"));
+    m_resourceSummaryEdit->setMaxLength(200);
+    metaLayout->addWidget(m_resourceSummaryEdit);
+
+    auto *metaRow1 = new QHBoxLayout();
+    metaRow1->setContentsMargins(0, 0, 0, 0);
+    metaRow1->setSpacing(8);
+    m_resourceCategoriesEdit = new QLineEdit(m_resourceMetaCard);
+    m_resourceCategoriesEdit->setObjectName(QStringLiteral("forumField"));
+    m_resourceCategoriesEdit->setPlaceholderText(tr("分类，用逗号分隔，如：冒险, 装饰（最多 8 个）"));
+    metaRow1->addWidget(m_resourceCategoriesEdit, 1);
+    m_resourceLicenseEdit = new QLineEdit(m_resourceMetaCard);
+    m_resourceLicenseEdit->setObjectName(QStringLiteral("forumField"));
+    m_resourceLicenseEdit->setPlaceholderText(tr("许可证，如 MIT（可空）"));
+    m_resourceLicenseEdit->setMaxLength(40);
+    metaRow1->addWidget(m_resourceLicenseEdit, 1);
+    metaLayout->addLayout(metaRow1);
+
+    auto *versionRow = new QHBoxLayout();
+    versionRow->setContentsMargins(0, 0, 0, 0);
+    versionRow->setSpacing(8);
+    m_resourceVersionEdit = new QLineEdit(m_resourceMetaCard);
+    m_resourceVersionEdit->setObjectName(QStringLiteral("forumField"));
+    m_resourceVersionEdit->setPlaceholderText(tr("版本号，如 1.2.0（必填）"));
+    m_resourceVersionEdit->setMaxLength(40);
+    versionRow->addWidget(m_resourceVersionEdit, 1);
+    m_resourceReleaseTypeCombo = new QComboBox(m_resourceMetaCard);
+    m_resourceReleaseTypeCombo->setObjectName(QStringLiteral("forumField"));
+    m_resourceReleaseTypeCombo->addItem(tr("正式版"), QStringLiteral("release"));
+    m_resourceReleaseTypeCombo->addItem(tr("测试版"), QStringLiteral("beta"));
+    m_resourceReleaseTypeCombo->addItem(tr("快照 / Alpha"), QStringLiteral("alpha"));
+    m_resourceReleaseTypeCombo->setFixedHeight(36);
+    versionRow->addWidget(m_resourceReleaseTypeCombo);
+    metaLayout->addLayout(versionRow);
+
+    m_resourceGameVersionsEdit = new QLineEdit(m_resourceMetaCard);
+    m_resourceGameVersionsEdit->setObjectName(QStringLiteral("forumField"));
+    m_resourceGameVersionsEdit->setPlaceholderText(
+        tr("支持的游戏版本，用逗号分隔，如：1.20.1, 1.21（可空 = 不限）"));
+    metaLayout->addWidget(m_resourceGameVersionsEdit);
+
+    m_resourceLoaderRow = new QWidget(m_resourceMetaCard);
+    m_resourceLoaderRow->setAttribute(Qt::WA_StyledBackground, false);
+    auto *loaderRow = new QHBoxLayout(m_resourceLoaderRow);
+    loaderRow->setContentsMargins(0, 0, 0, 0);
+    m_resourceLoadersEdit = new QLineEdit(m_resourceLoaderRow);
+    m_resourceLoadersEdit->setObjectName(QStringLiteral("forumField"));
+    m_resourceLoadersEdit->setPlaceholderText(
+        tr("支持的加载器，用逗号分隔，如：fabric, forge（可空 = 不限）"));
+    loaderRow->addWidget(m_resourceLoadersEdit, 1);
+    metaLayout->addWidget(m_resourceLoaderRow);
+
+    m_resourceChangelogEdit = new QPlainTextEdit(m_resourceMetaCard);
+    m_resourceChangelogEdit->setObjectName(QStringLiteral("forumField"));
+    m_resourceChangelogEdit->setPlaceholderText(tr("这个版本的更新日志（可空，支持 Markdown）"));
+    m_resourceChangelogEdit->setFixedHeight(72);
+    metaLayout->addWidget(m_resourceChangelogEdit);
+
+    // 图标：列表卡片与详情页都用它，不传就用版块渐变占位
+    m_resourceIconRow = new QWidget(m_resourceMetaCard);
+    m_resourceIconRow->setAttribute(Qt::WA_StyledBackground, false);
+    auto *iconLayout = new QHBoxLayout(m_resourceIconRow);
+    iconLayout->setContentsMargins(0, 0, 0, 0);
+    iconLayout->setSpacing(10);
+    m_resourceIconPreview = new QLabel(m_resourceIconRow);
+    m_resourceIconPreview->setFixedSize(48, 48);
+    m_resourceIconPreview->setAlignment(Qt::AlignCenter);
+    m_resourceIconPreview->setStyleSheet(QStringLiteral(
+        "background:@BG_MUTED@;border:1px solid @BORDER@;border-radius:8px;color:@TEXT_MUTED@;"));
+    m_resourceIconPreview->setText(tr("图标"));
+    iconLayout->addWidget(m_resourceIconPreview);
+    m_resourceIconHint = new QLabel(tr("资源图标（可空，建议正方形 PNG / JPG）"), m_resourceIconRow);
+    m_resourceIconHint->setObjectName(QStringLiteral("forumMuted"));
+    m_resourceIconHint->setWordWrap(true);
+    iconLayout->addWidget(m_resourceIconHint, 1);
+    m_resourceIconPickButton = new QPushButton(tr("选择图标…"), m_resourceIconRow);
+    m_resourceIconPickButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_resourceIconPickButton->setCursor(Qt::PointingHandCursor);
+    m_resourceIconPickButton->setFixedHeight(26);
+    connect(m_resourceIconPickButton, &QPushButton::clicked,
+            this, &ForumComposerPage::pickResourceIcon);
+    iconLayout->addWidget(m_resourceIconPickButton);
+    m_resourceIconClearButton = new QPushButton(tr("清除"), m_resourceIconRow);
+    m_resourceIconClearButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_resourceIconClearButton->setCursor(Qt::PointingHandCursor);
+    m_resourceIconClearButton->setFixedHeight(26);
+    connect(m_resourceIconClearButton, &QPushButton::clicked,
+            this, &ForumComposerPage::clearResourceIcon);
+    iconLayout->addWidget(m_resourceIconClearButton);
+    metaLayout->addWidget(m_resourceIconRow);
+
+    auto *metaHint = new QLabel(
+        tr("发布后会出现在「资源分享」板块，游戏里的「资源」页切到「方块盒子」源就能搜到、一键下载"),
+        m_resourceMetaCard);
+    metaHint->setObjectName(QStringLiteral("forumMuted"));
+    metaHint->setWordWrap(true);
+    metaLayout->addWidget(metaHint);
+    m_resourceMetaCard->setVisible(false);
+    cardLayout->addWidget(m_resourceMetaCard);
+
     // ── 资料附件卡片（教程模式才显示）：pdf / 压缩包等，一帖最多 10 个 ──
     m_attachmentCard = ForumKit::makeCard(formCard);
     auto *attachmentLayout = new QVBoxLayout(m_attachmentCard);
@@ -675,6 +870,48 @@ void ForumComposerPage::buildUi()
     m_tagsEditor->setMaxTagLength(kMaxTagLength);
     cardLayout->addWidget(m_tagsEditor);
 
+    // ── 作品合集（可选）：同一系列的作品（插件 / 投影 / 教程 / 帖子…）归到一起 ──
+    // 下拉里三个来源：不加入、我已有的合集、新建合集；新建时再露出命名框。
+    // 合集是可选信息，拉列表失败也不耽误发布，下拉里只剩「不加入 / 新建」两项。
+    m_collectionRow = new QWidget(formCard);
+    m_collectionRow->setAttribute(Qt::WA_StyledBackground, false);
+    auto *collectionLayout = new QVBoxLayout(m_collectionRow);
+    collectionLayout->setContentsMargins(0, 0, 0, 0);
+    collectionLayout->setSpacing(6);
+    collectionLayout->addWidget(
+        ForumKit::makeMuted(m_collectionRow, tr("作品合集（可选，把同一系列的作品归到一起）")));
+
+    auto *collectionInputRow = new QHBoxLayout();
+    collectionInputRow->setContentsMargins(0, 0, 0, 0);
+    collectionInputRow->setSpacing(8);
+    m_collectionCombo = new QComboBox(m_collectionRow);
+    m_collectionCombo->setObjectName(QStringLiteral("forumField"));
+    m_collectionCombo->setFixedHeight(36);
+    m_collectionCombo->addItem(tr("不加入合集"), 0);
+    m_collectionCombo->addItem(tr("＋ 新建合集…"), -1);
+    collectionInputRow->addWidget(m_collectionCombo, 1);
+
+    m_collectionTitleEdit = new QLineEdit(m_collectionRow);
+    m_collectionTitleEdit->setObjectName(QStringLiteral("forumField"));
+    m_collectionTitleEdit->setMaxLength(30);
+    m_collectionTitleEdit->setPlaceholderText(tr("合集名字，如「红石教程系列」"));
+    m_collectionTitleEdit->setFixedHeight(36);
+    m_collectionTitleEdit->setVisible(false);
+    collectionInputRow->addWidget(m_collectionTitleEdit, 1);
+    collectionLayout->addLayout(collectionInputRow);
+
+    auto *collectionHint = new QLabel(
+        tr("合集按系列归类作品，读者看完这一件能顺着合集找到同系列的其他作品；"
+           "选「新建合集…」发布时会自动建好"),
+        m_collectionRow);
+    collectionHint->setObjectName(QStringLiteral("forumMuted"));
+    collectionHint->setWordWrap(true);
+    collectionLayout->addWidget(collectionHint);
+    cardLayout->addWidget(m_collectionRow);
+
+    connect(m_collectionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { updateCollectionFields(); });
+
     // 正文（编辑框先建出来，工具栏的格式按钮都作用在它上面）
     cardLayout->addWidget(ForumKit::makeMuted(formCard, tr("正文（支持 Markdown，可粘贴图片链接）")));
 
@@ -799,6 +1036,17 @@ void ForumComposerPage::buildUi()
     m_statusLabel = new QLabel(submitCard);
     m_statusLabel->setObjectName(QStringLiteral("forumStatus"));
     submitLayout->addWidget(m_statusLabel, 1);
+
+    // 写不完可以先存草稿：下次进发布页会看到「继续编辑」的提示条
+    m_draftButton = new QPushButton(tr("存草稿"), submitCard);
+    m_draftButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_draftButton->setCursor(Qt::PointingHandCursor);
+    m_draftButton->setFixedHeight(34);
+    m_draftButton->setMinimumWidth(96);
+    m_draftButton->setToolTip(tr("先把现在写的内容存在本机，下次进来接着写（不会发出去）"));
+    connect(m_draftButton, &QPushButton::clicked, this, [this]() { saveDraftToStore(false); });
+    submitLayout->addWidget(m_draftButton);
+
     m_submitButton = new QPushButton(tr("发布主题"), submitCard);
     m_submitButton->setObjectName(QStringLiteral("forumPrimaryButton"));
     m_submitButton->setCursor(Qt::PointingHandCursor);
@@ -806,6 +1054,7 @@ void ForumComposerPage::buildUi()
     m_submitButton->setMinimumWidth(120);
     connect(m_submitButton, &QPushButton::clicked, this, &ForumComposerPage::submit);
     submitLayout->addWidget(m_submitButton);
+
     formLayout->addWidget(submitCard);
 
     formLayout->addStretch(1);
@@ -822,29 +1071,25 @@ void ForumComposerPage::updateState()
 {
     auto *account = ForumAccountService::instance();
     const bool loggedIn = account->isLoggedIn();
-    const bool quizPassed = loggedIn && account->hasPassedQuiz();
-    m_formHost->setVisible(quizPassed);
-    m_quizHost->setVisible(loggedIn && !quizPassed);
+    m_formHost->setVisible(loggedIn);
     m_loginHost->setVisible(!loggedIn);
 
-    // 登录 / 答题状态变化后才可能出现表单；此时补拉板块，
+    // 登录状态变化后才可能出现表单；此时补拉板块，
     // 避免从发布中心直接进来（未登录 → 登录返回）时板块下拉框为空
-    if (quizPassed && !m_boardsLoaded && m_mode == Mode::Post)
+    if (loggedIn && !m_boardsLoaded && m_mode == Mode::Post)
         loadBoards();
+
+    // 合集下拉同理：登录后补拉一次，进发布页就能选到自己的合集
+    if (loggedIn && m_collections.isEmpty())
+        loadCollections();
 
     // refreshProfile 回来时顺手把赏金卡上的余额刷成最新值
     if (m_mode == Mode::Question && m_bountyBalanceLabel && loggedIn)
         m_bountyBalanceLabel->setText(tr("余额 %1 方块").arg(account->user().points));
-}
 
-void ForumComposerPage::openQuizDialog()
-{
-    QWidget *host = window();
-    QuizDialog dialog(host);
-    connect(&dialog, &QuizDialog::loginRequested, this, &ForumComposerPage::loginRequested);
-    dialog.exec();
-    // 通过后 reportQuizPass 会发 userChanged 带动 updateState；这里再刷一次兜底
-    updateState();
+    // 草稿按账号分开存：登录后换成这个账号的那份，换账号不会看到别人的
+    ForumDraftStore::instance()->setAccount(loggedIn ? account->user().id : 0);
+    refreshDraftBanner();
 }
 
 void ForumComposerPage::startNewThread(const QString &preselectSlug)
@@ -969,6 +1214,14 @@ void ForumComposerPage::setMode(Mode mode)
     applyMode();
 }
 
+void ForumComposerPage::setRustEdition(bool rust)
+{
+    if (m_rustEdition == rust)
+        return;
+    m_rustEdition = rust;
+    applyMode();
+}
+
 void ForumComposerPage::applyMode()
 {
     const bool resourceMode = (m_mode == Mode::Resource);
@@ -1000,7 +1253,13 @@ void ForumComposerPage::applyMode()
     for (QPushButton *chip : m_kindButtons)
     {
         if (chip)
-            chip->setChecked(chip->property("kindSlug").toString() == m_kindSlug);
+        {
+            const QString slug = chip->property("kindSlug").toString();
+            const bool javaOnly = (slug == QLatin1String("plugin")
+                                   || slug == QLatin1String("schematic"));
+            chip->setVisible(!m_rustEdition || !javaOnly);
+            chip->setChecked(slug == m_kindSlug);
+        }
     }
     for (QPushButton *chip : m_navTypeButtons)
     {
@@ -1019,10 +1278,25 @@ void ForumComposerPage::applyMode()
 
     const bool pluginKind = m_kindSlug == QLatin1String("plugin");
     const bool schematicKind = m_kindSlug == QLatin1String("schematic");
+    const bool forumResourceKind = isForumResourceKind();
     if (m_pluginCard)
         m_pluginCard->setVisible(resourceMode && pluginKind);
     if (m_schematicCard)
         m_schematicCard->setVisible(resourceMode && schematicKind);
+    if (m_resourceFileCard)
+        m_resourceFileCard->setVisible(resourceMode && forumResourceKind);
+    if (m_resourceMetaCard)
+        m_resourceMetaCard->setVisible(resourceMode && forumResourceKind);
+    if (m_resourceLoaderRow)
+        m_resourceLoaderRow->setVisible(forumResourceKind && m_kindSlug == QLatin1String("mod")
+                                        && !m_rustEdition);
+    if (m_resourceGameVersionsEdit)
+    {
+        m_resourceGameVersionsEdit->setPlaceholderText(
+            m_rustEdition
+                ? tr("支持的游戏版本，用逗号分隔，如：26.3（Horizon 版本，可空 = 不限）")
+                : tr("支持的游戏版本，用逗号分隔，如：1.20.1, 1.21（可空 = 不限）"));
+    }
     if (m_attachmentCard)
         m_attachmentCard->setVisible(tutorialMode);
     if (m_linksRow)
@@ -1055,7 +1329,9 @@ void ForumComposerPage::applyMode()
                                     ? tr("发布问答（托管 %1 方块）").arg(m_bountySpin ? m_bountySpin->value() : kDefaultBounty)
                                 : tutorialMode ? tr("发布教程")
                                 : navigationMode ? tr("发布导航")
-                                : (resourceMode ? (pluginKind ? tr("发布插件") : tr("发布投影"))
+                                : (resourceMode ? (pluginKind ? tr("发布插件")
+                                                     : schematicKind ? tr("发布投影")
+                                                                     : tr("发布%1").arg(forumResourceKindName(m_kindSlug)))
                                                 : tr("发布主题")));
     }
     if (m_titleEdit)
@@ -1067,7 +1343,8 @@ void ForumComposerPage::applyMode()
                                     ? tr("例如：XYZ 生存服，肝了一天值得推荐")
                                     : tr("例如：一个查合成表的好用网站"))
             : resourceMode ? (pluginKind ? tr("例如：自动整理模组的辅助插件")
-                                         : tr("例如：中世纪风格的小镇投影"))
+                                         : schematicKind ? tr("例如：中世纪风格的小镇投影")
+                                                         : tr("例如：%1 的标题与一句话卖点").arg(forumResourceKindName(m_kindSlug)))
                            : tr("例如：1.20.4 启动报 Java 找不到"));
     }
 
@@ -1085,12 +1362,103 @@ void ForumComposerPage::applyMode()
             tr("发布投影必须至少带一份投影文件（.litematic / .schem 等，单份最大 50 MB）；"
                "主世界、下界等可以一次挂多份，各自命名"));
     }
+    // 方块盒子资源：换分类时旧文件类型可能对不上，清掉重新选
+    if (resourceMode && forumResourceKind)
+    {
+        if (m_resourceUpload.isValid() && m_resourceUpload.kind != m_kindSlug)
+            clearResourceFile();
+        refreshResourceFileCard();
+        refreshResourceIconPreview();
+    }
     // 教程模式下提示附件容量口径（附件可选，不强制）
     if (m_attachmentHintLabel && tutorialMode && m_attachmentHintLabel->text().isEmpty())
     {
         m_attachmentHintLabel->setText(
             tr("可选：教程里用到的资料包、示例文件都能挂上（单个最大 50 MB，最多 10 个）"));
     }
+
+    // 换了发布类型（或资源分类）就换成这一类的草稿提示
+    refreshDraftBanner();
+}
+
+// ── 作品合集：发布页的合集下拉 ───────────────────────────────────────────
+
+/** 拉一次「我的合集」。合集只是可选的归类，拉失败就不显示已有合集，发布照常 */
+void ForumComposerPage::loadCollections()
+{
+    if (m_collectionsLoading || !m_collectionCombo)
+        return;
+    if (!ForumAccountService::instance()->isLoggedIn())
+    {
+        m_collections.clear();
+        rebuildCollectionCombo();
+        return;
+    }
+    m_collectionsLoading = true;
+    ForumContentService::instance()->fetchMyCollections(
+        [this](const QVector<ForumCollectionInfo> &collections) {
+            m_collectionsLoading = false;
+            m_collections = collections;
+            rebuildCollectionCombo();
+        },
+        [this](const QString &, int) {
+            m_collectionsLoading = false;
+            rebuildCollectionCombo();
+        });
+}
+
+/** 按 m_collections 重铺下拉：尽量保住用户当前选中的那一项（id 或「新建」） */
+void ForumComposerPage::rebuildCollectionCombo()
+{
+    if (!m_collectionCombo)
+        return;
+    const int keepData = m_collectionCombo->currentData().toInt();
+    m_collectionCombo->blockSignals(true);
+    m_collectionCombo->clear();
+    m_collectionCombo->addItem(tr("不加入合集"), 0);
+    for (const ForumCollectionInfo &collection : m_collections)
+        m_collectionCombo->addItem(
+            tr("%1（%2 个作品）").arg(collection.title).arg(collection.threadCount), collection.id);
+    m_collectionCombo->addItem(tr("＋ 新建合集…"), -1);
+    int index = 0;
+    if (keepData != 0)
+    {
+        const int found = m_collectionCombo->findData(keepData);
+        if (found >= 0)
+            index = found;
+    }
+    m_collectionCombo->setCurrentIndex(index);
+    m_collectionCombo->blockSignals(false);
+    updateCollectionFields();
+}
+
+/** 下拉切到「新建合集…」时露出命名框；切回已有合集就把命名框收起来 */
+void ForumComposerPage::updateCollectionFields()
+{
+    if (!m_collectionCombo || !m_collectionTitleEdit)
+        return;
+    const bool creating = m_collectionCombo->currentData().toInt() == -1;
+    m_collectionTitleEdit->setVisible(creating);
+    if (creating)
+        m_collectionTitleEdit->setFocus();
+}
+
+/** 下拉当前选择 → 合集信息：空 = 不加入，id = 已有合集，title = 新建 */
+ForumCollectionPick ForumComposerPage::currentCollection() const
+{
+    ForumCollectionPick pick;
+    if (!m_collectionCombo)
+        return pick;
+    const int data = m_collectionCombo->currentData().toInt();
+    if (data > 0)
+    {
+        pick.id = data;
+    }
+    else if (data == -1 && m_collectionTitleEdit)
+    {
+        pick.title = m_collectionTitleEdit->text().trimmed();
+    }
+    return pick;
 }
 
 /** 按当前来源胶囊展开或收起转载两栏：选「转载」才需要填原链接和说明 */
@@ -1111,8 +1479,23 @@ void ForumComposerPage::updateRepostFields()
 
 void ForumComposerPage::resetForm()
 {
+    // 每次进发布页都重新看一遍草稿提示条，刚发布的内容也不再自动存成草稿
+    m_draftHandledKey.clear();
+    m_suppressAutoDraft = false;
     m_titleEdit->clear();
     m_tagsEditor->clear();
+    // 合集每次重开表单都回到「不加入合集」，命名框里的旧名字也一起清掉
+    if (m_collectionCombo)
+    {
+        m_collectionCombo->blockSignals(true);
+        m_collectionCombo->setCurrentIndex(0);
+        m_collectionCombo->blockSignals(false);
+    }
+    if (m_collectionTitleEdit)
+    {
+        m_collectionTitleEdit->clear();
+        m_collectionTitleEdit->setVisible(false);
+    }
     m_contentEdit->clear();
     m_previewBrowser->setPostMarkdown(QString());
     if (m_previewModeButton->isChecked())
@@ -1121,7 +1504,18 @@ void ForumComposerPage::resetForm()
     m_statusLabel->setStyleSheet(QString());
     clearPluginAttachment();
     clearSchematicAttachment();
+    clearResourceFile();
+    clearResourceIcon();
+    if (m_resourceSummaryEdit) m_resourceSummaryEdit->clear();
+    if (m_resourceCategoriesEdit) m_resourceCategoriesEdit->clear();
+    if (m_resourceLicenseEdit) m_resourceLicenseEdit->clear();
+    if (m_resourceVersionEdit) m_resourceVersionEdit->clear();
+    if (m_resourceGameVersionsEdit) m_resourceGameVersionsEdit->clear();
+    if (m_resourceLoadersEdit) m_resourceLoadersEdit->clear();
+    if (m_resourceReleaseTypeCombo) m_resourceReleaseTypeCombo->setCurrentIndex(0);
+    if (m_resourceChangelogEdit) m_resourceChangelogEdit->clear();
     m_attachments.clear();
+    m_attachmentPaths.clear();
     refreshTutorialAttachmentRows();
     if (m_attachmentHintLabel)
         m_attachmentHintLabel->clear();
@@ -1166,6 +1560,7 @@ void ForumComposerPage::loadBoards()
                 // 帖子里都不提供（发帖只做讨论）
                 if (board.slug == QLatin1String(kPluginShareBoardSlug)
                     || board.slug == QLatin1String(kSchematicShareBoardSlug)
+                    || board.slug == QLatin1String(kResourceShareBoardSlug)
                     || board.slug == QLatin1String(kTutorialShareBoardSlug)
                     || board.slug == QLatin1String(kQuestionBoardSlug)
                     || board.slug == QLatin1String(kWebsiteNavBoardSlug)
@@ -1236,6 +1631,18 @@ void ForumComposerPage::applyTagRecommendations()
         if (m_kindSlug == QLatin1String("schematic"))
             recommended = { QStringLiteral("投影"), QStringLiteral("建筑"),
                             QStringLiteral("生存"), QStringLiteral("地图") };
+        else if (m_kindSlug == QLatin1String("mod"))
+            recommended = { QStringLiteral("模组"), QStringLiteral("冒险"),
+                            QStringLiteral("科技"), QStringLiteral("装饰") };
+        else if (m_kindSlug == QLatin1String("resourcepack"))
+            recommended = { QStringLiteral("资源包"), QStringLiteral("材质"),
+                            QStringLiteral("美化"), QStringLiteral("像素") };
+        else if (m_kindSlug == QLatin1String("shader"))
+            recommended = { QStringLiteral("光影"), QStringLiteral("画面"),
+                            QStringLiteral("优化"), QStringLiteral("光影包") };
+        else if (m_kindSlug == QLatin1String("datapack"))
+            recommended = { QStringLiteral("数据包"), QStringLiteral("原版"),
+                            QStringLiteral("玩法"), QStringLiteral("整合") };
         else
             recommended = { QStringLiteral("插件"), QStringLiteral("辅助"),
                             QStringLiteral("工具"), QStringLiteral("优化") };
@@ -1484,8 +1891,22 @@ void ForumComposerPage::pickPluginFile()
         this, tr("选择插件包"), QString(), QStringLiteral("BlockBox 插件 (*.BlockBox *.blockbox)"));
     if (path.isEmpty())
         return;
+    startPluginUpload(path);
+}
+
+/** 选好文件后真正开始上传；恢复草稿时也从本机路径走这里，校验逻辑只写一份 */
+void ForumComposerPage::startPluginUpload(const QString &path)
+{
+    if (m_pluginUploading || path.isEmpty())
+        return;
 
     const QFileInfo info(path);
+    if (!info.exists())
+    {
+        NotificationManager::showInfo(
+            this, tr("插件包找不到了（%1），请重新选择").arg(info.fileName()));
+        return;
+    }
     if (info.size() > kMaxPluginBytes)
     {
         NotificationManager::showInfo(
@@ -1552,6 +1973,252 @@ void ForumComposerPage::pickPluginFile()
             m_pluginHintLabel->clear();
             NotificationManager::showInfo(this, message);
         });
+}
+
+bool ForumComposerPage::isForumResourceKind() const
+{
+    return m_kindSlug == QLatin1String("mod")
+           || m_kindSlug == QLatin1String("resourcepack")
+           || m_kindSlug == QLatin1String("shader")
+           || m_kindSlug == QLatin1String("datapack");
+}
+
+void ForumComposerPage::refreshResourceFileCard()
+{
+    if (!m_resourceFileCard)
+        return;
+
+    // 卡片只在四种方块盒子资源分类下显示；文案跟着类型换
+    const QString kindNameText = forumResourceKindName(m_kindSlug);
+    if (m_resourceFileRemoveButton)
+        m_resourceFileRemoveButton->setVisible(!m_resourceUploading && m_resourceUpload.isValid());
+    if (m_resourceFileAddButton)
+    {
+        m_resourceFileAddButton->setEnabled(!m_resourceUploading);
+        m_resourceFileAddButton->setText(m_resourceUploading ? tr("上传中…") : tr("选择文件…"));
+    }
+
+    if (m_resourceUploading)
+    {
+        m_resourceFileNameLabel->setText(
+            QFileInfo(m_resourceFilePath).fileName().isEmpty() ? kindNameText
+                                                               : QFileInfo(m_resourceFilePath).fileName());
+        m_resourceFileMetaLabel->setText(tr("正在上传，等一下再发布"));
+        m_resourceFileHintLabel->setText(m_resourceFilePath);
+        return;
+    }
+    if (m_resourceUpload.isValid())
+    {
+        m_resourceFileNameLabel->setText(m_resourceUpload.fileName);
+        m_resourceFileMetaLabel->setText(ForumKit::humanFileSize(m_resourceUpload.fileSize));
+        m_resourceFileHintLabel->setText(tr("文件已就绪，发布时随主题一起上传"));
+        return;
+    }
+
+    m_resourceFileNameLabel->setText(tr("还没有选择%1文件").arg(kindNameText));
+    m_resourceFileMetaLabel->clear();
+    if (m_kindSlug == QLatin1String("mod"))
+        m_resourceFileHintLabel->setText(tr("发布模组必须带一个 .jar 文件（最大 300 MB）"));
+    else if (m_kindSlug == QLatin1String("datapack"))
+        m_resourceFileHintLabel->setText(tr("发布数据包必须带一个 .zip 文件（最大 300 MB）"));
+    else
+        m_resourceFileHintLabel->setText(
+            tr("发布%1必须带一个 .zip 文件（最大 300 MB）").arg(kindNameText));
+}
+
+void ForumComposerPage::clearResourceFile()
+{
+    m_resourceFilePath.clear();
+    m_resourceUpload = ForumResourceUpload();
+    m_resourceUploading = false;
+    refreshResourceFileCard();
+}
+
+void ForumComposerPage::pickResourceFile()
+{
+    if (m_resourceUploading || !isForumResourceKind())
+        return;
+
+    const QString kindNameText = forumResourceKindName(m_kindSlug);
+    QString filter;
+    const QString kind = m_kindSlug;
+    if (kind == QLatin1String("mod"))
+        filter = tr("模组文件 (*.jar)");
+    else if (kind == QLatin1String("datapack"))
+        filter = tr("数据包 (*.zip *.jar)");
+    else
+        filter = tr("压缩包 (*.zip)");
+
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("选择%1文件").arg(kindNameText), QString(), filter);
+    if (path.isEmpty())
+        return;
+    startResourceUpload(path);
+}
+
+/** 选好文件后真正开始上传；恢复草稿时也从本机路径走这里，校验逻辑只写一份 */
+void ForumComposerPage::startResourceUpload(const QString &path)
+{
+    if (m_resourceUploading || !isForumResourceKind() || path.isEmpty())
+        return;
+
+    const QString kind = m_kindSlug;
+    const QString kindNameText = forumResourceKindName(kind);
+    QStringList allowedExts;
+    if (kind == QLatin1String("mod"))
+        allowedExts = { QStringLiteral("jar") };
+    else if (kind == QLatin1String("datapack"))
+        allowedExts = { QStringLiteral("zip"), QStringLiteral("jar") };
+    else
+        allowedExts = { QStringLiteral("zip") };
+
+    const QFileInfo info(path);
+    if (!info.exists())
+    {
+        NotificationManager::showInfo(
+            this, tr("%1文件找不到了（%2），请重新选择")
+                      .arg(kindNameText, info.fileName()));
+        return;
+    }
+    const QString ext = info.suffix().toLower();
+    if (!allowedExts.contains(ext))
+    {
+        NotificationManager::showInfo(
+            this, tr("%1只接受这些格式：%2")
+                      .arg(kindNameText, allowedExts.join(QStringLiteral(" / "))));
+        return;
+    }
+    if (info.size() > kMaxResourceBytes)
+    {
+        NotificationManager::showInfo(
+            this, tr("%1文件超过 300 MB，服务器不收这么大，先删减一下").arg(kindNameText));
+        return;
+    }
+
+    clearResourceFile();
+    m_resourceFilePath = path;
+    m_resourceUploading = true;
+    refreshResourceFileCard();
+
+    ForumContentService::instance()->uploadResourceFile(
+        kind, path,
+        [this](int percent) {
+            if (m_resourceFileMetaLabel)
+                m_resourceFileMetaLabel->setText(tr("正在上传 %1%").arg(percent));
+        },
+        [this, kind](const ForumResourceUpload &upload) {
+            m_resourceUploading = false;
+            if (m_kindSlug != kind)
+            {
+                // 上传期间换了分类：文件类型对不上，直接作废让用户重选
+                m_resourceFilePath.clear();
+                m_resourceUpload = ForumResourceUpload();
+                refreshResourceFileCard();
+                NotificationManager::showInfo(this, tr("资源分类换了，请重新选择对应类型的文件"));
+                return;
+            }
+            m_resourceUpload = upload;
+            refreshResourceFileCard();
+        },
+        [this](const QString &message, int httpStatus) {
+            m_resourceUploading = false;
+            m_resourceFilePath.clear();
+            m_resourceUpload = ForumResourceUpload();
+            refreshResourceFileCard();
+            const bool wasSessionProblem =
+                ForumAccountService::instance()->needsHumanCheck() || httpStatus == 401;
+            if (wasSessionProblem)
+                NotificationManager::showInfo(
+                    this, tr("上传被拦下，处理好账号状态后重新选择文件：%1").arg(message));
+            else
+                NotificationManager::showInfo(this, message);
+        });
+}
+
+void ForumComposerPage::pickResourceIcon()
+{
+    if (m_resourceIconUploading)
+        return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("选择资源图标"), QString(), tr("图片 (*.png *.jpg *.jpeg *.webp *.gif)"));
+    if (path.isEmpty())
+        return;
+    if (QFileInfo(path).size() > 4 * 1024 * 1024)
+    {
+        NotificationManager::showInfo(this, tr("图标超过 4 MB，先压缩一下再传"));
+        return;
+    }
+
+    m_resourceIconUploading = true;
+    if (m_resourceIconPickButton)
+        m_resourceIconPickButton->setEnabled(false);
+    if (m_resourceIconHint)
+        m_resourceIconHint->setText(tr("图标上传中…"));
+    const QPixmap local(path);
+    if (!local.isNull() && m_resourceIconPreview)
+    {
+        m_resourceIconPreview->setText(QString());
+        m_resourceIconPreview->setPixmap(
+            local.scaled(48, 48, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+    }
+
+    ForumLobbyService::instance()->uploadImageFull(
+        path, [this](const ForumImageUpload &upload, const QString &message) {
+            m_resourceIconUploading = false;
+            if (m_resourceIconPickButton)
+                m_resourceIconPickButton->setEnabled(true);
+            if (!upload.isValid())
+            {
+                NotificationManager::showInfo(
+                    this, message.isEmpty() ? tr("图标没传上去，稍后再试一次") : message);
+                if (m_resourceIconHint)
+                    m_resourceIconHint->setText(tr("资源图标（可空，建议正方形 PNG / JPG）"));
+                refreshResourceIconPreview();
+                return;
+            }
+            m_resourceIconUpload = upload;
+            if (m_resourceIconHint)
+                m_resourceIconHint->setText(tr("图标已就绪，会显示在资源列表与详情页"));
+            refreshResourceIconPreview();
+        });
+}
+
+void ForumComposerPage::clearResourceIcon()
+{
+    m_resourceIconUpload = ForumImageUpload();
+    m_resourceIconUploading = false;
+    if (m_resourceIconPickButton)
+        m_resourceIconPickButton->setEnabled(true);
+    if (m_resourceIconHint)
+        m_resourceIconHint->setText(tr("资源图标（可空，建议正方形 PNG / JPG）"));
+    refreshResourceIconPreview();
+}
+
+void ForumComposerPage::refreshResourceIconPreview()
+{
+    if (!m_resourceIconPreview)
+        return;
+    if (!m_resourceIconUpload.isValid())
+    {
+        m_resourceIconPreview->setPixmap(QPixmap());
+        m_resourceIconPreview->setText(tr("图标"));
+        if (m_resourceIconClearButton)
+            m_resourceIconClearButton->setVisible(false);
+        return;
+    }
+    if (m_resourceIconClearButton)
+        m_resourceIconClearButton->setVisible(true);
+    const QString path = m_resourceIconUpload.thumb.isEmpty() ? m_resourceIconUpload.url
+                                                              : m_resourceIconUpload.thumb;
+    const QString url = ForumAccountService::instance()->absoluteUrl(path);
+    QPointer<QLabel> guard(m_resourceIconPreview);
+    ForumImageStore::instance()->requestImage(url, [guard](const QImage &image) {
+        if (guard.isNull() || image.isNull())
+            return;
+        guard->setText(QString());
+        guard->setPixmap(QPixmap::fromImage(
+            image.scaled(48, 48, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)));
+    });
 }
 
 void ForumComposerPage::clearSchematicAttachment()
@@ -1885,12 +2552,13 @@ void ForumComposerPage::uploadTutorialAttachment(const QString &path)
         [this](int percent) {
             m_attachmentHintLabel->setText(tr("正在上传附件… %1%").arg(percent));
         },
-        [this](const ForumAttachmentUpload &upload) {
+        [this, path](const ForumAttachmentUpload &upload) {
             m_attachmentAddButton->setEnabled(true);
             m_attachmentHintLabel->clear();
             if (upload.isValid())
             {
                 m_attachments.append(upload);
+                m_attachmentPaths.append(path);
                 refreshTutorialAttachmentRows();
             }
         },
@@ -1935,6 +2603,8 @@ void ForumComposerPage::refreshTutorialAttachmentRows()
                 if (i >= 0 && i < m_attachments.size())
                 {
                     m_attachments.removeAt(i);
+                    if (i < m_attachmentPaths.size())
+                        m_attachmentPaths.removeAt(i);
                     refreshTutorialAttachmentRows();
                 }
             });
@@ -1945,6 +2615,542 @@ void ForumComposerPage::refreshTutorialAttachmentRows()
     }
     if (m_attachmentCard)
         m_attachmentCard->setVisible(m_mode == Mode::Tutorial);
+}
+
+// ── 草稿：发布作品 / 帖子写一半先存本机，下次进来接着写 ─────────────────────
+QString ForumComposerPage::draftKey() const
+{
+    switch (m_mode)
+    {
+    case Mode::Post:
+        return QStringLiteral("post");
+    case Mode::Tutorial:
+        return QStringLiteral("tutorial");
+    case Mode::Question:
+        return QStringLiteral("question");
+    case Mode::Navigation:
+        return QStringLiteral("navigation");
+    case Mode::Resource:
+        break;
+    }
+    // 资源按分类分开存：插件、投影和四种方块盒子资源的表单差别很大
+    return QStringLiteral("resource:") + m_kindSlug;
+}
+
+QJsonObject ForumComposerPage::collectDraft() const
+{
+    QJsonObject draft;
+    draft.insert(QStringLiteral("v"), 1);
+    draft.insert(QStringLiteral("mode"), static_cast<int>(m_mode));
+    draft.insert(QStringLiteral("kind"), m_kindSlug);
+    draft.insert(QStringLiteral("title"), m_titleEdit->text());
+    draft.insert(QStringLiteral("content"), m_contentEdit->toPlainText());
+
+    QJsonArray tags;
+    for (const QString &tag : m_tagsEditor->tags())
+        tags.append(tag);
+    draft.insert(QStringLiteral("tags"), tags);
+
+    if (m_mode == Mode::Post && m_boardCombo)
+        draft.insert(QStringLiteral("board"), m_boardCombo->currentData().toString());
+
+    if (m_mode == Mode::Resource)
+    {
+        // 作品信息（模组 / 资源包 / 光影包 / 数据包）
+        QJsonObject meta;
+        if (m_resourceSummaryEdit)
+            meta.insert(QStringLiteral("summary"), m_resourceSummaryEdit->text());
+        if (m_resourceCategoriesEdit)
+            meta.insert(QStringLiteral("categories"), m_resourceCategoriesEdit->text());
+        if (m_resourceLicenseEdit)
+            meta.insert(QStringLiteral("license"), m_resourceLicenseEdit->text());
+        if (m_resourceVersionEdit)
+            meta.insert(QStringLiteral("version"), m_resourceVersionEdit->text());
+        if (m_resourceGameVersionsEdit)
+            meta.insert(QStringLiteral("gameVersions"), m_resourceGameVersionsEdit->text());
+        if (m_resourceLoadersEdit)
+            meta.insert(QStringLiteral("loaders"), m_resourceLoadersEdit->text());
+        if (m_resourceReleaseTypeCombo)
+            meta.insert(QStringLiteral("releaseType"),
+                        m_resourceReleaseTypeCombo->currentData().toString());
+        if (m_resourceChangelogEdit)
+            meta.insert(QStringLiteral("changelog"), m_resourceChangelogEdit->toPlainText());
+        draft.insert(QStringLiteral("resource"), meta);
+
+        // 相关链接
+        QJsonArray links;
+        if (m_linksEditor)
+        {
+            for (const ForumResourceLink &link : m_linksEditor->links())
+            {
+                QJsonObject item;
+                item.insert(QStringLiteral("label"), link.label);
+                item.insert(QStringLiteral("url"), link.url);
+                links.append(item);
+            }
+        }
+        draft.insert(QStringLiteral("links"), links);
+
+        // 作品来源：转载要连着原链接和说明一起存
+        if (m_repostSourceButton && m_repostSourceButton->isChecked())
+        {
+            QJsonObject source;
+            source.insert(QStringLiteral("type"), QStringLiteral("repost"));
+            source.insert(QStringLiteral("url"),
+                          m_repostUrlEdit ? m_repostUrlEdit->text() : QString());
+            source.insert(QStringLiteral("note"),
+                          m_repostNoteEdit ? m_repostNoteEdit->text() : QString());
+            draft.insert(QStringLiteral("source"), source);
+        }
+
+        // 附件只记本机路径：上传回执过一段时间会失效，恢复时按路径重传
+        if (!m_pluginFilePath.isEmpty())
+            draft.insert(QStringLiteral("pluginPath"), m_pluginFilePath);
+        if (!m_resourceFilePath.isEmpty())
+            draft.insert(QStringLiteral("resourcePath"), m_resourceFilePath);
+
+        QJsonArray schematics;
+        for (const SchematicEntry &entry : m_schematics)
+        {
+            if (entry.filePath.isEmpty())
+                continue;
+            QJsonObject item;
+            item.insert(QStringLiteral("path"), entry.filePath);
+            item.insert(QStringLiteral("label"), entry.label);
+            schematics.append(item);
+        }
+        draft.insert(QStringLiteral("schematics"), schematics);
+    }
+
+    if (m_mode == Mode::Tutorial)
+    {
+        QJsonArray attachments;
+        for (const QString &path : m_attachmentPaths)
+        {
+            if (!path.isEmpty())
+                attachments.append(path);
+        }
+        draft.insert(QStringLiteral("attachments"), attachments);
+    }
+
+    if (m_mode == Mode::Question && m_bountySpin)
+        draft.insert(QStringLiteral("bounty"), m_bountySpin->value());
+
+    if (m_mode == Mode::Navigation)
+    {
+        QJsonObject nav;
+        nav.insert(QStringLiteral("kind"), m_navKind);
+        nav.insert(QStringLiteral("url"), m_navUrlEdit ? m_navUrlEdit->text() : QString());
+        draft.insert(QStringLiteral("nav"), nav);
+    }
+
+    // 轮播图（资源 / 导航）：图床图片已经传在服务器上，回执可以直接复用
+    if ((m_mode == Mode::Resource || m_mode == Mode::Navigation) && m_carouselEditor)
+    {
+        QJsonArray carousel;
+        for (const ForumCarouselItem &item : m_carouselEditor->items())
+        {
+            QJsonObject entry;
+            entry.insert(QStringLiteral("type"), item.isBilibili() ? QStringLiteral("bilibili")
+                                                                  : QStringLiteral("image"));
+            entry.insert(QStringLiteral("uploadId"), item.uploadId);
+            entry.insert(QStringLiteral("url"), item.url);
+            entry.insert(QStringLiteral("thumb"), item.thumb);
+            carousel.append(entry);
+        }
+        draft.insert(QStringLiteral("carousel"), carousel);
+    }
+
+    // 封面（教程 / 资源 / 导航）：同样是图床回执，恢复后预览还在
+    if (m_coverUpload.isValid())
+    {
+        QJsonObject cover;
+        cover.insert(QStringLiteral("id"), m_coverUpload.id);
+        cover.insert(QStringLiteral("url"), m_coverUpload.url);
+        cover.insert(QStringLiteral("thumb"), m_coverUpload.thumb);
+        draft.insert(QStringLiteral("cover"), cover);
+    }
+
+    // 作品图标（四种方块盒子资源）
+    if (m_mode == Mode::Resource && m_resourceIconUpload.isValid())
+    {
+        QJsonObject icon;
+        icon.insert(QStringLiteral("id"), m_resourceIconUpload.id);
+        icon.insert(QStringLiteral("url"), m_resourceIconUpload.url);
+        icon.insert(QStringLiteral("thumb"), m_resourceIconUpload.thumb);
+        draft.insert(QStringLiteral("icon"), icon);
+    }
+
+    return draft;
+}
+
+void ForumComposerPage::applyDraft(const QJsonObject &draft)
+{
+    if (draft.isEmpty())
+        return;
+
+    // 资源分类先回到草稿里的那一类，后面的字段才摆得对
+    const QString savedKind = draft.value(QStringLiteral("kind")).toString();
+    if (m_mode == Mode::Resource && !savedKind.isEmpty())
+        m_kindSlug = savedKind;
+    applyMode();
+
+    // 帖子：板块列表可能还没拉回来，先记下要选的 slug，列表回来会自动选上
+    const QString boardSlug = draft.value(QStringLiteral("board")).toString();
+    if (!boardSlug.isEmpty() && m_boardCombo && m_mode == Mode::Post)
+    {
+        m_preselectSlug = boardSlug;
+        const int index = m_boardCombo->findData(boardSlug);
+        if (index >= 0)
+            m_boardCombo->setCurrentIndex(index);
+        else if (!m_boardsLoaded)
+            loadBoards();
+    }
+
+    m_titleEdit->setText(draft.value(QStringLiteral("title")).toString());
+
+    QStringList tags;
+    for (const QJsonValue &value : draft.value(QStringLiteral("tags")).toArray())
+    {
+        const QString tag = value.toString().trimmed();
+        if (!tag.isEmpty())
+            tags.append(tag);
+    }
+    m_tagsEditor->setTags(tags);
+
+    m_contentEdit->setPlainText(draft.value(QStringLiteral("content")).toString());
+    setPreviewMode(false);
+
+    // 有文件没找回来时只提示一次，别一句一条打扰
+    QStringList missing;
+
+    if (m_mode == Mode::Resource)
+    {
+        const QJsonObject meta = draft.value(QStringLiteral("resource")).toObject();
+        if (m_resourceSummaryEdit)
+            m_resourceSummaryEdit->setText(meta.value(QStringLiteral("summary")).toString());
+        if (m_resourceCategoriesEdit)
+            m_resourceCategoriesEdit->setText(meta.value(QStringLiteral("categories")).toString());
+        if (m_resourceLicenseEdit)
+            m_resourceLicenseEdit->setText(meta.value(QStringLiteral("license")).toString());
+        if (m_resourceVersionEdit)
+            m_resourceVersionEdit->setText(meta.value(QStringLiteral("version")).toString());
+        if (m_resourceGameVersionsEdit)
+            m_resourceGameVersionsEdit->setText(meta.value(QStringLiteral("gameVersions")).toString());
+        if (m_resourceLoadersEdit)
+            m_resourceLoadersEdit->setText(meta.value(QStringLiteral("loaders")).toString());
+        if (m_resourceReleaseTypeCombo)
+        {
+            const int index =
+                m_resourceReleaseTypeCombo->findData(meta.value(QStringLiteral("releaseType")).toString());
+            if (index >= 0)
+                m_resourceReleaseTypeCombo->setCurrentIndex(index);
+        }
+        if (m_resourceChangelogEdit)
+            m_resourceChangelogEdit->setPlainText(meta.value(QStringLiteral("changelog")).toString());
+
+        QVector<ForumResourceLink> links;
+        for (const QJsonValue &value : draft.value(QStringLiteral("links")).toArray())
+        {
+            const QJsonObject item = value.toObject();
+            ForumResourceLink link;
+            link.label = item.value(QStringLiteral("label")).toString();
+            link.url = item.value(QStringLiteral("url")).toString();
+            if (link.isValid())
+                links.append(link);
+        }
+        if (m_linksEditor)
+            m_linksEditor->setLinks(links);
+
+        // 作品来源：转载的两栏要跟着展开
+        const QJsonObject source = draft.value(QStringLiteral("source")).toObject();
+        const bool repost = source.value(QStringLiteral("type")).toString() == QLatin1String("repost");
+        if (m_repostSourceButton)
+            m_repostSourceButton->setChecked(repost);
+        if (m_originalSourceButton)
+            m_originalSourceButton->setChecked(!repost);
+        if (m_repostUrlEdit)
+            m_repostUrlEdit->setText(source.value(QStringLiteral("url")).toString());
+        if (m_repostNoteEdit)
+            m_repostNoteEdit->setText(source.value(QStringLiteral("note")).toString());
+        updateRepostFields();
+
+        // 主文件 / 插件包 / 投影：文件还在就重新上传，传好就能直接发布
+        const QString pluginPath = draft.value(QStringLiteral("pluginPath")).toString();
+        const QString resourcePath = draft.value(QStringLiteral("resourcePath")).toString();
+        if (!pluginPath.isEmpty() && m_kindSlug == QLatin1String("plugin"))
+        {
+            if (QFileInfo::exists(pluginPath))
+                startPluginUpload(pluginPath);
+            else
+                missing.append(QFileInfo(pluginPath).fileName());
+        }
+        if (!resourcePath.isEmpty() && isForumResourceKind())
+        {
+            if (QFileInfo::exists(resourcePath))
+                startResourceUpload(resourcePath);
+            else
+                missing.append(QFileInfo(resourcePath).fileName());
+        }
+
+        clearSchematicAttachment();
+        QVector<int> schematicKeys;
+        for (const QJsonValue &value : draft.value(QStringLiteral("schematics")).toArray())
+        {
+            const QJsonObject item = value.toObject();
+            const QString path = item.value(QStringLiteral("path")).toString();
+            if (path.isEmpty())
+                continue;
+            if (!QFileInfo::exists(path))
+            {
+                missing.append(QFileInfo(path).fileName());
+                continue;
+            }
+            SchematicEntry entry;
+            entry.key = ++m_schematicKeySeed;
+            entry.filePath = path;
+            entry.label = item.value(QStringLiteral("label")).toString().left(kMaxSchematicLabel);
+            m_schematics.append(entry);
+            schematicKeys.append(entry.key);
+        }
+        refreshSchematicRows();
+        for (int key : schematicKeys)
+            uploadSchematicEntry(key);
+    }
+
+    if (m_mode == Mode::Tutorial)
+    {
+        m_attachments.clear();
+        m_attachmentPaths.clear();
+        refreshTutorialAttachmentRows();
+        for (const QJsonValue &value : draft.value(QStringLiteral("attachments")).toArray())
+        {
+            const QString path = value.toString();
+            if (path.isEmpty())
+                continue;
+            if (QFileInfo::exists(path))
+                uploadTutorialAttachment(path);
+            else
+                missing.append(QFileInfo(path).fileName());
+        }
+    }
+
+    if (m_mode == Mode::Question && m_bountySpin)
+    {
+        const int bounty = draft.value(QStringLiteral("bounty")).toInt();
+        if (bounty >= kMinBounty && bounty <= kMaxBounty)
+            m_bountySpin->setValue(bounty);
+    }
+
+    if (m_mode == Mode::Navigation)
+    {
+        const QJsonObject nav = draft.value(QStringLiteral("nav")).toObject();
+        const QString kind = nav.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("website") || kind == QLatin1String("server"))
+            m_navKind = kind;
+        if (m_navUrlEdit)
+            m_navUrlEdit->setText(nav.value(QStringLiteral("url")).toString());
+    }
+
+    // 轮播 / 封面 / 图标：都是图床回执，直接恢复预览
+    if ((m_mode == Mode::Resource || m_mode == Mode::Navigation) && m_carouselEditor)
+    {
+        QVector<ForumCarouselItem> carousel;
+        for (const QJsonValue &value : draft.value(QStringLiteral("carousel")).toArray())
+        {
+            const QJsonObject item = value.toObject();
+            ForumCarouselItem entry;
+            entry.type = item.value(QStringLiteral("type")).toString() == QLatin1String("bilibili")
+                             ? ForumCarouselItem::Bilibili
+                             : ForumCarouselItem::Image;
+            entry.uploadId = item.value(QStringLiteral("uploadId")).toInt();
+            entry.url = item.value(QStringLiteral("url")).toString();
+            entry.thumb = item.value(QStringLiteral("thumb")).toString();
+            if (entry.isValid())
+                carousel.append(entry);
+        }
+        m_carouselEditor->setItems(carousel);
+    }
+
+    const QJsonObject cover = draft.value(QStringLiteral("cover")).toObject();
+    m_coverUpload.id = cover.value(QStringLiteral("id")).toInt();
+    m_coverUpload.url = cover.value(QStringLiteral("url")).toString();
+    m_coverUpload.thumb = cover.value(QStringLiteral("thumb")).toString();
+    if (m_coverUpload.isValid())
+        refreshCoverPreview();
+    else
+        clearCover();
+
+    if (m_mode == Mode::Resource)
+    {
+        const QJsonObject icon = draft.value(QStringLiteral("icon")).toObject();
+        m_resourceIconUpload.id = icon.value(QStringLiteral("id")).toInt();
+        m_resourceIconUpload.url = icon.value(QStringLiteral("url")).toString();
+        m_resourceIconUpload.thumb = icon.value(QStringLiteral("thumb")).toString();
+        refreshResourceIconPreview();
+    }
+
+    // 导航类型胶囊、提交按钮文案等按恢复后的状态重新摆一遍
+    applyMode();
+
+    if (!missing.isEmpty())
+    {
+        NotificationManager::showInfo(
+            this, tr("有 %1 个文件在草稿里找不到了，需要重新选择：%2")
+                      .arg(missing.size())
+                      .arg(missing.join(QStringLiteral("、"))));
+    }
+}
+
+bool ForumComposerPage::hasDraftContent() const
+{
+    if (!m_titleEdit || !m_contentEdit || !m_tagsEditor)
+        return false;
+    if (!m_titleEdit->text().trimmed().isEmpty())
+        return true;
+    if (!m_contentEdit->toPlainText().trimmed().isEmpty())
+        return true;
+    if (!m_tagsEditor->tags().isEmpty())
+        return true;
+    if (m_pluginUpload.isValid() || m_resourceUpload.isValid()
+        || m_resourceIconUpload.isValid())
+        return true;
+    if (!m_schematics.isEmpty() || !m_attachments.isEmpty())
+        return true;
+    if (m_coverUpload.isValid())
+        return true;
+    if (m_carouselEditor && !m_carouselEditor->isEmpty())
+        return true;
+    if (m_linksEditor && !m_linksEditor->links().isEmpty())
+        return true;
+    if (m_navUrlEdit && !m_navUrlEdit->text().trimmed().isEmpty())
+        return true;
+    if (m_resourceSummaryEdit && !m_resourceSummaryEdit->text().trimmed().isEmpty())
+        return true;
+    if (m_resourceChangelogEdit && !m_resourceChangelogEdit->toPlainText().trimmed().isEmpty())
+        return true;
+    if (m_resourceVersionEdit && !m_resourceVersionEdit->text().trimmed().isEmpty())
+        return true;
+    if (m_repostUrlEdit && !m_repostUrlEdit->text().trimmed().isEmpty())
+        return true;
+    return false;
+}
+
+void ForumComposerPage::saveDraftToStore(bool quiet)
+{
+    if (!ForumAccountService::instance()->isLoggedIn())
+    {
+        if (!quiet)
+            NotificationManager::showInfo(this, tr("登录后才能保存草稿"));
+        return;
+    }
+
+    // 输入框里还没按回车的标签也是内容，先收下来再判断有没有东西可存
+    m_tagsEditor->commitPending();
+    if (!hasDraftContent())
+    {
+        if (!quiet)
+            NotificationManager::showInfo(this, tr("还没有写内容，先写点什么再存草稿"));
+        return;
+    }
+
+    const QString key = draftKey();
+    ForumDraftStore::instance()->saveDraft(key, collectDraft());
+    // 现在表单和草稿一致，这次进来不用再提示「继续编辑」
+    m_draftHandledKey = key;
+    refreshDraftBanner();
+
+    m_statusLabel->setText(tr("草稿已存到本机，下次进来可以接着写"));
+    m_statusLabel->setStyleSheet(StyleKit::resolve(QStringLiteral("color: @TEXT_SECONDARY@;")));
+    if (!quiet)
+        NotificationManager::showSuccess(this, tr("草稿已保存，没有发出去"));
+}
+
+void ForumComposerPage::restoreDraft()
+{
+    auto *store = ForumDraftStore::instance();
+    const QString key = draftKey();
+    if (!store->hasDraft(key))
+    {
+        refreshDraftBanner();
+        return;
+    }
+    // 表单里已经写了东西的话，先问一句，别把当前输入覆盖掉
+    if (hasDraftContent())
+    {
+        const auto answer = QMessageBox::question(
+            this, tr("继续编辑草稿"),
+            tr("现在输入框里还有内容，恢复草稿会把它替换掉，确定继续吗？"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+
+    m_draftHandledKey = key;
+    applyDraft(store->draft(key));
+    refreshDraftBanner();
+
+    m_statusLabel->setText(tr("已恢复上次的草稿，接着写就行"));
+    m_statusLabel->setStyleSheet(StyleKit::resolve(QStringLiteral("color: @TEXT_SECONDARY@;")));
+    NotificationManager::showSuccess(this, tr("草稿已恢复"));
+    m_titleEdit->setFocus();
+}
+
+void ForumComposerPage::discardDraft()
+{
+    const QString key = draftKey();
+    ForumDraftStore::instance()->removeDraft(key);
+    m_draftHandledKey = key;
+    refreshDraftBanner();
+    NotificationManager::showInfo(this, tr("草稿已删除"));
+}
+
+void ForumComposerPage::refreshDraftBanner()
+{
+    if (!m_draftBanner)
+        return;
+
+    const QString key = draftKey();
+    auto *store = ForumDraftStore::instance();
+    const bool show = ForumAccountService::instance()->isLoggedIn() && m_formHost
+                      && !m_formHost->isHidden() && key != m_draftHandledKey
+                      && store->hasDraft(key);
+    m_draftBanner->setVisible(show);
+    if (!show)
+        return;
+
+    const QJsonObject draft = store->draft(key);
+    const QString title = draft.value(QStringLiteral("title")).toString().trimmed();
+    const QString saved = ForumKit::relativeTime(store->savedAt(key));
+    m_draftBannerLabel->setText(
+        title.isEmpty()
+            ? tr("上次写的内容还没发出去（%1），点「继续编辑」接着写。").arg(saved)
+            : tr("上次的草稿《%1》还没发出去（%2），点「继续编辑」接着写。")
+                  .arg(title.left(24), saved));
+}
+
+void ForumComposerPage::hideEvent(QHideEvent *event)
+{
+    // 离开页面（返回 / 切到别的页）时把还在写的内容自动留一份，防止白写
+    if (!m_suppressAutoDraft && m_formHost && !m_formHost->isHidden()
+        && ForumAccountService::instance()->isLoggedIn())
+    {
+        const QString text =
+            (m_titleEdit ? m_titleEdit->text() : QString())
+            + (m_contentEdit ? m_contentEdit->toPlainText() : QString());
+        const bool hasFiles = m_pluginUpload.isValid() || m_resourceUpload.isValid()
+                              || !m_schematics.isEmpty() || !m_attachments.isEmpty();
+        // 随手点一下又退出（几乎没写东西）就别留草稿了
+        if (hasFiles || text.trimmed().size() >= 4)
+            saveDraftToStore(true);
+    }
+    QWidget::hideEvent(event);
+}
+
+void ForumComposerPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    refreshDraftBanner();
 }
 
 void ForumComposerPage::submit()
@@ -1978,6 +3184,24 @@ void ForumComposerPage::submit()
     m_tagsEditor->commitPending();
     const QStringList tags = m_tagsEditor->tags();
 
+    // 作品合集：「新建合集…」必须先起名（服务端同口径 2–30 字），名字太短就别浪费一次请求
+    const ForumCollectionPick collection = currentCollection();
+    if (m_collectionCombo && m_collectionCombo->currentData().toInt() == -1
+        && collection.title.isEmpty())
+    {
+        NotificationManager::showInfo(this, tr("给新合集起个名字，或者选「不加入合集」"));
+        if (m_collectionTitleEdit)
+            m_collectionTitleEdit->setFocus();
+        return;
+    }
+    if (!collection.title.isEmpty() && collection.title.size() < 2)
+    {
+        NotificationManager::showInfo(this, tr("合集名字至少要 2 个字"));
+        if (m_collectionTitleEdit)
+            m_collectionTitleEdit->setFocus();
+        return;
+    }
+
     // 资源模式：插件固定发到插件分享板块、投影固定发到投影分享板块；
     // 教程模式：固定发到教程分享板块；问答模式：固定发到有奖问答板块；
     // 导航模式：按类型固定发到网站导航 / 服务器导航板块；
@@ -1988,6 +3212,7 @@ void ForumComposerPage::submit()
     const bool navigationMode = (m_mode == Mode::Navigation);
     const bool pluginKind = m_kindSlug == QLatin1String("plugin");
     const bool schematicKind = m_kindSlug == QLatin1String("schematic");
+    const bool forumResourceKind = isForumResourceKind();
 
     // 导航模式：网址是必填项；网站类型没有协议前缀时自动补 https://，服务器地址原样填
     QString navigationUrl;
@@ -2042,7 +3267,7 @@ void ForumComposerPage::submit()
     ForumWorkSource workSource;
     if (resourceMode)
     {
-        if (!pluginKind && !schematicKind)
+        if (!pluginKind && !schematicKind && !forumResourceKind)
         {
             NotificationManager::showInfo(this, tr("请先选择资源分类"));
             return;
@@ -2080,6 +3305,39 @@ void ForumComposerPage::submit()
             if (!m_pluginUpload.isValid())
             {
                 NotificationManager::showInfo(this, tr("发布插件需要先添加一个插件包"));
+                return;
+            }
+        }
+        else if (forumResourceKind)
+        {
+            if (m_resourceUploading)
+            {
+                NotificationManager::showInfo(this, tr("资源文件还没传完，等一下再发布"));
+                return;
+            }
+            if (!m_resourceUpload.isValid())
+            {
+                NotificationManager::showInfo(
+                    this, tr("发布%1需要先选择一个资源文件").arg(forumResourceKindName(m_kindSlug)));
+                return;
+            }
+            if (m_resourceIconUploading)
+            {
+                NotificationManager::showInfo(this, tr("图标还没传完，等一下再发布"));
+                return;
+            }
+            const QString versionText = m_resourceVersionEdit ? m_resourceVersionEdit->text().trimmed()
+                                                               : QString();
+            if (versionText.isEmpty())
+            {
+                NotificationManager::showInfo(this, tr("请填写版本号（如 1.2.0）"));
+                if (m_resourceVersionEdit)
+                    m_resourceVersionEdit->setFocus();
+                return;
+            }
+            if (versionText.size() > 40)
+            {
+                NotificationManager::showInfo(this, tr("版本号太长了，最多 40 个字"));
                 return;
             }
         }
@@ -2144,19 +3402,25 @@ void ForumComposerPage::submit()
     const QString boardSlug = tutorialMode
                                   ? QString::fromLatin1(kTutorialShareBoardSlug)
                                   : resourceMode
-                                        ? QString::fromLatin1(pluginKind ? kPluginShareBoardSlug
-                                                                         : kSchematicShareBoardSlug)
+                                        ? QString::fromLatin1(pluginKind
+                                                                  ? kPluginShareBoardSlug
+                                                                  : schematicKind
+                                                                        ? kSchematicShareBoardSlug
+                                                                        : kResourceShareBoardSlug)
                                         : m_boardCombo->currentData().toString();
     m_submitButton->setEnabled(false);
+    m_draftButton->setEnabled(false);
     m_statusLabel->setText(tr("正在发布…"));
     m_statusLabel->setStyleSheet(QString());
 
     const auto finish = [this]() {
         m_submitButton->setEnabled(true);
+        m_draftButton->setEnabled(true);
         m_statusLabel->clear();
     };
     const auto fail = [this](const QString &message) {
         m_submitButton->setEnabled(true);
+        m_draftButton->setEnabled(true);
         m_statusLabel->setText(message);
         m_statusLabel->setStyleSheet(StyleKit::resolve(QStringLiteral("color: @WARNING_TEXT@;")));
     };
@@ -2165,7 +3429,14 @@ void ForumComposerPage::submit()
         finish();
         if (threadId <= 0)
             return;
+        // 已经发出去了，这份草稿就没用了；离开页面时也别把表单再存成草稿
+        ForumDraftStore::instance()->removeDraft(draftKey());
+        m_draftHandledKey = draftKey();
+        m_suppressAutoDraft = true;
+        refreshDraftBanner();
         m_tagsEditor->rememberTags();
+        // 这次可能是「新建合集」发出去的：重新拉一遍，下次进来下拉里就有它
+        loadCollections();
         emit threadCreated(threadId);
     };
 
@@ -2176,7 +3447,8 @@ void ForumComposerPage::submit()
             title, content, tags, bounty, onCreated,
             [this, fail](const QString &message, int) {
                 fail(message);
-            });
+            },
+            collection);
         return;
     }
 
@@ -2187,7 +3459,8 @@ void ForumComposerPage::submit()
             m_navKind, navigationUrl, title, content, tags, carouselItems, coverUploadId, onCreated,
             [this, fail](const QString &message, int) {
                 fail(message);
-            });
+            },
+            collection);
         return;
     }
 
@@ -2201,7 +3474,8 @@ void ForumComposerPage::submit()
             title, content, tags, attachmentIds, coverUploadId, onCreated,
             [this, fail](const QString &message, int) {
                 fail(message);
-            });
+            },
+            collection);
         return;
     }
 
@@ -2217,6 +3491,61 @@ void ForumComposerPage::submit()
                 carouselItems, coverUploadId, onCreated,
                 [this, fail](const QString &message, int) {
                     fail(message);
+                },
+                collection);
+        }
+        else if (forumResourceKind)
+        {
+            // 方块盒子资源：作品信息按 Modrinth 的项目 + 版本提交（服务端固定发到资源分享板块）
+            const auto splitList = [](const QString &text, int maxItems) {
+                QStringList list;
+                const QStringList parts = text.split(QRegularExpression(QStringLiteral("[,，、]")),
+                                                     Qt::SkipEmptyParts);
+                for (const QString &part : parts)
+                {
+                    const QString value = part.trimmed();
+                    if (!value.isEmpty() && !list.contains(value))
+                        list.append(value);
+                    if (list.size() >= maxItems)
+                        break;
+                }
+                return list;
+            };
+            ForumResourcePublishRequest request;
+            request.kind = m_kindSlug;
+            request.title = title;
+            request.content = content;
+            request.summary = m_resourceSummaryEdit ? m_resourceSummaryEdit->text().trimmed() : QString();
+            request.license = m_resourceLicenseEdit ? m_resourceLicenseEdit->text().trimmed() : QString();
+            request.tags = tags;
+            request.categories = m_resourceCategoriesEdit
+                                     ? splitList(m_resourceCategoriesEdit->text(), 8)
+                                     : QStringList();
+            request.uploadId = m_resourceUpload.uploadId;
+            request.iconUploadId = m_resourceIconUpload.isValid() ? m_resourceIconUpload.id : 0;
+            request.coverUploadId = coverUploadId;
+            request.links = links;
+            request.carousel = carouselItems;
+            request.source = workSource;
+            request.version.version = m_resourceVersionEdit->text().trimmed();
+            request.version.gameVersions = m_resourceGameVersionsEdit
+                                               ? splitList(m_resourceGameVersionsEdit->text(), 64)
+                                               : QStringList();
+            request.version.loaders = (m_kindSlug == QLatin1String("mod") && !m_rustEdition
+                                       && m_resourceLoadersEdit)
+                                          ? splitList(m_resourceLoadersEdit->text(), 8)
+                                          : QStringList();
+            request.version.releaseType = m_resourceReleaseTypeCombo
+                                              ? m_resourceReleaseTypeCombo->currentData().toString()
+                                              : QStringLiteral("release");
+            request.version.changelog = m_resourceChangelogEdit
+                                            ? m_resourceChangelogEdit->toPlainText().trimmed()
+                                            : QString();
+            request.collection = collection;
+            ForumContentService::instance()->createResourceThread(
+                request, onCreated,
+                [this, fail](const QString &message, int) {
+                    fail(message);
                 });
         }
         else
@@ -2226,7 +3555,8 @@ void ForumComposerPage::submit()
                 carouselItems, coverUploadId, onCreated,
                 [this, fail](const QString &message, int) {
                     fail(message);
-                });
+                },
+                collection);
         }
         return;
     }
@@ -2235,5 +3565,6 @@ void ForumComposerPage::submit()
         boardSlug, title, content, tags, onCreated,
         [this, fail](const QString &message, int) {
             fail(message);
-        });
+        },
+        collection);
 }

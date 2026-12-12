@@ -36,6 +36,7 @@ class HomeAnnouncementBar;
 class HomeFriendsPanel;
 class HomeHotThreadsPanel;
 struct InstanceFolderInfo;
+struct HorizonInstance;
 
 struct RecentPlayEntry
 {
@@ -60,6 +61,10 @@ class HomePage : public QWidget
   Q_OBJECT
 
 public:
+    /// 安卓启动游戏前调用：彻底释放 3D 皮肤预览的 GL 控件，
+    /// 避免它的 OpenGL 上下文和游戏进程内的 GL 上下文互相踩踏（真机会 SIGSEGV）。
+    void releaseSkinGlPreview();
+public:
   explicit HomePage(QWidget *parent = nullptr);
   ~HomePage();
 
@@ -72,6 +77,10 @@ public slots:
 
   // 切换游戏版本模式（Java版 / 基岩版），重建「资源下载」快捷入口卡片
   void setBedrockMode(bool bedrock);
+
+  /** 切换 Rust 版模式：快捷入口、最近游玩与启动面板换成 Rust 版入口 */
+  void setRustMode(bool rust);
+  bool isRustMode() const { return m_rustMode; }
 
   /** 同步当前实例名（MainWindow 在切换/恢复实例时推送），经典模式面板显示用 */
   void setCurrentInstanceName(const QString &name);
@@ -103,6 +112,21 @@ signals:
   void texturesClicked();            // 材质包
   void bedrockWorldsClicked();       // 地图
   void scriptsClicked();             // 脚本
+  // Rust 版快捷入口信号（仅 Rust 版模式使用）
+  void rustInstallVersionRequested();   // 安装新实例（运行时 / 版本 / 准备资源）
+  void rustModpackDownloadRequested();  // 下载整合包
+  void rustModpackImportRequested();    // 导入整合包
+  void rustModsRequested();             // 模组
+  void rustResourcepacksRequested();    // 资源包
+  void rustShadersRequested();          // 光影包
+  void rustDatapacksRequested();        // 数据包
+  // Rust 版实例卡片（最近游玩位置展示 Rust 实例）
+  void rustInstanceLaunchRequested(const QString &instanceId);
+  void rustInstancesRequested();
+  void rustInstanceHealthCheckRequested(const QString &instanceId);
+  void rustInstanceLogsRequested(const QString &instanceId);
+  void rustInstanceSavesRequested(const QString &instanceId);
+  void rustInstanceFolderRequested(const QString &instanceId);
   // Recent play signals (Section 3)
   void recentPlayLaunchClicked(const QString &name);
   void recentPlaySettingsClicked(const QString &name);
@@ -142,8 +166,6 @@ signals:
   void instanceSelectRequested();
   /** 请求打开当前实例的设置 */
   void instanceSettingsRequested();
-  /** 请求打开实例助手窗口 */
-  void instanceAssistantRequested();
 
   // 首页好友栏（最近游玩下方）
   /** 点击好友卡片：打开与该好友的私信页 */
@@ -210,6 +232,7 @@ private:
   QStackedWidget *m_skinPageStack = nullptr;  // 0=默认（3D 预览/空态） 1=经典
   QPushButton *m_modeDefaultBtn = nullptr;
   QPushButton *m_modeClassicBtn = nullptr;
+  QWidget *m_skinModeRow = nullptr;   // 底部「默认 / 经典」切换条（Rust 版模式下隐藏）
   QString m_skinPanelMode = QStringLiteral("default");   // "default" / "classic"
   void loadSkinPanelMode();                              // 启动时读取持久化的选择
   void setSkinPanelMode(const QString &mode);            // 切换并持久化
@@ -226,7 +249,6 @@ private:
   QPushButton *m_classicLaunchBtn = nullptr;
   QPushButton *m_classicSelectBtn = nullptr;
   QPushButton *m_classicSettingsBtn = nullptr;
-  QPushButton *m_classicAssistantBtn = nullptr;
   QLabel *m_classicInstanceName = nullptr;
   QString m_homeInstanceName;                 // 当前实例名（MainWindow 同步推送）
 
@@ -264,6 +286,12 @@ private:
   void toggleRecentPlayPin(const QString &key);              // 固定/取消固定
   void sortRecentPlays();                                    // 固定置顶后按时间降序
   QStringList m_pinnedRecentKeys;                            // 已固定的记录标识（持久化）
+
+  // Rust 版：最近游玩位置改为展示 Rust 实例卡片
+  void rebuildRustInstanceContent();
+  QWidget* buildRustInstanceCard(const HorizonInstance &inst, QWidget *parent, int cardWidth);
+  QString m_rustBuiltSignature;   // 上次重建时的实例数据指纹（没变就不重建，避免布局反复跳）
+  bool m_rustMode = false;
 
   // Section 3.1: Friends（最近游玩下方的好友栏）
   QWidget* createFriendsSection();
@@ -338,3 +366,4 @@ private:
   // 辅助方法：格式化相对时间
   QString formatRelativeTime(const QDateTime &time) const;
 };
+

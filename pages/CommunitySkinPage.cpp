@@ -257,10 +257,13 @@ bool CommunitySkinPage::eventFilter(QObject *watched, QEvent *event)
 void CommunitySkinPage::showStatus(const QString &text, bool error)
 {
     m_statusLabel->setText(text);
+    const bool dark = ThemeManager::instance()->currentTheme() != ThemeManager::LightTheme;
     if (error)
-        m_statusLabel->setStyleSheet(
-            QStringLiteral("color:#c62828;background:#fdecea;border:1px solid #f3c5c2;"
-                           "border-radius:9px;padding:6px 10px;"));
+        m_statusLabel->setStyleSheet(dark
+            ? QStringLiteral("color:#ff6b6b;background:#5d2d2d;border:1px solid #8d4d4d;"
+                             "border-radius:9px;padding:6px 10px;")
+            : QStringLiteral("color:#c62828;background:#fdecea;border:1px solid #f3c5c2;"
+                             "border-radius:9px;padding:6px 10px;"));
     else
         m_statusLabel->setStyleSheet(QString());
 }
@@ -420,9 +423,15 @@ void CommunitySkinPage::updatePager()
 
 QString CommunitySkinPage::skinSiteBaseUrl() const
 {
-    const QString fromEnv = qEnvironmentVariable("BLOCKBOX_SKIN_SITE_URL");
-    if (!fromEnv.trimmed().isEmpty())
-        return fromEnv.trimmed().remove(QLatin1Char('/'));
+    const QString fromEnv = qEnvironmentVariable("BLOCKBOX_SKIN_SITE_URL").trimmed();
+    if (!fromEnv.isEmpty())
+    {
+        // 只去掉结尾的斜杠：QString::remove('/') 会把 "http://" 里的斜杠一起删掉
+        QString base = fromEnv;
+        while (base.endsWith(QLatin1Char('/')))
+            base.chop(1);
+        return base;
+    }
     return QStringLiteral("https://skin.mcblockbox.top");
 }
 

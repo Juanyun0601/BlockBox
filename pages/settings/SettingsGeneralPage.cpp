@@ -18,10 +18,8 @@
 #include "components/NotificationHistoryDialog.h"
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
-#include "components/QuizDialog.h"
 #include "platform.h"
 #include "utils/ForumAccountService.h"
-#include "utils/QuizBank.h"
 #include "utils/SettingsManager.h"
 #include "utils/UpdateChecker.h"
 #include "utils/WorldMap/StructureIcons.h"
@@ -354,30 +352,6 @@ void SettingsPage::initGeneralSettings()
     QHBoxLayout *onboardingRow = appendSettingRow(onboardingCard,
         tr("新手引导"), tr("重新打开首次启动时的引导页面，可重新设置语言、下载源、账户、Java 与实例文件夹等。"), QString(), true);
     onboardingRow->addWidget(openGuideBtn);
-
-    // ── 入站答题 ──
-    QVBoxLayout *quizCard = createSettingsCard(layout, tr("入站答题"));
-
-    QPushButton *startQuizBtn = new QPushButton(
-        ForumAccountService::instance()->hasPassedQuiz() ? tr("再答一次") : tr("开始答题"));
-    startQuizBtn->setObjectName("historyBtn");
-    startQuizBtn->setCursor(Qt::PointingHandCursor);
-    connect(startQuizBtn, &QPushButton::clicked, this, [this, startQuizBtn]() {
-        QWidget *host = window();
-        QuizDialog dialog(host);
-        dialog.exec();
-        // 只有真通过了（而不是弹窗里点了「去登录」）才提示成功
-        if (ForumAccountService::instance()->hasPassedQuiz()) {
-            startQuizBtn->setText(tr("再答一次"));
-            if (host)
-                NotificationManager::showSuccess(
-                    host, tr("已通过入站答题，分数 %1 分。").arg(QuizBank::lastScore()), 6000);
-        }
-    });
-
-    QHBoxLayout *quizRow = appendSettingRow(quizCard,
-        tr("入站答题"), tr("从题库随机抽 50 题，每题 2 分，达到 80 分即通过；答错会显示正确答案与解析。答题通过后这个账号才能发帖和评论。"), QString(), true);
-    quizRow->addWidget(startQuizBtn);
 
     // ── 迁移旧启动器 ──
     QVBoxLayout *migrationCard = createSettingsCard(layout, tr("从旧启动器迁移"));

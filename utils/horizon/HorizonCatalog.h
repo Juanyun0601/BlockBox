@@ -22,6 +22,7 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 /// 目录里的一个文件
@@ -91,6 +92,8 @@ private slots:
 private:
     explicit HorizonCatalog(QObject *parent = nullptr);
     void parse(const QByteArray &data);
+    /** 依次尝试方块盒子镜像 / 官方目录 */
+    void startNextRequest();
 
     static HorizonCatalog *s_instance;
 
@@ -98,6 +101,8 @@ private:
     QNetworkReply *m_reply = nullptr;
     QVector<HorizonCatalogRelease> m_releases;
     QString m_error;
+    QStringList m_pendingUrls;
+    int m_urlIndex = 0;
     bool m_fetched = false;
     bool m_fetching = false;
 };

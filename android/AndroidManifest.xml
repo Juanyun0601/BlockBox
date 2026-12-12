@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.blockbox.launcher"
-    android:versionCode="16"
-    android:versionName="beta12"
+    android:versionCode="17"
+    android:versionName="beta13"
     android:installLocation="auto">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -26,6 +26,22 @@
     <!-- 相机不是必需硬件：没有摄像头的设备（部分平板 / 电视盒）也要能装上，
          这些设备里扫码页会引导用户改用「直接输入登录码」 -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <!-- 安卓 11+ 的应用可见性声明：不声明的话 getPackageManager / getLaunchIntentForPackage
+         只看得到自己，检测「基岩版装没装」「手机版 Rust 版装没装」会永远返回没装。
+         这里只列出需要检测/拉起的包名；末尾再放一条 LAUNCHER 查询，用于
+         Rust 版移植版改名后包名又变时的兜底识别。 -->
+    <queries>
+        <package android:name="com.mojang.minecraftpe" />
+        <package android:name="dev.horizon.android" />
+        <package android:name="dev.horizon.android.dev" />
+        <package android:name="dev.starling.android" />
+        <package android:name="com.starling.android" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:hardwareAccelerated="true"
@@ -53,6 +69,15 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 浏览器 / 微信授权完成后回跳 blockbox:// 链接：把软件拉回前台，
+                 授权结果靠软件自己的设备码轮询收尾（微信登录、扫码授权、拾木空间绑定、
+                 联机邀请链接都会用到）。singleTop 下会走 onNewIntent，不会重开一个实例 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="blockbox" />
             </intent-filter>
             <!-- Qt loader 必需：主库名，缺此项 QtLoader 直接 Failed，应用无法启动 -->
             <meta-data

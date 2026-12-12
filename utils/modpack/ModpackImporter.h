@@ -33,6 +33,8 @@ public:
   void setZipFilePath(const QString& path) { m_zipPath = path; }
   void setInstanceName(const QString& name) { m_instanceName = name; }
   void setInstancePath(const QString& path) { m_instancePath = path; }
+  /// 安装完成后实例真正落到的目录（带加载器时是加载器版本目录，可能不是预设值）
+  QString installedInstancePath() const { return m_instancePath; }
 
   /**
    * 任务栏里那条「安装整合包」任务的 id（在线安装时由主窗口建好再交进来）。

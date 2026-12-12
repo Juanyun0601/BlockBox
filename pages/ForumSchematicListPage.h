@@ -12,7 +12,8 @@
  *   - BuildSchematics：buildschematics.com 的投影（只列卡片，下载走官网页面）。
  *
  * 卡片外观与「下载模组」「插件」等列表页一致；点「下载」直接把投影存进当前实例的
- * schematics 目录，点「看原帖」跳到对应网站看介绍与评论。
+ * schematics 目录，点「看原帖」跳到对应网站看介绍与评论。整张卡片也可以单击进详情：
+ * 四个来源都进应用内的详情页，Reden / BuildSchematics 的统一用外部投影详情页。
  */
 #pragma once
 
@@ -61,6 +62,12 @@ signals:
 
     /** 点了拾木空间投影帖的「查看详情」：进应用内详情页 */
     void shimuPostOpenRequested(const ShimuPostInfo &post);
+
+    /** 点了 Reden 投影卡：进应用内的投影详情页 */
+    void redenItemOpenRequested(const RedenSchematicInfo &item);
+
+    /** 点了 BuildSchematics 投影卡：进应用内的投影详情页 */
+    void buildSchematicOpenRequested(const BuildSchematicInfo &item);
 
     /** 网络失败需要登录/人机验证时提示跳账户页 */
     void loginRequested();

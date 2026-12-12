@@ -51,6 +51,8 @@ signals:
     void taskDetailRequested(const QString &taskId);
     /** 启动卡片被点击：携带卡片所属实例路径，主窗口据此聚焦对应启动会话 */
     void launchTaskCardClicked(const QString &instancePath);
+    /** 启动卡片上的助手入口被点击：打开该实例的实例助手 */
+    void launchCardAssistantRequested(const QString &instancePath);
     void showTaskListPageRequested();
     /** 收起状态变化（true=已收起，只剩展开按钮） */
     void collapsedChanged(bool collapsed);

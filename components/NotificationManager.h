@@ -6,6 +6,8 @@
 #include <QObject>
 #include <QSet>
 
+#include <functional>
+
 #include "NotificationCard.h"
 
 struct NotificationRecord {
@@ -26,6 +28,15 @@ public:
     static void showError(QWidget *parent, const QString &text, int duration = 7000);
     /// 同 showError，但卡片上多一个「网络自检」按钮（下载/加载因网络失败时用）
     static void showErrorWithNetworkCheck(QWidget *parent, const QString &text, int duration = 7000);
+
+    /**
+     * @brief 带一个自定义操作按钮的提示
+     *
+     * 例如万能拖安装完成后卡片上的「撤销」：点按钮先收起卡片，再执行回调。
+     */
+    static void showAction(QWidget *parent, NotificationCard::Type type, const QString &text,
+                           const QString &actionText, const std::function<void()> &onAction,
+                           int duration = 8000);
 
     /**
      * @brief 拼装「标题 + 详情」两段式文案
@@ -54,7 +65,8 @@ private:
     ~NotificationManager() override;
 
     void showCard(NotificationCard::Type type, QWidget *parent, const QString &text, int duration,
-                  const QString &actionText = QString());
+                  const QString &actionText = QString(),
+                  const std::function<void()> &onAction = {});
     void removeCard(NotificationCard *card);
 
     static NotificationManager *m_instance;

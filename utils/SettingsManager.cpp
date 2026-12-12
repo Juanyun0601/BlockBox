@@ -497,6 +497,12 @@ void SettingsManager::setAutoSelectJava(bool enabled)
 void SettingsManager::setProperty(const QString &key, const QVariant &value)
 {
     m_settings->setValue(key, value);
+    // 协议同意这类「一次写入、之后只读」的关键项必须立刻落盘：
+    // QSettings 默认是懒写入，进程被强杀（安卓上启动游戏崩溃很常见）时还没 flush，
+    // 下次启动就会认为「用户没同意过」，于是协议确认反复出现。
+    if (key.startsWith(QLatin1String("legal/"))) {
+        m_settings->sync();
+    }
 }
 
 QVariant SettingsManager::property(const char *key, const QVariant &defaultValue) const
@@ -1142,6 +1148,22 @@ void SettingsManager::setTranslationConfig(const TranslationConfig &config)
     m_settings->setValue("translation/sourceLanguage", config.sourceLanguage);
 }
 
+GameEdition SettingsManager::currentGameEdition() const
+{
+    return GameEditionInfo::fromKey(m_settings->value("edition/current").toString());
+}
+
+void SettingsManager::setCurrentGameEdition(GameEdition edition)
+{
+    if (currentGameEdition() == edition)
+        return;
+
+    m_settings->setValue("edition/current", GameEditionInfo::key(edition));
+    // 版本是「下次启动按哪个界面起来」的凭证：立刻落盘，
+    // 否则进程被系统回收（安卓上很常见）时会退回 Java 版
+    m_settings->sync();
+}
+
 bool SettingsManager::isExperimentalBedrockEnabled() const
 {
     return m_settings->value("experimental/bedrock", false).toBool();
@@ -1237,4 +1259,7 @@ bool SettingsManager::isCommunityAgreementAccepted() const
 void SettingsManager::setCommunityAgreementAccepted(bool accepted)
 {
     m_settings->setValue("community/agreementAccepted", accepted);
+    // 与使用协议同理：一次写入、之后只读，立即落盘，免得进程被强杀后
+    // 下次发布又弹一遍社区规范
+    m_settings->sync();
 }

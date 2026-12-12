@@ -67,11 +67,12 @@ void RingProgressWidget::paintEvent(QPaintEvent *event)
     rect.translate((width() - side) / 2.0, (height() - side) / 2.0);
 
     const double penWidth = side * 0.085;
-    const double radius = rect.width() / 2.0;
     const QPointF center = rect.center();
 
-    // 轨道
-    QPen trackPen(QColor(15, 23, 42, 24), penWidth);
+    // 轨道：用文字色带透明度，深浅主题下都是「比背景稍深一点」的细环
+    QColor trackColor = m_textColor;
+    trackColor.setAlpha(28);
+    QPen trackPen(trackColor, penWidth);
     trackPen.setCapStyle(Qt::RoundCap);
     painter.setPen(trackPen);
     painter.setBrush(Qt::NoBrush);
@@ -168,7 +169,9 @@ void SpeedChartWidget::paintEvent(QPaintEvent *event)
     const double padBottom = 6.0;
 
     // 基线
-    painter.setPen(QPen(QColor(15, 23, 42, 14), 1));
+    QColor baseline = m_textColor;
+    baseline.setAlpha(24);
+    painter.setPen(QPen(baseline, 1));
     painter.drawLine(QPointF(padX, H - padBottom), QPointF(W - padX, H - padBottom));
 
     if (m_samples.size() < 2)
@@ -319,10 +322,12 @@ void StageStepperWidget::paintEvent(QPaintEvent *event)
     }
     const double edgeInset = qBound(18.0, halfLabelMax + 2.0, qMax(18.0, width() * 0.24));
 
-    // 连接线（轨道）
+    // 连接线（轨道）；同样跟随主题，深色下不会变成一条看不清的深色线
     const double leftX = edgeInset;
     const double rightX = qMax(leftX, width() - edgeInset);
-    painter.setPen(QPen(QColor(15, 23, 42, 18), 3));
+    QColor trackColor = m_textColor;
+    trackColor.setAlpha(26);
+    painter.setPen(QPen(trackColor, 3));
     painter.drawLine(QPointF(leftX, dotY), QPointF(rightX, dotY));
 
     // 连接线（已填充）
@@ -345,8 +350,12 @@ void StageStepperWidget::paintEvent(QPaintEvent *event)
         const double cx = leftX + stepX * i;
         const QPointF c(cx, dotY);
 
-        QColor dotColor = QColor(255, 255, 255);
-        QColor borderColor = QColor(15, 23, 42, 26);
+        // 未完成的圆点：半透明文字色描边 + 一点淡填充，
+        // 不再用写死的白色（深色主题下会变成一排扎眼的白点）
+        QColor dotColor = m_textColor;
+        dotColor.setAlpha(18);
+        QColor borderColor = m_textColor;
+        borderColor.setAlpha(80);
         bool filled = (m_currentIndex >= 0 && i < m_currentIndex);
         bool current = (i == m_currentIndex);
 
@@ -374,7 +383,9 @@ void StageStepperWidget::paintEvent(QPaintEvent *event)
             // 当前阶段：彩色描边 + 外圈光晕
             QPen glowPen(m_accentColor, 1.5);
             painter.setPen(glowPen);
-            painter.setBrush(QColor(255, 255, 255));
+            QColor currentFill = m_accentColor;
+            currentFill.setAlpha(40);
+            painter.setBrush(currentFill);
             painter.drawEllipse(c, dotR, dotR);
             painter.setPen(QPen(m_accentColor, 1));
             QColor halo = m_accentColor;

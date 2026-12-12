@@ -2609,6 +2609,18 @@ QWidget#launchTaskCard QLabel#progressLabel {
     border: none;
 }
 
+/* 启动任务卡片右下的实例助手入口 */
+QPushButton#launchCardAssistantBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 5px;
+    padding: 0;
+}
+
+QPushButton#launchCardAssistantBtn:hover {
+    background-color: @BG_HOVER@;
+}
+
 /* 下载任务卡片 �?玻璃态近�?*/
 
 /* 下载任务卡片实例�?*/
@@ -4843,6 +4855,24 @@ QPushButton#appDialogBtnPrimary:pressed {
 QPushButton#appDialogBtnPrimary:disabled {
     background-color: @PRIMARY_LIGHT@;
     color: @TEXT_ON_PRIMARY@;
+}
+
+/* 购物车弹窗：资源行与列表容器 */
+QWidget#cartItemRow {
+    background-color: @BG_MUTED@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+
+QWidget#cartItemRow:hover {
+    background-color: @BG_HOVER@;
+    border: 1px solid @BORDER_STRONG@;
+}
+
+QScrollArea#cartScrollArea,
+QWidget#cartRowContainer {
+    background-color: transparent;
+    border: none;
 }
 
 /* 对话框图标按�?*/
@@ -7395,6 +7425,11 @@ QLabel#tdStatSpeed, QLabel#tdStatSize, QLabel#tdStatEta, QLabel#tdStatStage {
     border: none;
 }
 
+/* 阶段名比数字长（「安装游戏本体」），字号收一点，窄窗口也放得下 */
+QLabel#tdStatStage {
+    font-size: 15px;
+}
+
 /* 通用卡片 */
 QWidget#tdCard {
     background-color: @BG_CARD@;
@@ -7468,6 +7503,39 @@ QLabel#tdFootMono {
 QWidget#tdFileRow {
     background-color: transparent;
     border-bottom: 1px solid @BORDER_LIGHT@;
+}
+
+/* 文件清单自己的滚动区：整合包几百个文件时列表内部滚动，不顶长整页 */
+QScrollArea#tdFileScroll {
+    background-color: transparent;
+    border: none;
+}
+
+QScrollArea#tdFileScroll QWidget#qt_scrollarea_viewport,
+QWidget#tdFileList {
+    background-color: transparent;
+}
+
+QScrollArea#tdFileScroll QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 0;
+}
+
+QScrollArea#tdFileScroll QScrollBar::handle:vertical {
+    background-color: @BORDER_STRONG@;
+    border-radius: 4px;
+    min-height: 28px;
+}
+
+QScrollArea#tdFileScroll QScrollBar::add-line:vertical,
+QScrollArea#tdFileScroll QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QScrollArea#tdFileScroll QScrollBar::add-page:vertical,
+QScrollArea#tdFileScroll QScrollBar::sub-page:vertical {
+    background: transparent;
 }
 
 QLabel#tdFileName {
@@ -9023,6 +9091,35 @@ QLabel#settingWarningLabel {
 }
 
 /* JVM鍙傛暟缂栬緫妗嗭紙绛夊瀛椾綋锛屼笌鍏ㄥ眬杈撳叆妗嗕繚鎸佷竴鑷寸殑鍦嗚涓庡唴杈硅窛锛?*/
+/* 设置行里的操作按钮（图形层：重新检测 / 安装 / 卸载） */
+QPushButton#settingActionBtn {
+    background-color: transparent;
+    color: @TEXT_SECONDARY@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+    padding: 6px 12px;
+    font-size: 12px;
+}
+
+QPushButton#settingActionBtn:hover {
+    background-color: @BG_HOVER@;
+    color: @TEXT_PRIMARY@;
+    border-color: @BORDER_STRONG@;
+}
+
+QPushButton#settingActionBtn:disabled {
+    color: @TEXT_DISABLED@;
+    border-color: @BORDER@;
+}
+
+/* 设置行里的次要说明（图形层目录 / 缺少库的提示） */
+QLabel#settingDescLabel {
+    background-color: transparent;
+    border: none;
+    color: @TEXT_TERTIARY@;
+    font-size: 12px;
+}
+
 QTextEdit#jvmParamsEdit {
     background-color: @BG_CARD@;
     color: @TEXT_PRIMARY@;
@@ -12294,20 +12391,87 @@ QLabel#taskPriorityChip[level="low"] {
     background: @BG_MUTED@;
 }
 
-/* AI 提问弹窗：问题文字与选项按钮跟随主题 */
+/* ============================================================
+ * AI 助手「向用户提问」弹窗：软件内嵌居中卡片（遮罩 + 圆角卡片）
+ * 与 appMsgBox 系列同一套观感，颜色全部走主题 token
+ * ============================================================ */
+QWidget#aiAskUserCard {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 16px;
+}
+
+QLabel#aiAskUserIcon {
+    background-color: @PRIMARY@;
+    color: @TEXT_ON_PRIMARY@;
+    border-radius: 9px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+QLabel#aiAskUserTitle {
+    background: transparent;
+    color: @TEXT_PRIMARY@;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+/* 问题文字 */
 QLabel#aiQuestionText {
-    font-size: 14px;
+    font-size: 13px;
     color: @TEXT_PRIMARY@;
     background: transparent;
 }
 
+/* 自由输入框 */
+QLineEdit#aiQuestionInput {
+    padding: 6px 10px;
+    border: 1px solid @BORDER_STRONG@;
+    border-radius: 9px;
+    background: @BG_MUTED@;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    selection-background-color: @PRIMARY@;
+}
+
+QLineEdit#aiQuestionInput:focus {
+    border-color: @PRIMARY@;
+}
+
+/* 选项区：选项过多时由滚动容器承载 */
+QWidget#aiQuestionOptionsBox,
+QScrollArea#aiQuestionOptionsScroll,
+QScrollArea#aiQuestionOptionsScroll > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}
+
+QScrollArea#aiQuestionOptionsScroll QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 4px 0;
+}
+
+QScrollArea#aiQuestionOptionsScroll QScrollBar::handle:vertical {
+    background: @BORDER_HOVER@;
+    border-radius: 3px;
+    min-height: 24px;
+}
+
+QScrollArea#aiQuestionOptionsScroll QScrollBar::add-line:vertical,
+QScrollArea#aiQuestionOptionsScroll QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+/* 选项按钮：点一下即回答 */
 QPushButton#aiQuestionOptionBtn {
     padding: 8px 12px;
     text-align: left;
     border: 1px solid @BORDER@;
     border-radius: 8px;
-    background: @BG_CARD@;
+    background: @BG_MUTED@;
     color: @TEXT_PRIMARY@;
+    font-size: 13px;
 }
 
 QPushButton#aiQuestionOptionBtn:hover {
@@ -12315,18 +12479,52 @@ QPushButton#aiQuestionOptionBtn:hover {
     border-color: @PRIMARY@;
 }
 
+/* 既给选项又允许自由输入时的「用输入文本回答」 */
 QPushButton#aiQuestionUseInputBtn {
     padding: 8px 12px;
     text-align: center;
     border: 1px solid @PRIMARY@;
     border-radius: 8px;
-    background: @PRIMARY_BG@;
-    color: @ACCENT_TEXT@;
+    background: @PRIMARY@;
+    color: @TEXT_ON_PRIMARY@;
+    font-size: 13px;
     font-weight: 600;
 }
 
 QPushButton#aiQuestionUseInputBtn:hover {
+    background: @PRIMARY_HOVER@;
+    border-color: @PRIMARY_HOVER@;
+}
+
+/* 取消 / 确定 */
+QPushButton#aiQuestionCancelBtn {
+    padding: 7px 22px;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+    background: @BG_CARD@;
+    color: @TEXT_SECONDARY@;
+    font-size: 13px;
+}
+
+QPushButton#aiQuestionCancelBtn:hover {
     background: @BG_HOVER@;
+    border-color: @BORDER_HOVER@;
+    color: @TEXT_PRIMARY@;
+}
+
+QPushButton#aiQuestionConfirmBtn {
+    padding: 7px 22px;
+    border: 1px solid @PRIMARY@;
+    border-radius: 12px;
+    background: @PRIMARY@;
+    color: @TEXT_ON_PRIMARY@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QPushButton#aiQuestionConfirmBtn:hover {
+    background: @PRIMARY_HOVER@;
+    border-color: @PRIMARY_HOVER@;
 }
 
 /* ============================================================
@@ -12977,7 +13175,7 @@ QWidget#OnboardingWizard QFrame#OnboardingWizardCard {
 }
 /* 瀹瑰櫒鑷韩閫忔槑锛堣鐖剁骇椤甸潰閫忓嚭涓诲璇濇鑳屾櫙锛?*/
 QWidget#obwStepper, QWidget#obwStepNode,
-QStackedWidget#obwStack, QWidget#obwPage0, QWidget#obwPageDlSource, QWidget#obwPage1,
+QStackedWidget#obwStack, QWidget#obwPage0, QWidget#obwPageAgreement, QWidget#obwPageDlSource, QWidget#obwPage1,
 QWidget#obwPage2Import, QWidget#obwPage2Manual, QWidget#obwPage3, QWidget#obwPage4,
 QWidget#obwPage5, QWidget#obwPageDone, QScrollArea#obwScroll,
 QFrame#obwFooter {
@@ -13195,6 +13393,63 @@ QLabel#obwTip {
     padding: 10px 14px;
     min-height: 20px;
     max-height: 48px;
+}
+
+/* --- 50.6b 使用协议步骤（两份文档入口 + 同意勾选） --- */
+QFrame#obwAgreementDocRow {
+    background-color: @BG_BASE@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+QLabel#obwAgreementDocName {
+    color: @TEXT_PRIMARY@;
+    font-size: 13.5px;
+    font-weight: 700;
+}
+QLabel#obwAgreementDocSummary {
+    color: @TEXT_TERTIARY@;
+    font-size: 12px;
+}
+QPushButton#obwAgreementDocLink {
+    background-color: transparent;
+    border: none;
+    color: @TEXT_ACCENT@;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 4px 2px;
+}
+QPushButton#obwAgreementDocLink:hover {
+    color: @TEXT_PRIMARY@;
+}
+QCheckBox#obwAgreementCheck {
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 600;
+    spacing: 9px;
+}
+/* indicator 单独写死：这条是整份引导里唯一的勾选框，避免通用规则在不同主题下跑偏 */
+QCheckBox#obwAgreementCheck::indicator {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 2px solid @BORDER_HOVER@;
+    background-color: @BG_CARD@;
+}
+QCheckBox#obwAgreementCheck::indicator:hover {
+    border-color: @PRIMARY@;
+    background-color: @PRIMARY_BG@;
+}
+QCheckBox#obwAgreementCheck::indicator:checked {
+    border: 2px solid @PRIMARY_DARK@;
+    background-color: @PRIMARY@;
+}
+QCheckBox#obwAgreementCheck::indicator:checked:hover {
+    border-color: @PRIMARY@;
+    background-color: @PRIMARY_HOVER@;
+}
+QLabel#obwAgreementNote {
+    color: @TEXT_TERTIARY@;
+    font-size: 11.5px;
 }
 
 /* --- 50.7 启动器卡片（Step2 导入�?--- */
@@ -18300,96 +18555,6 @@ InstanceJavaDownloadPage QPushButton#downloadJavaBtn:disabled {
 }
 
 /* ============================================================
- * 鎵嬫満绔?AI 鍔╂墜锛氬簳閮ㄨ緭鍏ユ爮 + 灞呬腑杈撳叆寮圭獥
- * ============================================================ */
-QWidget#aiChatMobileBar {
-    background: transparent;
-    border: none;
-}
-
-QPushButton#aiChatMobileInputBtn {
-    background: @BG_GLASS@;
-    border: 1.5px solid @BORDER@;
-    border-radius: 25px;
-    padding: 0 18px;
-    text-align: left;
-    font-size: 14px;
-    color: @TEXT_SECONDARY@;
-}
-
-QPushButton#aiChatMobileInputBtn:hover {
-    border: 1.5px solid @BORDER_STRONG@;
-    color: @TEXT_SECONDARY@;
-}
-
-QPushButton#aiChatMobileInputBtn:pressed {
-    background: @BG_HOVER@;
-}
-
-QWidget#aiChatMobileBusyRow {
-    background: transparent;
-    border: none;
-}
-
-QLabel#aiChatMobileBusyDot {
-    background: @PRIMARY@;
-    border-radius: 4px;
-}
-
-QLabel#aiChatMobileBusyLabel {
-    background: transparent;
-    border: none;
-    color: @ACCENT_TEXT@;
-    font-size: 14px;
-    font-weight: 600;
-}
-
-QLabel#aiChatMobileBusyDetail {
-    background: transparent;
-    border: none;
-    color: @TEXT_TERTIARY@;
-    font-size: 12px;
-}
-
-QPushButton#aiChatMobileStopBtn {
-    background: @DANGER@;
-    border: none;
-    border-radius: 20px;
-    padding: 0 20px;
-    color: #ffffff;
-    font-size: 13px;
-    font-weight: 600;
-}
-
-QPushButton#aiChatMobileStopBtn:hover {
-    background: @DANGER_HOVER@;
-}
-
-QWidget#aiComposeCard {
-    background-color: @BG_CARD@;
-    border: 1px solid @BORDER@;
-    border-radius: 18px;
-}
-
-QLabel#aiComposeTitle {
-    background: transparent;
-    border: none;
-    color: @TEXT_PRIMARY@;
-    font-size: 15px;
-    font-weight: 700;
-}
-
-QToolButton#aiComposeCloseBtn {
-    background: transparent;
-    border: none;
-    border-radius: 8px;
-}
-
-QToolButton#aiComposeCloseBtn:hover {
-    background: @BLACK_RGBA_0.06@;
-}
-
-/* ============================================================
    投影预览弹窗（投影详情页 / 投影帖详情页的「投影预览」）
    ============================================================ */
 QWidget#projectionPreviewCard {
@@ -19422,4 +19587,24 @@ QLabel#editionPlatformHint {
     color: @TEXT_SECONDARY@;
     font-size: 12px;
     padding: 10px 12px;
+}
+
+/* ── 详情页下载列表翻页箭头：原先内联写死浅灰底，深色主题下会发白 ── */
+QPushButton#modDetailPageBtn {
+    background-color: @BG_TAB@;
+    border: none;
+    border-radius: 14px;
+}
+QPushButton#modDetailPageBtn:hover {
+    background-color: @BG_HOVER@;
+}
+QPushButton#modDetailPageBtn:disabled {
+    background-color: @BG_MUTED@;
+}
+
+/* ── 皮肤编辑器底部状态栏：文字颜色跟随深色底，避免浅色卡上浅色字 ── */
+#SkinEditorStatusBar QLabel {
+    color: @TEXT_TERTIARY@;
+    background: transparent;
+    font-size: 11px;
 }

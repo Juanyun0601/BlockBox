@@ -6,9 +6,14 @@
  */
 #include "TouchLayoutEditorDialog.h"
 
+#include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -17,11 +22,19 @@
 #include <QPen>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSlider>
+#include <QStandardPaths>
+#include <QStyle>
 #include <QTouchEvent>
 #include <QVBoxLayout>
 
+#include "AppInputDialog.h"
+#include "AppMessageBox.h"
+#include "FclLayoutDownloadDialog.h"
+#include "utils/FclLayout.h"
 #include "utils/ThemeManager.h"
+#include "utils/UiMetrics.h"
 
 using namespace MobileControlSettings;
 
@@ -30,11 +43,40 @@ namespace {
 /// 摇杆有效半径按布局半径外扩一点（与悬浮层一致）
 constexpr qreal kHitSlop = 1.18;
 
+/**
+ * 键位编辑器的理想大小：画布、右侧属性面板、底部电脑键盘要能一眼看全。
+ * 实际开多大按屏幕和宿主窗口的空间折算，小屏 / 小窗口自动退回自适应大小。
+ */
+const QSize kEditorPreferredSize(1220, 900);
+/// 小于这个空间就别硬撑大了，交给卡片按内容自适应
+constexpr int kEditorMinComfortWidth = 760;
+constexpr int kEditorMinComfortHeight = 560;
+
 /// 两点欧氏距离（QPointF 没有现成的 length 方法）
 inline qreal pointDist(const QPointF &a, const QPointF &b)
 {
     const QPointF d = a - b;
     return qSqrt(d.x() * d.x() + d.y() * d.y());
+}
+
+/// 两套键位是否一模一样（拖动精度远大于这里的容差，够判断「改过没有」）
+bool sameControlList(const QVector<MobileControlSettings::TouchControl> &a,
+                     const QVector<MobileControlSettings::TouchControl> &b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (int i = 0; i < a.size(); ++i) {
+        const MobileControlSettings::TouchControl &left = a.at(i);
+        const MobileControlSettings::TouchControl &right = b.at(i);
+        if (left.id != right.id || left.label != right.label
+            || left.action != right.action || left.size != right.size
+            || left.opacity != right.opacity || left.joystick != right.joystick
+            || left.comboKeys != right.comboKeys)
+            return false;
+        if (qAbs(left.x - right.x) > 0.0005 || qAbs(left.y - right.y) > 0.0005)
+            return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -475,6 +517,14 @@ void TouchKeyKeyboard::mousePressEvent(QMouseEvent *event)
     event->accept();
 }
 
+void TouchKeyKeyboard::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    // 先按新宽度把占位高度算出来：布局要拿这个最小高度排下面这块，
+    // 不然画布会先把整块高度吃掉，键盘的最后几行被切在外面
+    relayoutKeys();
+}
+
 void TouchKeyKeyboard::paintEvent(QPaintEvent *event)
 {
     Q_UNUSED(event);
@@ -521,20 +571,68 @@ TouchLayoutEditorDialog::TouchLayoutEditorDialog(QWidget *parent)
     setObjectName(QStringLiteral("touchLayoutEditorDialog"));
     setWindowTitle(tr("自定义键位布局"));
 
+    m_profileId = activeLayoutProfileId();
     m_layout = touchLayout();
 
     QWidget *card = new QWidget(this);
     card->setObjectName(QStringLiteral("touchLayoutEditorCard"));
-    card->setMaximumWidth(940);
-    card->setMaximumHeight(700);
+    m_card = card;
+    // 尺寸交给 applyWindowedCardSize()：按屏幕 / 宿主窗口的空间尽量开大
+    applyWindowedCardSize();
 
     QVBoxLayout *cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(22, 18, 22, 18);
     cardLayout->setSpacing(10);
+    m_cardLayout = cardLayout;
 
     QLabel *title = new QLabel(windowTitle(), card);
     title->setObjectName(QStringLiteral("appDialogTitleLabel"));
-    cardLayout->addWidget(title);
+    m_title = title;
+
+    // 标题行：普通模式显示标题；全屏时标题让位给一行提示，右侧始终有全屏开关
+    QHBoxLayout *titleRow = new QHBoxLayout();
+    titleRow->setSpacing(8);
+    titleRow->addWidget(title);
+    m_fullscreenHint = new QLabel(tr("拖动按钮调整位置"), card);
+    m_fullscreenHint->setObjectName(QStringLiteral("touchLayoutFullscreenHint"));
+    m_fullscreenHint->setVisible(false);
+    titleRow->addWidget(m_fullscreenHint);
+    titleRow->addStretch();
+    m_fullscreenBtn = new QPushButton(tr("全屏"), card);
+    m_fullscreenBtn->setObjectName(QStringLiteral("appDialogBtn"));
+    m_fullscreenBtn->setToolTip(tr("画布铺满整个屏幕，按手机屏幕比例拖放按钮；再点一次或按返回键退出全屏"));
+    titleRow->addWidget(m_fullscreenBtn);
+    cardLayout->addLayout(titleRow);
+
+    // ── 键位方案：同时保存好几套布局，选哪套改哪套、保存后游戏里就用哪套 ──
+    QWidget *profileBar = new QWidget(card);
+    profileBar->setObjectName(QStringLiteral("touchLayoutProfileBar"));
+    m_profileBar = profileBar;
+    QHBoxLayout *profileRow = new QHBoxLayout(profileBar);
+    profileRow->setContentsMargins(0, 0, 0, 0);
+    profileRow->setSpacing(6);
+    // 手机竖屏宽度紧张：这一行只占「方案 + 下拉 + 三个短按钮」，
+    // 按钮具体做什么放在提示里说
+    QLabel *profileLabel = new QLabel(tr("方案"), profileBar);
+    profileRow->addWidget(profileLabel);
+    m_profileCombo = new QComboBox(profileBar);
+    m_profileCombo->setMinimumWidth(110);
+    // 方案名可能很长：下拉的最小宽度按固定几个字算，名字长了自动省略，
+    // 别把这一行撑出屏幕
+    m_profileCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_profileCombo->setMinimumContentsLength(6);
+    m_profileCombo->setToolTip(tr("切换要编辑的键位方案；保存后这套方案就是游戏里使用的那套"));
+    profileRow->addWidget(m_profileCombo, 1);
+    m_newProfileBtn = new QPushButton(tr("新建"), profileBar);
+    m_newProfileBtn->setToolTip(tr("把当前这套键位另存成一套新方案，原来那套保持不变"));
+    m_renameProfileBtn = new QPushButton(tr("改名"), profileBar);
+    m_renameProfileBtn->setToolTip(tr("给当前这套键位方案改个名字"));
+    m_deleteProfileBtn = new QPushButton(tr("删除"), profileBar);
+    m_deleteProfileBtn->setToolTip(tr("删掉当前这套键位方案，至少会保留一套"));
+    profileRow->addWidget(m_newProfileBtn);
+    profileRow->addWidget(m_renameProfileBtn);
+    profileRow->addWidget(m_deleteProfileBtn);
+    cardLayout->addWidget(profileBar);
 
     // 小屏（手机横屏）容不下整块内容：内容装进无框滚动区，滚动浏览
     QScrollArea *scroll = new QScrollArea(card);
@@ -560,6 +658,7 @@ TouchLayoutEditorDialog::TouchLayoutEditorDialog(QWidget *parent)
     QWidget *panel = new QWidget(bodyWidget);
     panel->setObjectName(QStringLiteral("touchLayoutEditPanel"));
     panel->setFixedWidth(250);
+    m_panel = panel;
     QVBoxLayout *panelLayout = new QVBoxLayout(panel);
     panelLayout->setContentsMargins(0, 0, 0, 0);
     panelLayout->setSpacing(8);
@@ -626,11 +725,21 @@ TouchLayoutEditorDialog::TouchLayoutEditorDialog(QWidget *parent)
     cardLayout->addWidget(scroll, 1);
 
     QHBoxLayout *bottomRow = new QHBoxLayout();
+    bottomRow->setSpacing(8);
+    m_importFclBtn = new QPushButton(tr("导入 FCL"), card);
+    m_importFclBtn->setObjectName(QStringLiteral("appDialogBtn"));
+    m_importFclBtn->setToolTip(tr("选择一个 FCL 的键位布局文件（.json），把它的按键和摇杆搬过来"));
+    m_downloadFclBtn = new QPushButton(tr("下载布局"), card);
+    m_downloadFclBtn->setObjectName(QStringLiteral("appDialogBtn"));
+    m_downloadFclBtn->setToolTip(tr("从 FCL 官方布局仓库里挑一套现成的键位，下载后可直接使用"));
     m_resetBtn = new QPushButton(tr("恢复默认布局"), card);
     m_saveBtn = new QPushButton(tr("保存"), card);
     m_saveBtn->setObjectName(QStringLiteral("appDialogBtnPrimary"));
+    m_saveBtn->setToolTip(tr("把当前画布存进这套方案，并设为游戏里使用的那套"));
     QPushButton *cancelBtn = new QPushButton(tr("取消"), card);
     cancelBtn->setObjectName(QStringLiteral("appDialogBtn"));
+    bottomRow->addWidget(m_importFclBtn);
+    bottomRow->addWidget(m_downloadFclBtn);
     bottomRow->addWidget(m_resetBtn);
     bottomRow->addStretch();
     bottomRow->addWidget(m_saveBtn);
@@ -640,6 +749,7 @@ TouchLayoutEditorDialog::TouchLayoutEditorDialog(QWidget *parent)
     QGridLayout *main = new QGridLayout(this);
     main->setContentsMargins(0, 0, 0, 0);
     main->addWidget(card, 0, 0, Qt::AlignCenter);
+    m_mainLayout = main;
 
     // ── 画布 ↔ 属性面板 ──
     connect(m_canvas, &TouchLayoutCanvas::selectionChanged,
@@ -685,13 +795,30 @@ TouchLayoutEditorDialog::TouchLayoutEditorDialog(QWidget *parent)
             this, &TouchLayoutEditorDialog::onDeleteButton);
     connect(m_resetBtn, &QPushButton::clicked,
             this, &TouchLayoutEditorDialog::onResetLayout);
+    connect(m_importFclBtn, &QPushButton::clicked,
+            this, &TouchLayoutEditorDialog::onImportFclLayout);
+    connect(m_downloadFclBtn, &QPushButton::clicked,
+            this, &TouchLayoutEditorDialog::onDownloadFclLayout);
     connect(m_saveBtn, &QPushButton::clicked,
             this, &TouchLayoutEditorDialog::onSave);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+    connect(m_fullscreenBtn, &QPushButton::clicked, this,
+            [this]() { setFullscreenEditing(!m_fullscreen); });
+    connect(m_profileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &TouchLayoutEditorDialog::onProfileChanged);
+    connect(m_newProfileBtn, &QPushButton::clicked,
+            this, &TouchLayoutEditorDialog::onNewProfile);
+    connect(m_renameProfileBtn, &QPushButton::clicked,
+            this, &TouchLayoutEditorDialog::onRenameProfile);
+    connect(m_deleteProfileBtn, &QPushButton::clicked,
+            this, &TouchLayoutEditorDialog::onDeleteProfile);
 
     m_canvas->setLayout(m_layout);
+    reloadProfileCombo();
     refreshPropertyPanel();
     initStyle();
+    // 记住上次是否全屏编辑，下次打开直接沿用
+    setFullscreenEditing(layoutEditorFullscreen());
 }
 
 void TouchLayoutEditorDialog::onSelectionChanged(int index)
@@ -743,8 +870,292 @@ void TouchLayoutEditorDialog::onResetLayout()
 
 void TouchLayoutEditorDialog::onSave()
 {
-    setTouchLayout(m_layout);
+    // 写进当前编辑的那套方案，并把它设为游戏里使用的那套
+    if (!updateLayoutProfile(m_profileId, QString(), m_layout, true))
+        setTouchLayout(m_layout);
     accept();
+}
+
+void TouchLayoutEditorDialog::onImportFclLayout()
+{
+    // 手机上优先打开 FCL 自己的布局目录，玩家直接在 FCL 里做的布局就在这里
+    QString startDir = FclLayout::localLayoutDir();
+    if (startDir.isEmpty())
+        startDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (startDir.isEmpty())
+        startDir = QDir::homePath();
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("选择 FCL 布局文件"), startDir,
+        tr("FCL 布局 (*.json);;所有文件 (*.*)"));
+    if (path.isEmpty())
+        return;
+
+    const FclLayout::ImportResult result = FclLayout::importFile(path);
+    if (!result.ok) {
+        AppMessageBox::warning(this, tr("导入失败"), result.error);
+        return;
+    }
+    applyImportedLayout(result.controls,
+                        result.name.isEmpty() ? QFileInfo(path).completeBaseName() : result.name,
+                        result.warnings);
+}
+
+void TouchLayoutEditorDialog::onDownloadFclLayout()
+{
+    FclLayoutDownloadDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted || dialog.layout().isEmpty())
+        return;
+    applyImportedLayout(dialog.layout(), dialog.layoutName(), dialog.warnings());
+}
+
+void TouchLayoutEditorDialog::applyImportedLayout(
+    const QVector<MobileControlSettings::TouchControl> &controls,
+    const QString &name, const QStringList &warnings)
+{
+    m_layout = controls;
+    m_selected = -1;
+    updateCanvas();
+    m_canvas->setSelectedIndex(-1);
+    refreshPropertyPanel();
+
+    QString message = name.isEmpty()
+        ? tr("已导入 %1 个控件。").arg(m_layout.size())
+        : tr("已导入「%1」，共 %2 个控件。").arg(name).arg(m_layout.size());
+    if (!warnings.isEmpty())
+        message += QStringLiteral("\n\n") + warnings.join(QStringLiteral("\n"));
+    message += QStringLiteral("\n\n") + tr("位置不合适可以直接在预览里拖动微调，满意后点「保存」。");
+    AppMessageBox::information(this, tr("导入 FCL 布局"), message);
+}
+
+// ── 键位方案 ──
+
+QString TouchLayoutEditorDialog::currentProfileName() const
+{
+    const QVector<TouchLayoutProfile> profiles = touchLayoutProfiles();
+    for (const TouchLayoutProfile &profile : profiles) {
+        if (profile.id == m_profileId)
+            return profile.name;
+    }
+    return tr("当前方案");
+}
+
+void TouchLayoutEditorDialog::reloadProfileCombo()
+{
+    const QVector<TouchLayoutProfile> profiles = touchLayoutProfiles();
+    const QSignalBlocker blocker(m_profileCombo);
+    m_profileCombo->clear();
+    for (const TouchLayoutProfile &profile : profiles)
+        m_profileCombo->addItem(profile.name, profile.id);
+
+    int index = m_profileCombo->findData(m_profileId);
+    if (index < 0 && m_profileCombo->count() > 0) {
+        index = 0;
+        m_profileId = m_profileCombo->itemData(0).toString();
+    }
+    if (index >= 0)
+        m_profileCombo->setCurrentIndex(index);
+
+    m_deleteProfileBtn->setEnabled(profiles.size() > 1);
+}
+
+void TouchLayoutEditorDialog::loadProfileIntoCanvas(const QString &id)
+{
+    const QVector<TouchLayoutProfile> profiles = touchLayoutProfiles();
+    for (const TouchLayoutProfile &profile : profiles) {
+        if (profile.id != id)
+            continue;
+        m_profileId = profile.id;
+        m_layout = profile.controls.isEmpty() ? defaultTouchLayout() : profile.controls;
+        m_selected = -1;
+        m_canvas->setMirror(handedness() == Handedness::Left);
+        updateCanvas();
+        m_canvas->setSelectedIndex(-1);
+        refreshPropertyPanel();
+        return;
+    }
+}
+
+bool TouchLayoutEditorDialog::canvasModified() const
+{
+    const QVector<TouchLayoutProfile> profiles = touchLayoutProfiles();
+    for (const TouchLayoutProfile &profile : profiles) {
+        if (profile.id != m_profileId)
+            continue;
+        const QVector<TouchControl> saved =
+            profile.controls.isEmpty() ? defaultTouchLayout() : profile.controls;
+        return !sameControlList(m_layout, saved);
+    }
+    return true;
+}
+
+void TouchLayoutEditorDialog::onProfileChanged(int index)
+{
+    const QString id = m_profileCombo->itemData(index).toString();
+    if (id.isEmpty() || id == m_profileId)
+        return;
+
+    if (canvasModified()) {
+        const AppMessageBox::StandardButton answer = AppMessageBox::question(
+            this, tr("切换键位方案"),
+            tr("「%1」还有没保存的改动，切换后会丢掉，确定切换吗？").arg(currentProfileName()),
+            AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
+        if (answer != AppMessageBox::Yes) {
+            reloadProfileCombo(); // 选择退回当前方案
+            return;
+        }
+    }
+
+    loadProfileIntoCanvas(id);
+    reloadProfileCombo();
+}
+
+void TouchLayoutEditorDialog::onNewProfile()
+{
+    const int count = touchLayoutProfiles().size();
+    const QString suggested = uniqueLayoutProfileName(tr("方案%1").arg(count + 1));
+    bool ok = false;
+    const QString name = AppInputDialog::getText(this, tr("新建键位方案"), tr("方案名称"),
+                                                 QLineEdit::Normal, suggested, &ok);
+    if (!ok)
+        return;
+    QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        trimmed = suggested;
+
+    // 新方案的内容就是画布当前这套：先存下来，接着改的就是它。
+    // 这里先不改游戏里用的方案，点「保存」才切过去，中途取消不会换掉正在用的键位
+    const QString id = addLayoutProfile(trimmed, m_layout, false);
+    if (id.isEmpty())
+        return;
+    m_profileId = id;
+    reloadProfileCombo();
+    refreshPropertyPanel();
+}
+
+void TouchLayoutEditorDialog::onRenameProfile()
+{
+    if (m_profileId.isEmpty())
+        return;
+    const QString oldName = currentProfileName();
+    bool ok = false;
+    const QString name = AppInputDialog::getText(this, tr("重命名键位方案"), tr("方案名称"),
+                                                 QLineEdit::Normal, oldName, &ok);
+    const QString trimmed = name.trimmed();
+    if (!ok || trimmed.isEmpty() || trimmed == oldName)
+        return;
+    if (renameLayoutProfile(m_profileId, trimmed))
+        reloadProfileCombo();
+}
+
+void TouchLayoutEditorDialog::onDeleteProfile()
+{
+    const QVector<TouchLayoutProfile> profiles = touchLayoutProfiles();
+    if (profiles.size() <= 1) {
+        AppMessageBox::information(this, tr("删除键位方案"),
+                                   tr("至少要保留一套键位方案，不能全部删掉。"));
+        return;
+    }
+
+    const AppMessageBox::StandardButton answer = AppMessageBox::question(
+        this, tr("删除键位方案"),
+        tr("确定删除「%1」吗？这套键位删掉后找不回来。").arg(currentProfileName()),
+        AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
+    if (answer != AppMessageBox::Yes)
+        return;
+    if (!removeLayoutProfile(m_profileId))
+        return;
+
+    m_profileId = activeLayoutProfileId();
+    loadProfileIntoCanvas(m_profileId);
+    reloadProfileCombo();
+}
+
+void TouchLayoutEditorDialog::applyWindowedCardSize()
+{
+    // 按屏幕可用范围与宿主窗口的 96% 折算，最多 kEditorPreferredSize：
+    // 桌子上的大窗口能开到大编辑区，手机上则基本铺满，都不会撑出窗口
+    QSize preferred = kEditorPreferredSize;
+    const QSize screenAvail = UiMetrics::fitToScreen(this, QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));
+    if (!screenAvail.isEmpty())
+        preferred = preferred.boundedTo(screenAvail);
+    if (QWidget *host = parentWidget() ? parentWidget()->window() : nullptr) {
+        preferred = preferred.boundedTo(
+            QSize(host->width() * 24 / 25, host->height() * 24 / 25));
+    }
+
+    m_normalMaxSize = kEditorPreferredSize.expandedTo(preferred);
+    // 空间太小（小窗口 / 竖屏手机）时别硬撑，保持卡片按内容自适应
+    m_normalMinSize = (preferred.width() >= kEditorMinComfortWidth
+                       && preferred.height() >= kEditorMinComfortHeight)
+        ? preferred : QSize(0, 0);
+
+    m_card->setMaximumSize(m_normalMaxSize);
+    m_card->setMinimumSize(m_normalMinSize);
+}
+
+void TouchLayoutEditorDialog::setFullscreenEditing(bool on)
+{
+    if (m_fullscreen == on)
+        return;
+    m_fullscreen = on;
+    if (layoutEditorFullscreen() != on)
+        setLayoutEditorFullscreen(on);
+
+    // 全屏时卡片铺满整个弹窗，退出后回到居中的默认尺寸
+    if (on) {
+        m_card->setMinimumSize(0, 0);
+        m_card->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    } else {
+        applyWindowedCardSize();
+    }
+    m_mainLayout->removeWidget(m_card);
+    m_mainLayout->addWidget(m_card, 0, 0,
+                            on ? Qt::Alignment() : Qt::Alignment(Qt::AlignCenter));
+
+    // 标题行、属性面板、电脑键盘都让位给画布：全屏只专注拖位置
+    m_title->setVisible(!on);
+    m_fullscreenHint->setVisible(on);
+    m_panel->setVisible(!on);
+    m_keyKeyboard->setVisible(!on);
+    m_profileBar->setVisible(!on);
+
+    // 全屏时收掉卡片留白，画布能占到的区域更大
+    m_cardLayout->setContentsMargins(on ? 6 : 22, on ? 6 : 18,
+                                     on ? 6 : 22, on ? 6 : 18);
+
+    // 全屏时去掉圆角与描边，画面一直铺到屏幕边缘
+    m_card->setProperty("fullscreen", on);
+    m_card->style()->unpolish(m_card);
+    m_card->style()->polish(m_card);
+
+    m_fullscreenBtn->setText(on ? tr("退出全屏") : tr("全屏"));
+    m_fullscreenBtn->setToolTip(on
+        ? tr("回到普通编辑界面，属性面板和键盘会重新出现")
+        : tr("画布铺满整个屏幕，按手机屏幕比例拖放按钮；再点一次或按返回键退出全屏"));
+
+    m_mainLayout->activate();
+    m_card->updateGeometry();
+
+    // 全屏期间可能改过选中项，退出时把右侧面板同步回当前控件
+    if (!on)
+        refreshPropertyPanel();
+}
+
+void TouchLayoutEditorDialog::keyPressEvent(QKeyEvent *event)
+{
+    // F11（电脑）与 Esc / 安卓返回键都能切换全屏；全屏时 Esc 先退出全屏
+    if (event->key() == Qt::Key_F11) {
+        setFullscreenEditing(!m_fullscreen);
+        event->accept();
+        return;
+    }
+    if (m_fullscreen
+        && (event->key() == Qt::Key_Escape || event->key() == Qt::Key_Back)) {
+        setFullscreenEditing(false);
+        event->accept();
+        return;
+    }
+    AppDialogBase::keyPressEvent(event);
 }
 
 void TouchLayoutEditorDialog::onKeyboardSelectionChanged(const QStringList &keys)
@@ -858,6 +1269,11 @@ void TouchLayoutEditorDialog::initStyle()
         "    border: 1px solid %2;"
         "    border-radius: 16px;"
         "}"
+        /* 全屏编辑：卡片铺满屏幕，去掉圆角描边 */
+        "QWidget#touchLayoutEditorCard[fullscreen=\"true\"] {"
+        "    border: none;"
+        "    border-radius: 0;"
+        "}"
         "QLabel#appDialogTitleLabel {"
         "    color: %3;"
         "    background-color: transparent;"
@@ -884,6 +1300,11 @@ void TouchLayoutEditorDialog::initStyle()
         "    font-size: 14px;"
         "    font-weight: bold;"
         "}"
+        "QLabel#touchLayoutFullscreenHint {"
+        "    color: %5;"
+        "    font-size: 12px;"
+        "    background-color: transparent;"
+        "}"
         "QLabel#touchLayoutHint {"
         "    color: %5;"
         "    font-size: 11px;"
@@ -906,6 +1327,30 @@ void TouchLayoutEditorDialog::initStyle()
         "}"
         "QWidget#touchLayoutEditPanel QPushButton:hover {"
         "    background-color: rgba(0,0,0,28);"
+        "}"
+        /* 顶部键位方案栏：下拉选方案 + 新建 / 重命名 / 删除 */
+        "QWidget#touchLayoutProfileBar {"
+        "    background-color: transparent;"
+        "}"
+        "QWidget#touchLayoutProfileBar QLabel {"
+        "    color: %4;"
+        "    background-color: transparent;"
+        "    font-size: 12px;"
+        "}"
+        "QWidget#touchLayoutProfileBar QPushButton {"
+        "    background-color: %6;"
+        "    border: 1px solid %7;"
+        "    border-radius: 10px;"
+        "    color: %8;"
+        "    padding: 5px 12px;"
+        "    font-size: 12px;"
+        "    min-width: 0px;"
+        "}"
+        "QWidget#touchLayoutProfileBar QPushButton:hover {"
+        "    background-color: rgba(0,0,0,28);"
+        "}"
+        "QWidget#touchLayoutProfileBar QPushButton:disabled {"
+        "    color: %5;"
         "}"
         "QPushButton#appDialogBtn {"
         "    background-color: %6;"

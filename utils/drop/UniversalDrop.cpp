@@ -21,6 +21,8 @@
 #include "utils/QuickLaunchManager.h"
 #include "utils/UpdateChecker.h"
 
+#include "DropInspect.h"
+
 namespace UniversalDrop {
 namespace {
 
@@ -28,6 +30,25 @@ namespace {
 QString tr(const char *text)
 {
     return QCoreApplication::translate("UniversalDrop", text);
+}
+
+/** 文本文件里有没有崩溃报告的特征（只看开头一段，避免大日志拖慢识别） */
+bool looksLikeCrashReport(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(96 * 1024);
+    file.close();
+    if (head.isEmpty())
+        return false;
+
+    const QString text = QString::fromUtf8(head);
+    return text.contains(QStringLiteral("---- Minecraft Crash Report ----"))
+        || text.contains(QStringLiteral("Minecraft Crash Report"))
+        || text.contains(QStringLiteral("A detailed walkthrough of the error"))
+        || text.contains(QStringLiteral("java.lang.OutOfMemoryError"))
+        || text.contains(QStringLiteral("Exception in thread"));
 }
 
 QString displayNameForPath(const QString &path)
@@ -250,6 +271,26 @@ Item classifyFile(const QString &path)
     if (lower.endsWith(QStringLiteral(".blockbox")))
         return classifyBlockboxFile(path);
 
+    // 图片：拖进来直接用系统看图器打开，不当成"未知文件"拒掉
+    if (lower.endsWith(QStringLiteral(".png")) || lower.endsWith(QStringLiteral(".jpg"))
+        || lower.endsWith(QStringLiteral(".jpeg")) || lower.endsWith(QStringLiteral(".bmp"))
+        || lower.endsWith(QStringLiteral(".gif")) || lower.endsWith(QStringLiteral(".webp")))
+        return makeItem(Kind::Image, path, name, tr("图片"));
+
+    // 多人游戏服务器列表
+    if (lower == QLatin1String("servers.dat"))
+        return makeItem(Kind::ServerList, path, name, tr("服务器列表"));
+
+    // 崩溃报告 / 游戏日志：拖进来先离线分析一遍
+    if (lower.endsWith(QStringLiteral(".log"))
+        || (lower.startsWith(QStringLiteral("crash-")) && lower.endsWith(QStringLiteral(".txt"))))
+        return makeItem(Kind::CrashLog, path, name,
+                        lower.contains(QStringLiteral("hs_err")) ? tr("JVM 崩溃日志")
+                                                                 : tr("游戏日志"));
+
+    if (lower.endsWith(QStringLiteral(".txt")) && looksLikeCrashReport(path))
+        return makeItem(Kind::CrashLog, path, name, tr("崩溃报告"));
+
     if (lower.endsWith(QStringLiteral(".litematic"))
         || lower.endsWith(QStringLiteral(".schematic"))
         || lower.endsWith(QStringLiteral(".schem"))
@@ -316,6 +357,10 @@ Item classifyFile(const QString &path)
     case ImportFileType::Unknown:
         break;
     }
+
+    // 路由认不出的 zip：只带 config/ 的那种，当作配置包（装进实例的 config/）
+    if (lower.endsWith(QStringLiteral(".zip")) && !DropInspect::configEntries(path).isEmpty())
+        return makeItem(Kind::ConfigBundle, path, name, tr("配置包"));
 
     return makeItem(Kind::Unknown, path, name);
 }
@@ -435,6 +480,10 @@ QString kindName(Kind kind)
     case Kind::World:           return tr("世界存档");
     case Kind::DataPack:        return tr("数据包");
     case Kind::Projection:      return tr("投影");
+    case Kind::ServerList:      return tr("服务器列表");
+    case Kind::ConfigBundle:    return tr("配置包");
+    case Kind::CrashLog:        return tr("崩溃日志");
+    case Kind::Image:           return tr("图片");
     case Kind::BedrockResource: return tr("基岩版资源");
     case Kind::Plugin:          return tr("方块盒子插件");
     case Kind::Modpack:         return tr("整合包");
@@ -469,6 +518,22 @@ bool isSupported(Kind kind)
     return kind != Kind::Unknown;
 }
 
+bool needsInstance(Kind kind)
+{
+    switch (kind) {
+    case Kind::JavaMod:
+    case Kind::ResourcePack:
+    case Kind::ShaderPack:
+    case Kind::World:
+    case Kind::DataPack:
+    case Kind::ServerList:
+    case Kind::ConfigBundle:
+        return true;
+    default:
+        return false;
+    }
+}
+
 QString targetFolder(Kind kind)
 {
     switch (kind) {
@@ -477,6 +542,7 @@ QString targetFolder(Kind kind)
     case Kind::ShaderPack:   return QStringLiteral("shaderpacks");
     case Kind::World:        return QStringLiteral("saves");
     case Kind::DataPack:     return QStringLiteral("datapacks");
+    case Kind::ConfigBundle: return QStringLiteral("config");
     case Kind::Projection:   return QStringLiteral("schematics");
     default:                 return QString();
     }

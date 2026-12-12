@@ -21,6 +21,7 @@
 
 class AiSearchSummary;
 class SearchQueryResolver;
+class SearchSuggestPopup;
 class FlowLayout;
 class QPushButton;
 
@@ -182,6 +183,8 @@ private:
     void appendOnlineResults(const QList<ModInfo> &mods);
     void appendForumResults(const QVector<ForumThreadInfo> &threads);
     QWidget *buildResultCard(const SearchResultItem &item, int index);
+    /** 在线资源卡片上的购物车按钮：加入 / 移出购物车并提示 */
+    void toggleCartItem(const ModInfo &info, ContentType contentType);
     QPixmap makeLetterIcon(const QString &text, const QColor &c1, const QColor &c2, int size) const;
     void loadCardIcon(QLabel *label, const QString &iconUrl);
     void refreshSectionTitles();
@@ -197,6 +200,10 @@ private:
     void rememberKeyword(const QString &keyword);
     QStringList recentKeywords() const;
     void saveRecentKeywords(const QStringList &keywords);
+
+    // 联想词（输入框下拉）
+    /** 根据当前输入算出候选：最近搜索 → 已搜出的本地结果 → 内置名称表 */
+    void refreshSuggestions();
 
     /** 空态芯片按可用宽度折行，并据此算出芯片区高度 */
     void updateIdleChipsLayout();
@@ -243,6 +250,10 @@ private:
     QWidget *m_quickChipsHost = nullptr;
     FlowLayout *m_quickChipsLayout = nullptr;
     QStringList m_recentKeywords;
+
+    // 联想词下拉：候选由输入停顿后的 refreshSuggestions() 算出
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
 
     // 结果区
     QWidget *m_resultsPanel = nullptr;

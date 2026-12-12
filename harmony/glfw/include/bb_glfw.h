@@ -15,6 +15,15 @@
 #ifndef BB_GLFW_H
 #define BB_GLFW_H
 
+/*
+ * 安卓后端开关：只有「安卓 + 真机后端」才启用。
+ * 主机测试（BB_GLFW_HOST_TEST）不碰原生窗口，也不该依赖 NDK 头文件，
+ * 所以这里把「安卓」与「安卓后端」分开，编译条件统一用 BB_GLFW_ANDROID_API。
+ */
+#if defined(__ANDROID__) && !defined(BB_GLFW_HOST_TEST)
+#define BB_GLFW_ANDROID_API 1
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -235,6 +244,25 @@ int bb_glfw_is_initialized(void);
 GLFWwindow* bb_glfw_current_window(void);
 /* 当前光标模式（GLFW_CURSOR_NORMAL / HIDDEN / DISABLED 的数值），宿主据此决定注入绝对值还是相对位移 */
 int bb_glfw_cursor_mode(void);
+
+/* ── 安卓专用：窗口由启动器的 SurfaceView 交进来，输入走队列 ────────
+ *
+ * 安卓上宿主（方块盒子 Qt 侧）与游戏在同一个进程但不同线程：
+ * 窗口必须在 glfwCreateWindow 之前用 bb_glfw_android_set_window() 交进来；
+ * 输入不能直接回调（会踩渲染线程），先入队，由游戏线程在 glfwPollEvents 派发。
+ */
+#if defined(BB_GLFW_ANDROID_API)
+struct ANativeWindow;
+void bb_glfw_android_set_window(struct ANativeWindow* window);
+void bb_glfw_android_resize(int width, int height);
+void bb_glfw_android_inject_key(int key, int action);
+void bb_glfw_android_inject_mouse_button(int button, int action);
+void bb_glfw_android_inject_cursor_delta(double dx, double dy);
+void bb_glfw_android_inject_scroll(double dx, double dy);
+void bb_glfw_android_inject_char(unsigned int codepoint, int mods);
+/* 名字（"W" / "Space" / "Shift"…）→ GLFW 键值，找不到返回 -1 */
+int bb_glfw_android_keycode(const char* name);
+#endif
 
 /* ── GLFW 3.3 兼容 API（Minecraft 用到的子集）──────────────── */
 int glfwInit(void);

@@ -1,4 +1,5 @@
-# 瀑布流卡片徽标视觉探针：无封面 → 徽标封面区居中放大；封面回填 → 收回右下角
+# 瀑布流卡片徽标视觉探针：无封面 → 徽标封面区居中放大；封面回填 → 收回右下角；
+# CurseForge 源 → 固定图标居中（方形 logo 不铺成 banner）
 # 用法：qmake masonry_badge_probe.pro && mingw32-make release && release/masonry_badge_probe.exe
 QT       += core gui widgets svg network
 
@@ -13,11 +14,13 @@ INCLUDEPATH += $$PWD/fake $$PWD/../..
 
 SOURCES += masonry_badge_probe.cpp \
            ../../components/MasonryContentCard.cpp \
+           ../../components/CardActionBar.cpp \
            ../../utils/IconHelper.cpp \
            ../../utils/SettingsManager.cpp \
            ../../platform.cpp
 
 HEADERS += ../../components/MasonryContentCard.h \
+           ../../components/CardActionBar.h \
            ../../utils/IconHelper.h \
            ../../utils/SettingsManager.h \
            ../../platform.h \

@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSplitter>
@@ -27,13 +28,14 @@
 #include "utils/content/ContentData.h"
 #include "utils/mod/ModData.h"
 
+class AiAskUserDialog;
+
 class QComboBox;
 class QFrame;
 class QHBoxLayout;
 class QParallelAnimationGroup;
 
 class AiService;
-class AiComposeDialog;
 class ModelSelectDialog;
 
 /**
@@ -221,18 +223,6 @@ private:
      */
     void rebuildToolsRows();
 
-    /**
-     * @brief 手机端底部输入栏
-     *
-     * 手机上页面底部只保留一个「输入消息」按钮；点击后弹出居中的输入窗口
-     * （AiComposeDialog），输入卡片整体搬进弹窗。AI 干活期间按钮换成
-     * 「进行中 + 中止」，点中止即可停下当前任务。
-     */
-    void buildMobileInputBar();
-    void openMobileCompose();   ///< 打开居中输入窗口
-    void closeMobileCompose();  ///< 收起居中输入窗口（输入卡片搬回页面）
-    void syncMobileInputBar();  ///< 按流式状态切换「输入按钮 / 进行中 + 中止」
-
     // 对话管理
     void addConversation(const Conversation &conv);
     void switchToConversation(int index);
@@ -376,6 +366,14 @@ private:
     void refreshToolIcons();
     void slideModeIndicator(int targetIndex); ///< 模式指示器滑动动画
     void updateWelcomeContent();              ///< 根据当前模式刷新欢迎界面文字
+    /**
+     * @brief 把输入光标放进输入框
+     * @param userInitiated true=用户主动要打字（新建对话、注入提示词、截图后）
+     *
+     * 手机端输入卡片常驻页面底部，自动聚焦会顺手把软键盘顶起来盖住聊天区，
+     * 所以只有用户主动要输入时才抢焦点；电脑端保持原来的行为不变。
+     */
+    void focusInputEdit(bool userInitiated);
     void injectPromptToInput(const QString &prompt); ///< 一键注入提示词到输入框
     /**
      * @brief 根据 m_compactMode 重建工作模式快捷按钮网格
@@ -534,6 +532,10 @@ private:
     // AI 服务
     AiService *m_aiService;
 
+    // Agent「向用户提问」弹窗（软件内嵌居中卡片）：同一时刻只留一个，
+    // 非阻塞显示，用户回答/取消后在 finished 里回填给模型
+    QPointer<AiAskUserDialog> m_askUserDialog;
+
     // 模型
     QList<AiModel> m_models;
     AiModel m_currentModel;
@@ -608,14 +610,9 @@ private:
     QTimer *m_imageHintTimer;        ///< 提示自动消失
     QList<ChatImage> m_pendingImages; ///< 待随下一条消息发送的截图
 
-    // 手机端底部输入栏（Android / 鸿蒙）
-    bool m_mobileMode;                  ///< 是否手机端（输入卡片默认收进居中弹窗）
-    QWidget *m_mobileBar;               ///< 底部输入栏容器
-    QPushButton *m_mobileInputBtn;      ///< 「输入消息」按钮（点击弹窗输入）
-    QWidget *m_mobileBusyRow;           ///< 进行中态容器（状态 + 中止按钮）
-    QLabel *m_mobileBusyDetail;         ///< 进行中态的细分状态（思考中 / 搜索中…）
-    QPushButton *m_mobileStopBtn;       ///< 中止按钮
-    AiComposeDialog *m_mobileComposeDialog; ///< 居中输入窗口（首次点击时创建）
+    // 手机端：页面底部同样是电脑版那块输入卡片（不再收进弹窗），
+    // 只是工具行按窄屏拆成两行、输入框提示语换成触屏说法
+    bool m_mobileMode;                  ///< 是否手机端（工具行拆两行、隐藏桌面键位提示）
 
     // 资源引用区域
     QPushButton *m_referenceBtn;       ///< 「引用」按钮，弹出资源选择对话框

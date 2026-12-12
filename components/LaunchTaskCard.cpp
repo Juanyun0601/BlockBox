@@ -6,8 +6,10 @@
 #include <QDateTime>
 #include <QMenu>
 #include <QPainterPath>
+#include <QPushButton>
 #include <QStyle>
 
+#include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
 
 namespace {
@@ -20,6 +22,9 @@ constexpr int kPadRight = 10;
 constexpr int kBadgeLeft = 10;
 constexpr int kBadgeSize = 24;
 constexpr int kProgressW = 56;
+constexpr int kAssistantBtnSize = 16;   // 卡片右下的实例助手按钮
+constexpr int kAssistantIconSize = 16;
+constexpr int kMetaGap = 6;             // 消息文字与助手按钮之间的间距
 
 void applyWidgetStyle(QWidget *widget, const QString &style)
 {
@@ -30,6 +35,7 @@ void applyWidgetStyle(QWidget *widget, const QString &style)
 
 LaunchTaskCard::LaunchTaskCard(QWidget *parent)
     : QWidget(parent)
+    , m_assistantBtn(nullptr)
     , m_status(Idle)
     , m_progress(0)
     , m_hovered(false)
@@ -81,10 +87,10 @@ void LaunchTaskCard::initUI()
 
     m_mainLayout->addLayout(m_headerLayout);
 
-    // 第二行：当前消息（超长省略号截断）
+    // 第二行：当前消息（超长省略号截断）+ 右侧实例助手入口
     m_metaLayout = new QHBoxLayout();
     m_metaLayout->setContentsMargins(0, 0, 0, 0);
-    m_metaLayout->setSpacing(0);
+    m_metaLayout->setSpacing(kMetaGap);
 
     m_messageLabel = new QLabel(tr("准备启动游戏..."));
     m_messageLabel->setObjectName("messageLabel");
@@ -93,7 +99,21 @@ void LaunchTaskCard::initUI()
     QFont msgFont = m_messageLabel->font();
     msgFont.setPixelSize(11);
     m_messageLabel->setFont(msgFont);
-    m_metaLayout->addWidget(m_messageLabel);
+    m_metaLayout->addWidget(m_messageLabel, 1);
+
+    // 实例助手入口：启动游戏的任务卡就是该实例的入口，
+    // 启动中 / 运行中点这里直接打开这个实例的助手（多实例时各卡各开各的）
+    m_assistantBtn = new QPushButton(this);
+    m_assistantBtn->setObjectName("launchCardAssistantBtn");
+    m_assistantBtn->setFixedSize(kAssistantBtnSize, kAssistantBtnSize);
+    m_assistantBtn->setIconSize(QSize(kAssistantIconSize, kAssistantIconSize));
+    m_assistantBtn->setCursor(Qt::PointingHandCursor);
+    m_assistantBtn->setFocusPolicy(Qt::NoFocus);
+    m_assistantBtn->setFlat(true);
+    m_assistantBtn->setToolTip(tr("实例助手"));
+    connect(m_assistantBtn, &QPushButton::clicked, this,
+            &LaunchTaskCard::instanceAssistantRequested);
+    m_metaLayout->addWidget(m_assistantBtn, 0, Qt::AlignVCenter);
 
     m_mainLayout->addLayout(m_metaLayout);
 
@@ -171,6 +191,31 @@ void LaunchTaskCard::applyChrome()
                      QStringLiteral("background: transparent; color: %1;").arg(primary));
     applyWidgetStyle(m_messageLabel,
                      QStringLiteral("background: transparent; color: %1;").arg(secondary.name(QColor::HexArgb)));
+
+    refreshAssistantIcon();
+}
+
+void LaunchTaskCard::refreshAssistantIcon()
+{
+    if (!m_assistantBtn)
+        return;
+
+    ThemeManager *tm = ThemeManager::instance();
+    QColor idle(tm->currentTextColor());
+    idle.setAlpha(190);
+    const QColor active(tm->currentThemeColor());
+    const QString path = QStringLiteral(":/Images/Icons/instance_assistant.svg");
+
+    // 常态用次级文字色、鼠标移上去换主题色：两套配色交给 QIcon 自动切
+    QIcon icon;
+    icon.addPixmap(IconHelper::loadColoredIcon(path, idle, kAssistantIconSize)
+                       .pixmap(kAssistantIconSize, kAssistantIconSize),
+                   QIcon::Normal, QIcon::Off);
+    icon.addPixmap(IconHelper::loadColoredIcon(path, active, kAssistantIconSize)
+                       .pixmap(kAssistantIconSize, kAssistantIconSize),
+                   QIcon::Active, QIcon::Off);
+    m_assistantBtn->setIcon(icon);
+    m_assistantBtn->setIconSize(QSize(kAssistantIconSize, kAssistantIconSize));
 }
 
 void LaunchTaskCard::refreshElidedText()
@@ -180,7 +225,9 @@ void LaunchTaskCard::refreshElidedText()
         m_messageLabel->clear();
         return;
     }
-    const int available = width() - kPadLeft - kPadRight;
+    // 右侧留出助手按钮的位置，消息文字才不会压到图标上
+    const int available = width() - kPadLeft - kPadRight
+                          - kAssistantBtnSize - kMetaGap;
     m_messageLabel->setText(m_messageLabel->fontMetrics().elidedText(
         m_message, Qt::ElideRight, qMax(40, available)));
 }
@@ -407,6 +454,7 @@ void LaunchTaskCard::onContextMenu(const QPoint &pos)
     QMenu menu(this);
 
     menu.addAction(tr("查看详情页面"), this, [this]() { emit showDetailsPageRequested(); });
+    menu.addAction(tr("打开实例助手"), this, [this]() { emit instanceAssistantRequested(); });
     menu.addSeparator();
 
     QAction *copyInfoAction = menu.addAction(tr("复制启动信息"));

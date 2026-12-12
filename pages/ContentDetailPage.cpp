@@ -15,6 +15,7 @@
 #include "components/ScreenshotViewer.h"
 #include "components/SourceSwitchBar.h"
 #include "utils/ForumAccountService.h"
+#include "utils/ForumContentService.h"
 #include <QDesktopServices>
 #include <QEvent>
 #include <QGraphicsDropShadowEffect>
@@ -221,7 +222,8 @@ void ContentDetailPage::fetchDetail()
     const QString source = m_currentSource.isEmpty() ? m_modInfo.source : m_currentSource;
     const QString id = m_modInfo.id;
     const bool knownSource = (source == QStringLiteral("curseforge")
-                              || source == QStringLiteral("modrinth"));
+                              || source == QStringLiteral("modrinth")
+                              || source == QStringLiteral("blockbox"));
 
     if (id.isEmpty() || !knownSource) {
         // 本地/无来源条目没有远端详情可拉
@@ -248,6 +250,27 @@ void ContentDetailPage::fetchDetail()
 
     // 记录本次等待的来源：换源后旧来源的响应会被丢弃
     m_pendingDetailSource = source;
+
+    if (source == QStringLiteral("blockbox"))
+    {
+        // 方块盒子源：论坛资源接口一次给全版本 / 展示图 / 相关链接
+        const int resourceId = id.toInt();
+        ForumContentService::instance()->fetchForumResource(
+            resourceId,
+            [this](const ForumResourceInfo &resource) {
+                if (m_pendingDetailSource != QStringLiteral("blockbox"))
+                    return;
+                m_pendingDetailSource.clear();
+                receiveDetail(forumResourceToModInfo(resource, true));
+            },
+            [this](const QString &error, int) {
+                if (m_pendingDetailSource != QStringLiteral("blockbox"))
+                    return;
+                m_pendingDetailSource.clear();
+                onDetailFailed(error);
+            });
+        return;
+    }
 
     if (source == QStringLiteral("curseforge"))
         m_curseforgeAPI->fetchModDetail(id);
@@ -598,6 +621,14 @@ void ContentDetailPage::issueProjectMatch()
     const QString source = m_currentSource.isEmpty() ? m_modInfo.source : m_currentSource;
     m_matchedSource = source;
 
+    // 方块盒子源没有哈希 / 指纹匹配接口：只按本地文件名精确比对
+    if (source == QLatin1String("blockbox")) {
+        m_hashMatches.clear();
+        m_cfFingerprintModIds.clear();
+        applyInstallStates();
+        return;
+    }
+
     // 按当前来源批量匹配在线项目（Modrinth 走 SHA-1，CurseForge 走 MurmurHash2 指纹）
     if (source == QLatin1String("curseforge")) {
         m_hashMatches.clear();
@@ -874,17 +905,7 @@ void ContentDetailPage::buildHeader()
     m_favoriteBtn->setToolTip(tr("加入收藏夹"));
     m_favoriteBtn->setFixedSize(40, 40);
     m_favoriteBtn->setIconSize(QSize(20, 20));
-    m_favoriteBtn->setStyleSheet(
-        "QPushButton {"
-        "  background-color: #ffffff;"
-        "  border: 1px solid #e0e0e0;"
-        "  border-radius: 10px;"
-        "}"
-        "QPushButton:hover {"
-        "  background-color: #fff8e1;"
-        "  border-color: #ffc107;"
-        "}"
-        );
+    // 颜色交给 style.qss 的 #contentFavoriteBtn（随明暗主题），不要再内联写死白底
     connect(m_favoriteBtn, &QPushButton::clicked, this, &ContentDetailPage::showFavoriteMenu);
     headerLayout->addWidget(m_favoriteBtn);
 
@@ -1518,18 +1539,10 @@ void ContentDetailPage::updateDownloadPagination()
     if (m_downloadPrevBtn) {
         m_downloadPrevBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/chevron_left.svg", themeColor, 14));
         m_downloadPrevBtn->setIconSize(QSize(14, 14));
-        m_downloadPrevBtn->setStyleSheet(
-            "QPushButton { border: none; border-radius: 14px; background: #f0f0f0; }"
-            "QPushButton:hover { background: #e0e0e0; }"
-            "QPushButton:disabled { background: #f8f8f8; }");
     }
     if (m_downloadNextBtn) {
         m_downloadNextBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/chevron_right.svg", themeColor, 14));
         m_downloadNextBtn->setIconSize(QSize(14, 14));
-        m_downloadNextBtn->setStyleSheet(
-            "QPushButton { border: none; border-radius: 14px; background: #f0f0f0; }"
-            "QPushButton:hover { background: #e0e0e0; }"
-            "QPushButton:disabled { background: #f8f8f8; }");
     }
 }
 
@@ -1679,6 +1692,9 @@ void ContentDetailPage::rebuildLinkButtons()
         emit translationComposeRequested(m_modInfo);
     });
     m_linksLayout->addWidget(m_translationComposeBtn);
+    // 方块盒子论坛资源本身就是中文，社区翻译接口也只收 CurseForge / Modrinth
+    if (m_modInfo.source == QLatin1String("blockbox"))
+        m_translationComposeBtn->hide();
 
     m_linksLayout->addStretch();
 }
@@ -2648,7 +2664,7 @@ void ContentDetailPage::fetchCommunityTranslation()
     // 分享链接进入时 m_modInfo.id 可能是 slug，优先用详情回包带来的规范项目 id
     const QString projectId = currentProjectId();
     const QString source = m_currentSource.isEmpty() ? m_modInfo.source : m_currentSource;
-    if (projectId.isEmpty() || source.isEmpty())
+    if (projectId.isEmpty() || source.isEmpty() || source == QLatin1String("blockbox"))
         return;
 
     // 记下发起时的资源标识，回包时比对：用户可能已经点了别的资源，别把旧译文串过来

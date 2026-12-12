@@ -52,7 +52,12 @@ EditionSwitchDialog::EditionSwitchDialog(QWidget *parent, GameEdition current)
 bool EditionSwitchDialog::choose(QWidget *parent, GameEdition current, GameEdition *selected)
 {
     EditionSwitchDialog dialog(parent, current);
-    if (dialog.exec() != QDialog::Accepted)
+    // 以「用户点没点版本卡」为准，不依赖弹窗返回码：安卓覆盖层弹窗走的是
+    // 嵌套事件循环，结果码曾经在这里丢掉（点了版本被当成取消），表现为
+    // 「点基岩版 / Rust 版没反应、切不过去」。点过就按点的那个版本算，
+    // 只有点「取消」或点卡片外面才当没选。
+    dialog.exec();
+    if (!dialog.m_selectionMade)
         return false;
     if (selected)
         *selected = dialog.selectedEdition();
@@ -192,6 +197,7 @@ QPushButton *EditionSwitchDialog::createEditionOption(GameEdition edition)
     row->addWidget(actionLabel);
 
     connect(option, &QPushButton::clicked, this, [this, edition]() {
+        m_selectionMade = true;
         m_selected = edition;
         accept();
     });

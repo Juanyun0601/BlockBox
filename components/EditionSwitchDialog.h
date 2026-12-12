@@ -39,6 +39,8 @@ private:
 
     GameEdition m_current;
     GameEdition m_selected;
+    /// 用户是否真的点过某张版本卡（决定「选了版本」还是「取消」）
+    bool m_selectionMade = false;
 };
 
 #endif // EDITIONSWITCHDIALOG_H

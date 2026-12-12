@@ -16,6 +16,7 @@
 #include "utils/ServersDatIO.h"
 #include "utils/SettingsManager.h"
 #include "utils/bedrock/BedrockInstanceManager.h"
+#include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/plugin/PluginManager.h"
 #include "utils/search/SearchMatch.h"
 
@@ -115,6 +116,14 @@ struct InstanceChildEntry
 };
 
 const FeatureEntry kFeatureEntries[] = {
+    // Rust 版入口：搜「rust / horizon」时把它的各个页面也带出来
+    {QT_TR_NOOP("Rust 版首页"), "rust rust版 horizon 锈 俄罗斯版 rust版首页 控制台 rustbbage", "rust_overview", QT_TR_NOOP("Rust")},
+    {QT_TR_NOOP("Rust 版本与更新"), "rust 版本 更新 运行时 horizon 准备资源 rustbbgx", "rust_builds", QT_TR_NOOP("Rust")},
+    {QT_TR_NOOP("Rust 实例管理"), "rust 实例 实例列表 horizon 新建实例 rustslgl", "rust_instances", QT_TR_NOOP("Rust")},
+    {QT_TR_NOOP("Rust 账号与登录"), "rust 账号 登录 微软 horizon 正版 rustzhdl", "rust_account", QT_TR_NOOP("Rust")},
+    {QT_TR_NOOP("Rust 日志与诊断"), "rust 日志 崩溃 诊断 horizon 报错 rustrzyzd", "rust_logs", QT_TR_NOOP("Rust")},
+    {QT_TR_NOOP("Rust 存档与内容"), "rust 存档 备份 资源包 数据包 模组 horizon rustcdynr", "rust_content", QT_TR_NOOP("Rust")},
+    {QT_TR_NOOP("Rust 实例设置"), "rust 实例设置 图标 改名 启动参数 服务器 自动备份 horizon rustslsz", "rust_settings", QT_TR_NOOP("Rust")},
     // 启动游戏单独生成（需要动态可点），这里不重复列
     {QT_TR_NOOP("切换实例"), "切换实例 选择实例 实例列表 实例 qhsl xzsl", "instance_select", QT_TR_NOOP("实例")},
     {QT_TR_NOOP("实例管理"), "实例管理 管理实例 概览 instance slgl", "instance_manage", QT_TR_NOOP("实例")},
@@ -515,6 +524,32 @@ void LocalSearchProvider::collectInstances(const QString &kw, QVector<LocalSearc
         out.append(hit);
         ++bedrockAdded;
     }
+
+    // Rust 版实例
+    HorizonInstanceManager *rustMgr = HorizonInstanceManager::instance();
+    const QString rustActiveId = rustMgr->activeInstanceId();
+    const QVector<HorizonInstance> rustInstances = rustMgr->instances();
+    int rustAdded = 0;
+    for (const HorizonInstance &inst : rustInstances) {
+        if (rustAdded >= kMaxInstances)
+            break;
+        const int score = scoreHit(terms, {inst.name}, {}, {}, {inst.tag});
+        if (score < 0)
+            continue;
+        LocalSearchHit hit;
+        hit.action = LocalSearchHit::RustInstance;
+        hit.score = score;
+        hit.title = inst.name;
+        hit.kindLabel = QObject::tr("Rust 实例");
+        hit.payload = inst.id;
+        hit.chips << QObject::tr("Rust 版");
+        if (!inst.tag.isEmpty())
+            hit.chips << inst.tag;
+        if (inst.id == rustActiveId)
+            hit.chips << QObject::tr("当前");
+        out.append(hit);
+        ++rustAdded;
+    }
 }
 
 // ── 实例内容：存档 / 资源包 / 光影包 / 截图 / 录像 / 数据包 / 投影 ──────────
@@ -795,7 +830,8 @@ void LocalSearchProvider::collectTasks(const QString &kw, QVector<LocalSearchHit
         if (added >= kMaxTasks)
             break;
         const QString typeName = taskTypeDisplayName(task.type);
-        const QString subject = task.instanceName.isEmpty() ? task.mcVersion : task.instanceName;
+        const QString subject = task.displayTitle().isEmpty() ? task.mcVersion
+                                                              : task.displayTitle();
         const QString title = subject.isEmpty() ? typeName
                                                 : QStringLiteral("%1 · %2").arg(typeName, subject);
         const int score = scoreHit(terms, {title}, {task.taskId, typeName},

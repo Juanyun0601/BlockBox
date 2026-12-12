@@ -29,6 +29,10 @@ enum class Kind
     World,            ///< 世界存档（目录或 .zip → saves/）
     DataPack,         ///< 数据包（.zip/.jar → 存档 datapacks/ 或实例数据包库）
     Projection,       ///< 投影文件（.litematic / .schematic / .schem / .nbt）
+    ServerList,       ///< 多人游戏服务器列表（servers.dat）
+    ConfigBundle,     ///< 配置包（zip 里是 config/、defaultconfigs/）
+    CrashLog,         ///< 崩溃报告 / 游戏日志（.log、crash-*.txt、hs_err_pid*.log）
+    Image,            ///< 图片（.png / .jpg…，用系统看图器打开）
     BedrockResource,  ///< 基岩版资源包 / 地图（.mcpack / .mcaddon / .mcworld…）
     Plugin,           ///< 方块盒子插件（.BlockBox）
     Modpack,          ///< 整合包（.mrpack / .zip / 整合包版 .BlockBox）
@@ -71,6 +75,9 @@ QString kindName(Kind kind);
 
 /** 该类型是否属于「装进 Java 实例的资源」 */
 bool isJavaContent(Kind kind);
+
+/** 该类型是否要选一个实例（资源、服务器列表、配置包） */
+bool needsInstance(Kind kind);
 
 /** 该类型是否需要用户确认后再动手 */
 bool isSupported(Kind kind);

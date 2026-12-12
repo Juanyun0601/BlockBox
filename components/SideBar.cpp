@@ -24,6 +24,7 @@
 #include "utils/plugin/PluginManager.h"
 #include "utils/ThemeManager.h"
 #include "platform.h"
+#include "utils/android/AndroidGraphicsLayer.h"
 
 namespace {
 
@@ -168,7 +169,64 @@ void SideBar::buildNavStructure()
         resources.isParentItem = true;
         resources.hideInSidebar = !settings->isResourcesButtonVisible();
 
-        if (m_bedrockMode)
+#ifdef Q_OS_ANDROID
+        // 安卓端 Rust 版由社区移植版（Starling）自己管模组 / 资源包，桌面那套依赖
+        // Horizon CLI 的下载页在手机上没有可执行文件，整个资源分组不显示。
+        if (m_rustMode)
+            resources.hideInSidebar = true;
+#endif
+
+        if (m_rustMode)
+        {
+            // 与 Java 版同一套资源结构：新游戏 / 社区资源
+            NavItem newGameSection;
+            newGameSection.text = tr("新游戏");
+            newGameSection.isSectionLabel = true;
+
+            NavItem installInstance;
+            installInstance.text = tr("安装新实例");
+            installInstance.iconPath = ":/Images/Icons/nav_install.svg";
+            newGameSection.children.append(installInstance);
+
+            NavItem downloadModpack;
+            downloadModpack.text = tr("下载整合包");
+            downloadModpack.iconPath = ":/Images/Icons/nav_download.svg";
+            newGameSection.children.append(downloadModpack);
+
+            NavItem importModpack;
+            importModpack.text = tr("导入整合包");
+            importModpack.iconPath = ":/Images/Icons/nav_import.svg";
+            newGameSection.children.append(importModpack);
+
+            resources.children.append(newGameSection);
+
+            NavItem gameResSection;
+            gameResSection.text = tr("社区资源");
+            gameResSection.isSectionLabel = true;
+
+            NavItem mods;
+            mods.text = tr("模组");
+            mods.iconPath = ":/Images/Icons/nav_mods.svg";
+            gameResSection.children.append(mods);
+
+            NavItem resourcepacks;
+            resourcepacks.text = tr("资源包");
+            resourcepacks.iconPath = ":/Images/Icons/nav_resourcepacks.svg";
+            gameResSection.children.append(resourcepacks);
+
+            NavItem shaders;
+            shaders.text = tr("光影包");
+            shaders.iconPath = ":/Images/Icons/nav_shaders.svg";
+            gameResSection.children.append(shaders);
+
+            NavItem datapacks;
+            datapacks.text = tr("数据包");
+            datapacks.iconPath = ":/Images/Icons/nav_datapacks.svg";
+            gameResSection.children.append(datapacks);
+
+            resources.children.append(gameResSection);
+        }
+        else if (m_bedrockMode)
         {
             // ── 基岩版资源子导航：新游戏 / 社区资源 / 收藏夹 ──
             // 新游戏分组
@@ -287,29 +345,32 @@ void SideBar::buildNavStructure()
             resources.children.append(gameResSection);
         }
 
-        // 收藏夹分组（Java/基岩版独立存储，SideBar 读取当前版本的收藏夹列表）
-        NavItem favSection;
-        favSection.text = tr("收藏夹");
-        favSection.isSectionLabel = true;
-
-        NavItem newFav;
-        newFav.text = tr("新建收藏夹");
-        newFav.iconPath = ":/Images/Icons/nav_folder_plus.svg";
-        favSection.children.append(newFav);
-
-        // 动态读取当前版本模式的收藏夹列表
-        QList<FavoriteFolder> folders = FavoritesManager::instance()->folders();
-        for (const FavoriteFolder &f : folders)
+        // 收藏夹分组（Java/基岩版独立存储；Rust 版没有资源收藏，直接不显示）
+        if (!m_rustMode)
         {
-            NavItem favItem;
-            favItem.text = f.name;
-            favItem.iconPath = ":/Images/Icons/nav_folder.svg";
-            // 通过 property 携带分组 ID，便于 MainWindow 在点击时获取
-            favItem.data = f.id;
-            favSection.children.append(favItem);
-        }
+            NavItem favSection;
+            favSection.text = tr("收藏夹");
+            favSection.isSectionLabel = true;
 
-        resources.children.append(favSection);
+            NavItem newFav;
+            newFav.text = tr("新建收藏夹");
+            newFav.iconPath = ":/Images/Icons/nav_folder_plus.svg";
+            favSection.children.append(newFav);
+
+            // 动态读取当前版本模式的收藏夹列表
+            QList<FavoriteFolder> folders = FavoritesManager::instance()->folders();
+            for (const FavoriteFolder &f : folders)
+            {
+                NavItem favItem;
+                favItem.text = f.name;
+                favItem.iconPath = ":/Images/Icons/nav_folder.svg";
+                // 通过 property 携带分组 ID，便于 MainWindow 在点击时获取
+                favItem.data = f.id;
+                favSection.children.append(favItem);
+            }
+
+            resources.children.append(favSection);
+        }
 
         m_parentItems.append(resources);
     }
@@ -332,36 +393,55 @@ void SideBar::buildNavStructure()
         appearance.iconPath = ":/Images/Icons/nav_appearance.svg";
         settingsItem.children.append(appearance);
 
-        NavItem game;
-        game.text = tr("全局游戏设置");
-        game.iconPath = ":/Images/Icons/nav_game.svg";
-        settingsItem.children.append(game);
-
-        // 操作设置是手机 / 平板专属：桌面端用键鼠，不需要触屏方案与手柄选项
-        if (Platform::isMobile())
+        if (m_rustMode)
         {
-            NavItem control;
-            control.text = tr("操作设置");
-            control.iconPath = ":/Images/Icons/nav_control.svg";
-            settingsItem.children.append(control);
+            // Rust 版只有运行时 / 镜像 / 26.3 来源这些设置，不显示 Java 版专属页
+            NavItem rust;
+            rust.text = tr("Rust 版");
+            rust.iconPath = ":/Images/Icons/edition_rust.svg";
+            settingsItem.children.append(rust);
+
+            if (Platform::isMobile())
+            {
+                NavItem control;
+                control.text = tr("操作设置");
+                control.iconPath = ":/Images/Icons/nav_control.svg";
+                settingsItem.children.append(control);
+            }
         }
-
-        if (!m_bedrockMode)
+        else
         {
-            NavItem instance;
-            instance.text = tr("实例设置");
-            instance.iconPath = ":/Images/Icons/nav_instance.svg";
-            settingsItem.children.append(instance);
+            NavItem game;
+            game.text = tr("全局游戏设置");
+            game.iconPath = ":/Images/Icons/nav_game.svg";
+            settingsItem.children.append(game);
 
-            NavItem java;
-            java.text = tr("Java管理");
-            java.iconPath = ":/Images/Icons/nav_java.svg";
-            settingsItem.children.append(java);
+            // 操作设置是手机 / 平板专属：桌面端用键鼠，不需要触屏方案与手柄选项
+            if (Platform::isMobile())
+            {
+                NavItem control;
+                control.text = tr("操作设置");
+                control.iconPath = ":/Images/Icons/nav_control.svg";
+                settingsItem.children.append(control);
+            }
 
-            NavItem advanced;
-            advanced.text = tr("高级设置");
-            advanced.iconPath = ":/Images/Icons/nav_advanced.svg";
-            settingsItem.children.append(advanced);
+            if (!m_bedrockMode)
+            {
+                NavItem instance;
+                instance.text = tr("实例设置");
+                instance.iconPath = ":/Images/Icons/nav_instance.svg";
+                settingsItem.children.append(instance);
+
+                NavItem java;
+                java.text = tr("Java管理");
+                java.iconPath = ":/Images/Icons/nav_java.svg";
+                settingsItem.children.append(java);
+
+                NavItem advanced;
+                advanced.text = tr("高级设置");
+                advanced.iconPath = ":/Images/Icons/nav_advanced.svg";
+                settingsItem.children.append(advanced);
+            }
         }
 
         NavItem keyBind;
@@ -384,12 +464,22 @@ void SideBar::buildNavStructure()
         about.iconPath = ":/Images/Icons/nav_about.svg";
         settingsItem.children.append(about);
 
-        if (!m_bedrockMode)
+        if (!m_bedrockMode && !m_rustMode)
         {
             NavItem projectionEditor;
             projectionEditor.text = tr("投影编辑器");
             projectionEditor.iconPath = ":/Images/Icons/brush.svg";
             settingsItem.children.append(projectionEditor);
+        }
+
+        // 图形层只有安卓的 Java 版才有：渲染层 / 画面优化 / 图形层包
+        // 排在投影编辑器之后，前面各子项的序号不受影响
+        if (!m_bedrockMode && !m_rustMode && AndroidGraphicsLayer::isSupported())
+        {
+            NavItem graphics;
+            graphics.text = tr("图形层");
+            graphics.iconPath = ":/Images/Icons/nav_game.svg";
+            settingsItem.children.append(graphics);
         }
 
         // 插件管理整页挂在设置子导航最后：子项序号正好等于设置内容页数量，
@@ -821,6 +911,19 @@ void SideBar::setBedrockMode(bool bedrock)
     if (m_bedrockMode == bedrock)
         return;
     m_bedrockMode = bedrock;
+    // 三个版本互斥：切到基岩版时关掉 Rust 版入口
+    if (bedrock)
+        m_rustMode = false;
+    refreshNavStructure();
+}
+
+void SideBar::setRustMode(bool rust)
+{
+    if (m_rustMode == rust)
+        return;
+    m_rustMode = rust;
+    if (rust)
+        m_bedrockMode = false;
     refreshNavStructure();
 }
 

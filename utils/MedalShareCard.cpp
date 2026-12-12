@@ -420,7 +420,7 @@ QImage buildPoster(const Data &data)
         painter.setPen(kInkMuted);
         painter.drawText(QRectF(panel.left(), panel.top() + 208, panel.width(), 40),
                          Qt::AlignCenter,
-                         QStringLiteral("去社区发帖、答题或签到，点亮你的第一枚勋章"));
+                         QStringLiteral("去社区发帖或签到，点亮你的第一枚勋章"));
         painter.setFont(pixelFont(20));
         painter.drawText(QRectF(panel.left(), panel.top() + 246, panel.width(), 32),
                          Qt::AlignCenter,

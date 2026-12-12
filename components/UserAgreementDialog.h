@@ -10,9 +10,8 @@ class QPushButton;
 /**
  * @brief 《方块盒子使用协议》与《方块盒子隐私政策》的确认弹窗
  *
- * 两个入口共用同一套条款与阅读弹窗：
- *  - 首次启动方块盒子：未同意时先弹出，同意后才能继续使用，拒绝则退出软件；
- *  - 登录 / 注册论坛账号：未同意时在提交前弹出，同意后继续登录。
+ * 应用本体协议现在在新手引导的「使用协议」步骤里确认（不同意就无法继续），
+ * 不再于启动时弹窗；本弹窗只负责登录 / 注册论坛账号前的确认与全文阅读。
  *
  * 两处分别记录自己的一份同意状态，互不影响；条款版本变化后会重新询问。
  */
@@ -21,9 +20,9 @@ class UserAgreementDialog : public AppDialogBase
     Q_OBJECT
 
 public:
-    /// 弹窗出现的位置，决定标题、文案与拒绝后的行为
+    /// 协议记录的位置；应用本体协议由新手引导里的「使用协议」步骤负责
     enum Scope {
-        FirstLaunch = 0, ///< 首次启动方块盒子
+        FirstLaunch = 0, ///< 方块盒子本体（新手引导里确认）
         ForumLogin = 1   ///< 登录 / 注册论坛账号
     };
 
@@ -48,10 +47,25 @@ public:
 
     /**
      * @brief 已同意当前版本时直接返回 true；否则弹出确认窗等待用户勾选同意
-     * @param scope 入口（首次启动 / 登录论坛），决定文案与记录的位置
+     * @param scope 入口（应用本体 / 登录论坛），决定文案与记录的位置
      * @return 用户是否已同意；拒绝或直接关闭弹窗时返回 false
      */
     static bool ensureAccepted(Scope scope, QWidget *parent = nullptr);
+
+    /**
+     * @brief 当前版本是否已经同意过（只读判断，不弹窗）
+     *
+     * 新手引导的「使用协议」步骤用它决定下一步是否放行，以及重新进入引导时
+     * 是否预先勾选。
+     */
+    static bool isCurrentAccepted(Scope scope);
+
+    /**
+     * @brief 记录「已同意当前版本」（只写入状态，不弹窗）
+     *
+     * 供新手引导的「使用协议」步骤在用户勾选后调用。
+     */
+    static void markCurrentAccepted(Scope scope);
 
     /// 打开某份文档的全文阅读窗（「关于」页和弹窗内的「查看」都走这里）
     static void showDocument(Document document, QWidget *parent = nullptr);

@@ -50,6 +50,7 @@
 #include "components/AppMessageBox.h"
 #include "components/ForumCarouselEditor.h"
 #include "components/ForumClaimDialog.h"
+#include "components/ForumHeroFrame.h"
 #include "components/ForumLinkRowsEditor.h"
 #include "components/ForumTagEditor.h"
 #include "components/NotificationManager.h"
@@ -57,13 +58,13 @@
 #include "components/PublishKit.h"
 #include "components/ProjectionMaterialDialog.h"
 #include "components/ProjectionPreviewDialog.h"
-#include "components/QuizDialog.h"
 #include "components/ShareToFriendDialog.h"
 #include "components/ThreadTipDialog.h"
 #include "utils/ForumAccountService.h"
 #include "utils/ForumImageStore.h"
 #include "utils/ForumPlayerStatsService.h"
 #include "utils/IconHelper.h"
+#include "utils/Safety.h"
 #include "utils/McServerPinger.h"
 #include "utils/Schematic/SchematicDownloadTarget.h"
 #include "utils/StyleKit.h"
@@ -102,6 +103,32 @@ QString authorDisplay(const ForumUser &author)
     if (!author.username.isEmpty())
         return author.username;
     return QObject::tr("未知用户");
+}
+
+/** 方块盒子资源的类型展示名（模组 / 资源包 / 光影包 / 数据包） */
+QString forumResourceKindLabel(const QString &kind)
+{
+    if (kind == QLatin1String("mod"))
+        return QObject::tr("模组");
+    if (kind == QLatin1String("resourcepack"))
+        return QObject::tr("资源包");
+    if (kind == QLatin1String("shader"))
+        return QObject::tr("光影包");
+    if (kind == QLatin1String("datapack"))
+        return QObject::tr("数据包");
+    return QObject::tr("资源");
+}
+
+/** 资源下载落点：模组进 mods、资源包进 resourcepacks、光影包进 shaderpacks、数据包进 datapacks */
+QString forumResourceFolder(const QString &kind)
+{
+    if (kind == QLatin1String("mod"))
+        return QStringLiteral("mods");
+    if (kind == QLatin1String("resourcepack"))
+        return QStringLiteral("resourcepacks");
+    if (kind == QLatin1String("shader"))
+        return QStringLiteral("shaderpacks");
+    return QStringLiteral("datapacks");
 }
 
 /** 楼层正文摘要：去掉常见 Markdown 标记后取前 80 字，给举报页展示 */
@@ -162,35 +189,8 @@ QPixmap roundedPixmap(const QImage &image, int size, qreal radius)
 }
 
 /**
- * @brief 主题头卡片：普通帖与插件帖共用，顶部画一条 3px 品牌渐变
- *
- * 网页版 thread.html 的 .thread-hero::after 就是这一条：贴着圆角画，
- * 不越过 1px 描边，标题区因此多一层主色，不会显得是一张纯白卡。
+ * @brief 主题头卡片样式见 components/ForumHeroFrame.h（与投影详情页共用）
  */
-class ForumHeroFrame : public QFrame
-{
-public:
-    explicit ForumHeroFrame(QWidget *parent = nullptr) : QFrame(parent) {}
-
-protected:
-    void paintEvent(QPaintEvent *event) override
-    {
-        QFrame::paintEvent(event);
-
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-
-        // 裁进卡片内圈（描边内侧），顶角跟着圆角走
-        QPainterPath clip;
-        clip.addRoundedRect(QRectF(1, 1, width() - 2, height() - 2), 15, 15);
-        painter.setClipPath(clip);
-
-        QLinearGradient gradient(0, 0, width(), 0);
-        gradient.setColorAt(0.0, QColor(StyleKit::resolve(QStringLiteral("@PRIMARY@"))));
-        gradient.setColorAt(1.0, QColor(StyleKit::resolve(QStringLiteral("@PRIMARY_GRAD1@"))));
-        painter.fillRect(QRectF(1, 1, width() - 2, 3), gradient);
-    }
-};
 
 /** 胶囊操作按钮（回复 / 引用 / 点赞 / 编辑…） */
 QPushButton *makeAct(QWidget *parent, const QString &text, bool danger = false)
@@ -246,6 +246,8 @@ ForumThreadDetailPage::ResourceKind ForumThreadDetailPage::resourceKind() const
         return ResourceKind::Plugin;
     if (m_info.schematic.isValid())
         return ResourceKind::Projection;
+    if (m_info.resource.isValid())
+        return ResourceKind::ForumResource;
 
     // 老帖子可能只落在分享板块里、帖子上却没挂资源记录（服务端早期只存了正文），
     // 按板块认：这两个板块里的帖子天生就是资源详情页。
@@ -253,6 +255,8 @@ ForumThreadDetailPage::ResourceKind ForumThreadDetailPage::resourceKind() const
         return ResourceKind::Plugin;
     if (m_info.boardSlug == QLatin1String("schematic-share"))
         return ResourceKind::Projection;
+    if (m_info.boardSlug == QLatin1String("resource-share"))
+        return ResourceKind::ForumResource;
     return ResourceKind::None;
 }
 
@@ -853,6 +857,88 @@ void ForumThreadDetailPage::appendHeroTitleRow(bool resourceMode)
 
     if (resourceMode)
     {
+        if (resourceKind() == ResourceKind::ForumResource)
+        {
+            // ── 资源帖：图标 + 名称 / 版本 + 作者·下载次数 + 简介（和资源详情页同一套版面） ──
+            const ForumResourceInfo &resource = m_info.resource;
+            const ForumResourceVersionInfo latest = resource.latestVersion;
+            auto *headerRow = new QHBoxLayout();
+            headerRow->setSpacing(16);
+
+            auto *icon = new QLabel(m_heroCard);
+            icon->setObjectName(QStringLiteral("forumPluginHeroIcon"));
+            icon->setFixedSize(76, 76);
+            icon->setAlignment(Qt::AlignCenter);
+            if (!resource.icon.isEmpty())
+            {
+                ForumImageStore::instance()->requestImage(
+                    ForumAccountService::instance()->absoluteUrl(resource.icon),
+                    [icon](const QImage &image) {
+                        const QPixmap rounded = roundedPixmap(image, 76, 18);
+                        if (!rounded.isNull())
+                            icon->setPixmap(rounded);
+                    });
+            }
+            else
+            {
+                icon->setText(QStringLiteral("📦"));
+            }
+            headerRow->addWidget(icon, 0, Qt::AlignTop);
+
+            auto *textColumn = new QVBoxLayout();
+            textColumn->setContentsMargins(0, 0, 0, 0);
+            textColumn->setSpacing(5);
+
+            auto *titleRow = new QHBoxLayout();
+            titleRow->setSpacing(8);
+            auto *title = new QLabel(m_info.title, m_heroCard);
+            title->setObjectName(QStringLiteral("forumPluginHeroTitle"));
+            title->setWordWrap(true);
+            title->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            titleRow->addWidget(title, 1);
+            titleRow->addWidget(makeShare(), 0, Qt::AlignTop);
+            titleRow->addWidget(makeBookmark(), 0, Qt::AlignTop);
+            titleRow->addWidget(makeTip(), 0, Qt::AlignTop);
+            textColumn->addLayout(titleRow);
+
+            QStringList tagBits;
+            tagBits << forumResourceKindLabel(resource.kind);
+            if (!latest.version.isEmpty())
+                tagBits << tr("v%1").arg(latest.version);
+            if (!resource.categories.isEmpty())
+                tagBits << resource.categories.join(QStringLiteral(" / "));
+            auto *sub = new QLabel(tagBits.join(QStringLiteral("  ·  ")), m_heroCard);
+            sub->setObjectName(QStringLiteral("forumPluginHeroSub"));
+            sub->setWordWrap(true);
+            textColumn->addWidget(sub);
+
+            const QString authorName = resource.author.displayName.isEmpty()
+                                           ? resource.author.username
+                                           : resource.author.displayName;
+            const QString metaBits = QStringList{
+                authorName.isEmpty() ? tr("作者未知") : tr("作者 %1").arg(authorName),
+                tr("%1 次下载").arg(resource.downloads),
+                resource.versionCount > 1 ? tr("%1 个版本").arg(resource.versionCount) : QString(),
+            }.join(QStringLiteral(" · "));
+            auto *meta = new QLabel(metaBits, m_heroCard);
+            meta->setObjectName(QStringLiteral("forumPluginHeroMeta"));
+            meta->setWordWrap(true);
+            textColumn->addWidget(meta);
+
+            if (!resource.summary.isEmpty())
+            {
+                auto *description = new QLabel(resource.summary, m_heroCard);
+                description->setObjectName(QStringLiteral("forumPluginHeroDesc"));
+                description->setWordWrap(true);
+                description->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                textColumn->addWidget(description);
+            }
+
+            headerRow->addLayout(textColumn, 1);
+            m_heroBody->addLayout(headerRow);
+            return;
+        }
+
         if (resourceKind() == ResourceKind::Projection)
         {
             // ── 投影帖：名称 / 文件名 + 大小·下载次数 ──
@@ -1017,6 +1103,9 @@ void ForumThreadDetailPage::appendHeroMeta()
         metaRow->addWidget(ForumKit::makeBadge(m_heroCard, tr("插件")));
     else if (m_info.schematic.isValid())
         metaRow->addWidget(ForumKit::makeBadge(m_heroCard, tr("投影")));
+    else if (m_info.resource.isValid())
+        metaRow->addWidget(ForumKit::makeBadge(
+            m_heroCard, forumResourceKindLabel(m_info.resource.kind)));
     else if (isTutorialThread())
         metaRow->addWidget(ForumKit::makeBadge(m_heroCard, tr("教程")));
     else if (isNavigationThread())
@@ -1548,6 +1637,237 @@ void ForumThreadDetailPage::appendPluginInfoCard()
     layout->addLayout(buttonRow);
 
     m_railLayout->addWidget(section);
+}
+
+void ForumThreadDetailPage::appendResourceDownloadCard()
+{
+    const ForumResourceInfo &resource = m_info.resource;
+
+    auto *section = new QFrame(m_railHost);
+    section->setObjectName(QStringLiteral("forumPluginSection"));
+    auto *layout = new QVBoxLayout(section);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(10);
+
+    auto *title = new QLabel(tr("下载"), section);
+    title->setObjectName(QStringLiteral("forumPluginSectionTitle"));
+    layout->addWidget(title);
+
+    // 版本下拉：详情接口把全部版本按时间倒序带回来，最新版默认选中
+    m_resourceVersionCombo = new QComboBox(section);
+    m_resourceVersionCombo->setObjectName(QStringLiteral("forumField"));
+    m_resourceVersionCombo->setFixedHeight(34);
+    const QVector<ForumResourceVersionInfo> versions =
+        resource.versions.isEmpty() && resource.latestVersion.isValid()
+            ? QVector<ForumResourceVersionInfo>{ resource.latestVersion }
+            : resource.versions;
+    for (const ForumResourceVersionInfo &version : versions)
+    {
+        QString label = version.version.isEmpty() ? version.name : QStringLiteral("v%1").arg(version.version);
+        if (!version.name.isEmpty() && !version.version.isEmpty())
+            label += QStringLiteral(" · ") + version.name;
+        if (version.releaseType == QLatin1String("beta"))
+            label += tr("（测试版）");
+        else if (version.releaseType == QLatin1String("alpha"))
+            label += tr("（Alpha）");
+        m_resourceVersionCombo->addItem(label, version.id);
+    }
+    if (m_resourceVersionCombo->count() == 0)
+    {
+        m_resourceVersionCombo->addItem(tr("暂无版本"), 0);
+        m_resourceVersionCombo->setEnabled(false);
+    }
+    layout->addWidget(m_resourceVersionCombo);
+
+    auto *downloadButton = new QPushButton(tr("下载到实例"), section);
+    downloadButton->setObjectName(QStringLiteral("forumPluginInstallBtn"));
+    downloadButton->setCursor(Qt::PointingHandCursor);
+    downloadButton->setMinimumHeight(42);
+    downloadButton->setIcon(IconHelper::loadColoredIcon(
+        QStringLiteral(":/Images/Icons/download.svg"), QColor("#ffffff"), 18));
+    downloadButton->setIconSize(QSize(18, 18));
+    connect(downloadButton, &QPushButton::clicked,
+            this, &ForumThreadDetailPage::downloadResourceVersion);
+    layout->addWidget(downloadButton);
+
+    auto *hint = new QLabel(
+        m_instancePath.isEmpty()
+            ? tr("还没选下载实例，下载时会让你选保存位置")
+            : tr("会存进当前实例的 %1 文件夹").arg(forumResourceFolder(resource.kind)),
+        section);
+    hint->setObjectName(QStringLiteral("forumPluginHint"));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto *status = new QLabel(section);
+    status->setObjectName(QStringLiteral("forumPluginStatus"));
+    status->setWordWrap(true);
+    status->hide();
+    layout->addWidget(status);
+
+    m_railLayout->addWidget(section);
+    m_resourceDownloadButton = downloadButton;
+    m_resourceStatusLabel = status;
+}
+
+void ForumThreadDetailPage::appendResourceInfoCard()
+{
+    const ForumResourceInfo &resource = m_info.resource;
+    const ForumResourceVersionInfo latest = resource.latestVersion;
+
+    auto *section = new QFrame(m_railHost);
+    section->setObjectName(QStringLiteral("forumPluginSection"));
+    auto *layout = new QVBoxLayout(section);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(8);
+
+    auto *title = new QLabel(tr("资源信息"), section);
+    title->setObjectName(QStringLiteral("forumPluginSectionTitle"));
+    layout->addWidget(title);
+
+    const auto addRow = [section, layout](const QString &key, const QString &value) {
+        if (value.isEmpty())
+            return;
+        auto *row = new QHBoxLayout();
+        row->setSpacing(10);
+        auto *keyLabel = new QLabel(key, section);
+        keyLabel->setObjectName(QStringLiteral("forumPluginKey"));
+        keyLabel->setFixedWidth(64);
+        row->addWidget(keyLabel, 0, Qt::AlignTop);
+        auto *valueLabel = new QLabel(value, section);
+        valueLabel->setObjectName(QStringLiteral("forumPluginValue"));
+        valueLabel->setWordWrap(true);
+        valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        row->addWidget(valueLabel, 1);
+        layout->addLayout(row);
+    };
+
+    addRow(tr("类型"), forumResourceKindLabel(resource.kind));
+    addRow(tr("版本"), latest.version.isEmpty() ? tr("未标注") : latest.version);
+    addRow(tr("游戏版本"), latest.gameVersions.join(QStringLiteral(", ")));
+    if (resource.kind == QLatin1String("mod"))
+        addRow(tr("加载器"), latest.loaders.join(QStringLiteral(", ")));
+    addRow(tr("分类"), resource.categories.join(QStringLiteral(", ")));
+    addRow(tr("许可证"), resource.license);
+    addRow(tr("文件大小"), latest.isValid() ? ForumKit::humanFileSize(latest.fileSize) : QString());
+    addRow(tr("下载次数"), tr("%1 次").arg(resource.downloads));
+    addRow(tr("发布于"), absoluteTime(m_info.createdAt));
+
+    m_railLayout->addWidget(section);
+}
+
+void ForumThreadDetailPage::downloadResourceVersion()
+{
+    if (m_resourceBusy || !m_info.resource.isValid())
+        return;
+    const int versionId = m_resourceVersionCombo ? m_resourceVersionCombo->currentData().toInt() : 0;
+    ForumResourceVersionInfo target;
+    for (const ForumResourceVersionInfo &version : m_info.resource.versions)
+    {
+        if (version.id == versionId)
+        {
+            target = version;
+            break;
+        }
+    }
+    if (!target.isValid() && m_info.resource.latestVersion.isValid())
+        target = m_info.resource.latestVersion;
+    if (!target.isValid() || target.downloadUrl.isEmpty())
+    {
+        setStatus(tr("这个版本没有可下载的文件"), true);
+        return;
+    }
+
+    QString fileName = target.fileName;
+    if (fileName.isEmpty())
+    {
+        const QString ext = m_info.resource.kind == QLatin1String("mod") ? QStringLiteral(".jar")
+                                                                         : QStringLiteral(".zip");
+        fileName = (target.name.isEmpty() ? target.version : target.name) + ext;
+    }
+    fileName = Safety::safeFileName(fileName, QStringLiteral("resource") +
+                                                  (m_info.resource.kind == QLatin1String("mod")
+                                                       ? QStringLiteral(".jar")
+                                                       : QStringLiteral(".zip")));
+
+    QString targetPath;
+    if (!m_instancePath.isEmpty())
+    {
+        const QString dir = m_instancePath + QLatin1Char('/')
+                            + forumResourceFolder(m_info.resource.kind);
+        QDir().mkpath(dir);
+        targetPath = dir + QLatin1Char('/') + fileName;
+    }
+    else
+    {
+        targetPath = QFileDialog::getSaveFileName(
+            this, tr("保存资源文件"), QDir::homePath() + QLatin1Char('/') + fileName);
+        if (targetPath.isEmpty())
+            return;
+    }
+
+    m_resourceBusy = true;
+    if (m_resourceDownloadButton)
+        m_resourceDownloadButton->setEnabled(false);
+    if (m_resourceStatusLabel)
+    {
+        m_resourceStatusLabel->setText(tr("正在下载…"));
+        m_resourceStatusLabel->show();
+    }
+
+    auto *manager = new QNetworkAccessManager(this);
+    QNetworkRequest request{QUrl(ForumAccountService::instance()->absoluteUrl(target.downloadUrl))};
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
+    request.setTransferTimeout(120000);
+    // 302 到 CDN / 站内文件是正常流程，交给 Qt 自己跟随
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+
+    auto *reply = manager->get(request);
+    connect(reply, &QNetworkReply::downloadProgress, this,
+            [this](qint64 received, qint64 total) {
+                if (total > 0 && m_resourceStatusLabel)
+                {
+                    m_resourceStatusLabel->setText(
+                        tr("正在下载 %1%").arg(int(received * 100 / total)));
+                    m_resourceStatusLabel->show();
+                }
+            });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, manager, targetPath]() {
+                reply->deleteLater();
+                manager->deleteLater();
+                m_resourceBusy = false;
+                if (m_resourceDownloadButton)
+                    m_resourceDownloadButton->setEnabled(true);
+                const QByteArray data = reply->readAll();
+                if (reply->error() != QNetworkReply::NoError || data.isEmpty())
+                {
+                    if (m_resourceStatusLabel)
+                    {
+                        m_resourceStatusLabel->setText(tr("下载失败，请检查网络后再试"));
+                        m_resourceStatusLabel->show();
+                    }
+                    return;
+                }
+                QFile file(targetPath);
+                if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
+                {
+                    if (m_resourceStatusLabel)
+                    {
+                        m_resourceStatusLabel->setText(tr("文件写不进目标目录"));
+                        m_resourceStatusLabel->show();
+                    }
+                    return;
+                }
+                file.close();
+                if (m_resourceStatusLabel)
+                {
+                    m_resourceStatusLabel->setText(tr("已下载到 %1").arg(targetPath));
+                    m_resourceStatusLabel->show();
+                }
+                setStatus(tr("资源已保存，进游戏前记得在实例里启用"));
+            });
 }
 
 void ForumThreadDetailPage::appendResourceLinksCard(const QVector<ForumResourceLink> &links)
@@ -3053,11 +3373,6 @@ void ForumThreadDetailPage::appendPostActions(QHBoxLayout *row, const ForumPost 
                 emit loginRequested();
                 return;
             }
-            if (!ForumAccountService::instance()->hasPassedQuiz())
-            {
-                openQuizDialog();
-                return;
-            }
             setReplyTarget(post);
             scrollToComposer();
         });
@@ -3582,11 +3897,6 @@ QWidget *ForumThreadDetailPage::buildCommentRow(const ForumComment &comment)
             emit loginRequested();
             return;
         }
-        if (!ForumAccountService::instance()->hasPassedQuiz())
-        {
-            openQuizDialog();
-            return;
-        }
         if (!m_commentEdit)
             return;
         const QString prefix = QStringLiteral("@%1 ").arg(name);
@@ -3665,7 +3975,6 @@ void ForumThreadDetailPage::renderCommentComposer()
 
     auto *account = ForumAccountService::instance();
     const bool loggedIn = account->isLoggedIn();
-    const bool quizPassed = account->hasPassedQuiz();
     const bool admin = loggedIn && account->user().role == QStringLiteral("admin");
 
     if (m_info.locked && !admin)
@@ -3684,14 +3993,6 @@ void ForumThreadDetailPage::renderCommentComposer()
                           ? tr("登录后就能评论这条导航，也可以用同一账号在方块盒子论坛发帖。")
                           : tr("登录后就能评论这个资源，也可以用同一账号在方块盒子论坛发帖。"));
         addPrimary(tr("登录 / 注册"), [this]() { emit loginRequested(); });
-        return;
-    }
-
-    if (!quizPassed)
-    {
-        addTitle(tr("先通过入站答题，再来评论"));
-        addHint(tr("答题结果记在你的账号上：随机抽 50 题、80 分通过，答错会立刻给出答案和解析。"));
-        addPrimary(tr("去答题"), [this]() { openQuizDialog(); });
         return;
     }
 
@@ -3871,7 +4172,6 @@ void ForumThreadDetailPage::renderComposer()
 
     auto *account = ForumAccountService::instance();
     const bool loggedIn = account->isLoggedIn();
-    const bool quizPassed = account->hasPassedQuiz();
     const bool admin = loggedIn && account->user().role == QStringLiteral("admin");
     const bool locked = m_info.locked && !admin;
 
@@ -3917,14 +4217,6 @@ void ForumThreadDetailPage::renderComposer()
         addTitle(tr("想参与讨论？"));
         addHint(tr("登录后就能回复这个主题，也可以用同一账号在方块盒子论坛发帖。"));
         addPrimary(tr("登录 / 注册"), [this]() { emit loginRequested(); });
-        return;
-    }
-
-    if (!quizPassed)
-    {
-        addTitle(tr("先通过入站答题，再来回复"));
-        addHint(tr("答题结果记在你的账号上：随机抽 50 题、80 分通过，答错会立刻给出答案和解析。"));
-        addPrimary(tr("去答题"), [this]() { openQuizDialog(); });
         return;
     }
 
@@ -4075,11 +4367,6 @@ void ForumThreadDetailPage::loadQuote(const ForumPost &post)
         emit loginRequested();
         return;
     }
-    if (!ForumAccountService::instance()->hasPassedQuiz())
-    {
-        openQuizDialog();
-        return;
-    }
     if (!m_replyEdit)
         renderComposer();
     if (!m_replyEdit)
@@ -4173,16 +4460,6 @@ void ForumThreadDetailPage::submitReply()
             }
             NotificationManager::showError(this, message);
         });
-}
-
-void ForumThreadDetailPage::openQuizDialog()
-{
-    QWidget *host = window();
-    QuizDialog dialog(host);
-    connect(&dialog, &QuizDialog::loginRequested, this, &ForumThreadDetailPage::loginRequested);
-    dialog.exec();
-    // 通过后 reportQuizPass 会发 userChanged 带动 renderComposer；这里再刷一次兜底
-    renderComposer();
 }
 
 // ────────────────────────────────────────────────────────────── 收藏 / 置顶 / 锁定
@@ -4521,6 +4798,9 @@ void ForumThreadDetailPage::renderRail()
     m_schematicVersionCombo = nullptr;
     m_schematicManageLayout = nullptr;
     m_schematicStatusLabel = nullptr;
+    m_resourceVersionCombo = nullptr;
+    m_resourceDownloadButton = nullptr;
+    m_resourceStatusLabel = nullptr;
     m_railThreadHost = nullptr;
     m_railThreadList = nullptr;
     m_railThreadIds.clear();
@@ -4534,6 +4814,18 @@ void ForumThreadDetailPage::renderRail()
 
     if (!m_info.isValid())
     {
+        m_railLayout->addStretch(1);
+        return;
+    }
+
+    // 资源帖的左栏：下载卡 + 作品信息 + 相关链接 + 同版块主题
+    if (m_info.resource.isValid())
+    {
+        appendResourceDownloadCard();
+        appendResourceInfoCard();
+        if (!m_info.resource.links.isEmpty())
+            appendResourceLinksCard(m_info.resource.links);
+        appendRailThreadsCard();
         m_railLayout->addStretch(1);
         return;
     }
@@ -4857,6 +5149,9 @@ QVBoxLayout *ForumThreadDetailPage::addRailCard(const QString &title)
 
 void ForumThreadDetailPage::appendRailThreadsCard()
 {
+    // 合集卡摆在「同版块主题」前面：同系列的作品比同版块的路人帖更值得先看
+    appendCollectionRailCard();
+
     auto *board = addRailCard(tr("同版块主题"));
 
     auto *listHost = new QWidget(m_railHost);
@@ -4875,8 +5170,90 @@ void ForumThreadDetailPage::appendRailThreadsCard()
         loadRailThreads(m_info.boardSlug);
 }
 
-void ForumThreadDetailPage::loadRailThreads(const QString &slug)
+/** 所属合集卡：同系列的其他作品列在这里，点一下直接换帖看 */
+void ForumThreadDetailPage::appendCollectionRailCard()
 {
+    if (m_info.collectionId <= 0)
+        return;
+
+    auto *card = addRailCard(tr("所属合集"));
+
+    auto *title = new QLabel(m_info.collectionTitle, m_railHost);
+    title->setObjectName(QStringLiteral("forumRailValue"));
+    title->setWordWrap(true);
+    card->addWidget(title);
+
+    // 还没拉过：先摆「加载中」，拉回来重建左栏再画清单
+    if (m_collectionWorksFor == 0)
+    {
+        card->addWidget(ForumKit::makeMuted(m_railHost, tr("正在加载同合集作品…")));
+        const int collectionId = m_info.collectionId;
+        const int threadId = m_info.id;
+        // 先占位成负数，避免一次重绘里重复发请求；成功后改成合集 id
+        m_collectionWorksFor = -collectionId;
+        ForumContentService::instance()->fetchCollection(
+            collectionId,
+            [this, threadId, collectionId](const ForumCollectionInfo &,
+                                           const QVector<ForumThreadInfo> &works) {
+                // 期间切了帖或换了合集：丢掉这次结果
+                if (m_threadId != threadId || m_info.collectionId != collectionId)
+                    return;
+                m_collectionWorks = works;
+                m_collectionWorksFor = collectionId;
+                renderRail();
+            },
+            [this, threadId](const QString &, int) {
+                if (m_threadId != threadId)
+                    return;
+                // 合集只是附加信息，取不到就不展开清单，别打断正文阅读；
+                // 重画一次左栏，把「正在加载」换成一句取不到的说明
+                m_collectionWorks = QVector<ForumThreadInfo>();
+                renderRail();
+            });
+        return;
+    }
+
+    if (m_collectionWorksFor < 0)
+    {
+        card->addWidget(ForumKit::makeMuted(m_railHost, tr("同合集的作品暂时取不到")));
+        return;
+    }
+
+    int listed = 0;
+    int others = 0;
+    for (const ForumThreadInfo &thread : m_collectionWorks)
+    {
+        if (thread.id == m_info.id)
+            continue;
+        ++others;
+        if (listed >= 12)
+            continue;   // 只画前 12 条，剩下的在下面一句话交代
+        ++listed;
+
+        auto *button = new QPushButton(thread.title, m_railHost);
+        button->setObjectName(QStringLiteral("forumRailLink"));
+        button->setFlat(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setToolTip(thread.title);
+        button->setStyleSheet(QStringLiteral("text-align:left;"));
+        const int targetId = thread.id;
+        connect(button, &QPushButton::clicked, this,
+                [this, targetId]() { emit threadOpenRequested(targetId); });
+        card->addWidget(button);
+    }
+
+    if (others == 0)
+    {
+        card->addWidget(ForumKit::makeMuted(m_railHost, tr("合集里暂时只有这一件作品")));
+    }
+    else if (others > listed)
+    {
+        card->addWidget(
+            ForumKit::makeMuted(m_railHost, tr("还有 %1 个作品没列出").arg(others - listed)));
+    }
+}
+
+void ForumThreadDetailPage::loadRailThreads(const QString &slug){
     ForumContentService::instance()->fetchBoardThreads(
         slug, QStringLiteral("latest"), 1,
         [this](const ForumBoard &, const QVector<ForumThreadInfo> &threads,
@@ -4968,6 +5345,9 @@ void ForumThreadDetailPage::clearContent()
     m_page = 1;
     m_totalPages = 1;
     m_loaded = false;
+    // 合集清单跟着帖子走：换帖时丢掉，下次按新帖的合集重新拉
+    m_collectionWorks.clear();
+    m_collectionWorksFor = 0;
     m_postCards.clear();
     m_editingPostId = 0;
     m_replyDraft.clear();

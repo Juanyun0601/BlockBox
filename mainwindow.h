@@ -23,9 +23,13 @@
 #include "utils/QuickLaunchManager.h"
 #include "utils/content/ContentData.h"
 #include "utils/FavoritesManager.h"
+#include "utils/CartManager.h"
 #include "utils/ForumLobbyService.h"
 #include "utils/drop/UniversalDrop.h"
 #include "components/PublishKit.h"
+
+/** 万能拖的撤销记录（只在这里按引用传递，定义在 utils/drop/DropUndo.h） */
+namespace DropUndo { struct Session; }
 
 class BackgroundWidget;
 class TopBar;
@@ -65,6 +69,8 @@ class BedrockVersionDetailPage;
 class BedrockInstanceSelectPage;
 class BedrockInstanceAssistantWindow;
 class RustEditionPage;
+class RustInstanceSelectPage;
+class RustResourcesPage;
 class InstanceManagePage;
 class AiChatPage;
 class McpServer;
@@ -110,7 +116,10 @@ class MultiThreadDownloadPage;
 class AnnualReportPage;
 class QrScanPage;
 class ShimuPostDetailPage;
+class ExternalSchematicDetailPage;
 struct ShimuPostInfo;
+struct RedenSchematicInfo;
+struct BuildSchematicInfo;
 class OnboardingWizard;
 struct ModInfo;
 struct ModVersionFile;
@@ -213,7 +222,9 @@ enum class PageIndex {
     /** 多线程下载整页（「更多>多线程下载」：贴直链分几段同时下，可暂停继续） */
     MultiThreadDownloadPageIndex = 57,
     /** 拾木空间投影帖详情页（「资源>投影」来源=拾木空间点「查看详情」进入） */
-    ShimuPostDetailPage = 58
+    ShimuPostDetailPage = 58,
+    /** 外部站点投影详情页（「资源>投影」来源=Reden / BuildSchematics 点卡片进入） */
+    ExternalSchematicDetailPageIndex = 59
 };
 
 /** 侧边栏导航索引（SideBar::buildNavStructure 的顺序）：0首页 1资源 2设置 3AI助手 4实例管理(隐藏) 5社区 6发布 7更多 8反馈 */
@@ -252,7 +263,7 @@ public:
     /// 供浏览器扩展桥接调用：把基岩版资源包装进当前基岩版实例，返回是否成功
     bool installBedrockPacksFromBridge(const QStringList &files);
 
-    /// 打开账号页并切到论坛登录表单（答题弹窗「去登录」等外部入口用）
+    /// 打开账号页并切到论坛登录表单（其他页面的「去登录」等外部入口用）
     Q_INVOKABLE void openForumAccountLogin();
 
     /** 当前是否为基岩版模式（顶栏版本入口驱动，导航/收藏夹/资源主页随版本重建） */
@@ -298,7 +309,7 @@ public:
 
     /**
      * @brief 安卓系统返回键分级处理：应用级事件过滤器拦截 Key_Back 后调用。
-     *        按"关弹窗 → 收覆盖层 → 收子导航 → 收键盘 → 返回上页 → 确认退出"
+     *        按"关弹窗 → 收覆盖层 → 收子导航 → 收键盘 → 返回上页 → 回首页 → 连按两次退出"
      *        的优先级消化一次返回操作。
      * @return true 表示本次返回已被消化（事件不应再传给系统默认行为）；
      *         false 表示当前没有可处理的内容（如窗口尚未显示），交还系统处理。
@@ -313,7 +324,7 @@ public:
     void showFromTray();
 
 signals:
-    /** 新手引导页走完（首次启动流程用：主程序据此弹入站答题提醒 / 检查更新） */
+    /** 新手引导页走完（首次启动流程用：主程序据此检查更新等后续动作） */
     void onboardingFinished(bool firstRun);
 
 private slots:
@@ -391,6 +402,9 @@ private slots:
 
     void onLaunchGameClicked();
     void onLaunchGameClicked(const QString &instancePath);
+
+    /// 调试/自动化用：绕过界面直接启动指定实例（安卓自动化测试调用）
+    void debugLaunchInstance(const QString &instancePath);
     /**
      * @brief 统一基岩版启动入口：检测安装 → 激活实例 → 按实例设置启动
      * @param instanceId 目标基岩版实例 ID；空 = 当前激活实例（也可以没有实例直接启动）
@@ -547,8 +561,12 @@ private:
     BedrockInstanceSelectPage *m_bedrockInstanceSelectPage = nullptr;
     /** 基岩版社区资源下载目标实例 ID（空 = 跟随当前激活实例） */
     QString m_bedrockDownloadTargetInstanceId;
-    /** Rust 版实验性预览页（首次切到 Rust 版时创建，之后复用） */
+    /** Rust 版首页（运行时 / 版本 / 账号 / 当前实例与维护） */
     RustEditionPage *m_rustEditionPage = nullptr;
+    /** Rust 版实例列表（卡片式，与 Java / 基岩版实例页一致） */
+    RustInstanceSelectPage *m_rustInstanceSelectPage = nullptr;
+    /** Rust 版资源页（整合包 / 模组 / 资源包 / 光影包 / 数据包） */
+    RustResourcesPage *m_rustResourcesPage = nullptr;
     AiChatPage *m_aiChatPage = nullptr;
     /** 本地 MCP 服务器（外部 AI 客户端接入，默认关闭） */
     McpServer *m_mcpServer = nullptr;
@@ -594,6 +612,8 @@ private:
     ForumSchematicListPage *m_forumSchematicListPage = nullptr;
     /** 拾木空间投影帖详情页（按需创建，创建后常驻） */
     ShimuPostDetailPage *m_shimuPostDetailPage = nullptr;
+    /** 外部站点（Reden / BuildSchematics）投影详情页（按需创建，创建后常驻） */
+    ExternalSchematicDetailPage *m_externalSchematicDetailPage = nullptr;
     /** 资源页「皮肤」子页：方块皮肤站皮肤库（穿上 / 离线皮肤 / 导出 PNG） */
     CommunitySkinPage *m_communitySkinPage = nullptr;
     /** 皮肤库作品详情页（资源>皮肤点卡片进入，整页展示 3D 预览与动作） */
@@ -719,6 +739,12 @@ private:
     QRecursiveMutex m_initMutex;
     PageIndex m_previousPage;
     bool m_hasPreviousPage;
+    /**
+     * 安卓返回键「再按一次退出」：上一次在首页按下返回键、弹出提示的时刻（毫秒）。
+     * 0 表示还没有提示过；窗口内（2 秒）再按一次才真正退出，避免手势返回误触。
+     * 发生页面切换时清零，换个页面再返回只重新提示，不会直接退出。
+     */
+    qint64 m_lastBackExitPromptMs = 0;
     int m_lastSidebarIndex;
     int m_lastChildSidebarIndex[10];
     /** 当前版本模式（true=基岩版），由顶栏版本入口切换驱动 */
@@ -783,14 +809,31 @@ private:
     void installDroppedBedrockPacks(const QStringList &files);
 
     // ── 万能拖（MainWindowDrop.cpp）────────────────────────────────────
-    /** 拖入内容按类型分组执行 */
+    /** 拖入内容按类型分组，汇总成一个确认弹窗后执行 */
     void executeUniversalDropItems(const QList<UniversalDrop::Item> &items, const QString &text);
-    /** Java 资源（模组 / 资源包 / 光影 / 存档 / 数据包）→ 选定实例 */
-    void installDroppedJavaContent(const QList<UniversalDrop::Item> &items);
+    /** 统一确认后：把 Java 资源装进指定实例（不再单独确认） */
+    void applyDroppedJavaContent(const QList<UniversalDrop::Item> &items,
+                                 const QString &instancePath, DropUndo::Session *undo,
+                                 int &installed, QStringList &failures);
     /** 数据包：选存档导入，或放进实例数据包库 */
     bool installDroppedDataPack(const UniversalDrop::Item &item, const QString &instancePath);
-    /** 版本文件（JSON / 版本目录）→ 游戏目录的 versions/ */
-    void installDroppedVersions(const QList<UniversalDrop::Item> &items);
+    /** 统一确认后：把服务器列表合并进实例的 servers.dat */
+    void applyDroppedServerLists(const QList<UniversalDrop::Item> &items,
+                                 const QString &instancePath, DropUndo::Session *undo,
+                                 int &installed, QStringList &failures, QStringList &notes);
+    /** 统一确认后：把配置包里的 config/ 铺进实例 */
+    void applyDroppedConfigBundles(const QList<UniversalDrop::Item> &items,
+                                   const QString &instancePath, DropUndo::Session *undo,
+                                   int &installed, QStringList &failures);
+    /** 统一确认后：版本文件（JSON / 版本目录）→ 游戏目录的 versions/ */
+    void applyDroppedVersions(const QList<UniversalDrop::Item> &items,
+                              DropUndo::Session *undo, int &installed, QStringList &failures);
+    /** 分析拖入的崩溃日志，给出原因与处理建议 */
+    void showDroppedCrashLog(const UniversalDrop::Item &item);
+    /** 用系统看图器打开拖入的图片 */
+    void openDroppedImage(const UniversalDrop::Item &item);
+    /** 撤销一次拖入安装（删掉新文件、还原被覆盖的旧文件） */
+    void undoDroppedInstall(const DropUndo::Session &session);
     /** 把拖入的整个游戏目录注册成实例文件夹 */
     void addDroppedGameFolders(const QStringList &folders);
     /** 直链：先下载，识别出类型后再走同一条导入链 */
@@ -805,11 +848,21 @@ private:
     QString dropResourceDir(const QString &instancePath, const QString &subDir) const;
     /** 拖入覆盖层的提示文案 */
     QString universalDropOverlayText(const QList<UniversalDrop::Item> &items) const;
+    /** 光标下的实例卡片（拖放目标），没有返回空 */
+    QString dropInstanceUnderCursor(const QPoint &globalPos) const;
+    /** 记住这次的目标实例（skipConfirm = 以后不再询问） */
+    void rememberDropTarget(const QString &instancePath, bool skipConfirm);
+    /** 「记住」的实例（目录已不存在时返回空） */
+    QString rememberedDropTarget() const;
 
     /** 更新包拖入覆盖层（悬停/松开时显示提示） */
     FileDropOverlay *m_dropOverlay = nullptr;
     /** 当前进入窗口的拖放项（dragMove 与 drop 之间保持） */
     QList<UniversalDrop::Item> m_pendingDropItems;
+    /** 拖放落点命中的实例卡片（空 = 没落在卡片上） */
+    QString m_dropTargetInstance;
+    /** 按住 Ctrl 拖入：强制弹确认框，不被「记住选择」跳过 */
+    bool m_dropForceDialog = false;
 
     void initInstanceSelectPage();
     void initAccountManagePage();
@@ -854,6 +907,8 @@ private:
     void initForumSchematicListPage();
     /** 拾木空间投影帖详情页（按需创建，创建后常驻） */
     void initShimuPostDetailPage();
+    /** 外部站点（Reden / BuildSchematics）投影详情页（按需创建，创建后常驻） */
+    void initExternalSchematicDetailPage();
     void initCommunitySkinPage();
     /** 皮肤库作品详情页（资源>皮肤点卡片进入，按需创建，创建后常驻） */
     void initCommunitySkinDetailPage();
@@ -936,6 +991,8 @@ private:
     void showPublishPluginCompose();
     /** 投影发布页（复用论坛发帖页，预选「投影」资源分类） */
     void showPublishSchematicCompose();
+    /** 方块盒子资源发布页（模组 / 资源包 / 光影包 / 数据包：复用论坛发帖页） */
+    void showPublishForumResourceCompose(PublishKit::ResourceKind kind);
     /** 帖子发帖详情页（复用论坛发帖页，预选所选板块） */
     void showPublishPostCompose(const QString &boardSlug);
     /** 教程发布页（复用论坛发帖页，切到「教程」模式，固定发到教程分享板块） */
@@ -948,7 +1005,7 @@ private:
      * @brief 把一台开好的服务器发布到社区「服务器导航」（「开服」页按钮走这里）
      *
      * 标题 / 正文 / 标签由开服页按服务器信息生成，地址优先用隧道地址；
-     * 未登录或没过入站答题时，发帖页自己会显示登录 / 答题入口。
+     * 未登录时发帖页自己会显示登录入口。
      */
     void showPublishServerNavigationCompose(const QString &title, const QString &content,
                                             const QStringList &tags, const QString &address);
@@ -966,6 +1023,10 @@ private:
     void showForumSchematicListPage();
     /** 打开拾木空间投影帖详情页（「资源>投影」列表点「查看详情」进入） */
     void showShimuPostDetail(const ShimuPostInfo &post);
+    /** 打开 Reden 投影详情页（「资源>投影」来源=Reden 点卡片进入） */
+    void showRedenSchematicDetail(const RedenSchematicInfo &item);
+    /** 打开 BuildSchematics 投影详情页（「资源>投影」来源=BuildSchematics 点卡片进入） */
+    void showBuildSchematicDetail(const BuildSchematicInfo &item);
     /** 打开资源页「皮肤」子页（方块皮肤站皮肤库） */
     void showCommunitySkinPage();
     /** 打开皮肤库作品详情页（资源>皮肤点卡片进入，返回落点是皮肤库列表页） */
@@ -1001,6 +1062,7 @@ private:
     void presentForumThreadDetail();
     void presentForumThreadList();
     void presentShimuPostDetail();
+    void presentExternalSchematicDetail();
     void presentForumComposer();
     void presentForumUserProfile();
     void presentFeedbackPage();
@@ -1149,6 +1211,15 @@ private:
     void onCardDownloadRequested(const ModInfo &modInfo, ContentType contentType, int depth = 0,
                                  const QString &gameVersion = QString(),
                                  const QString &loader = QString());
+    /** 打开购物车弹窗（资源列表页 / 账户页的入口共用） */
+    void showContentCartDialog();
+    /**
+     * @brief 购物车「批量下载」：按当前实例的版本/加载器逐个走一键下载流程
+     * @param items 用户在购物车里勾选的资源
+     */
+    void onCartBatchDownloadRequested(const QList<CartItem> &items);
+    /** 批量下载队列：上一个资源完成「挑版本 / 拉详情」后再处理下一个 */
+    void processNextCartDownload();
     /**
      * @brief 本地资源页空状态「快速安装对应模组」：按实例加载器挑选并安装推荐模组
      * @param modKey 模组标识：shader_loader（光影加载器）/ projection（投影）/ replaymod / flashback
@@ -1192,13 +1263,40 @@ private:
     void openEditionSwitchDialog();
     /** 切换游戏版本：同步实验开关、顶栏、侧边栏、实例卡与页面 */
     void switchEdition(GameEdition edition);
+    /** 启动时按上次记住的版本恢复界面（不弹提示、不跳页） */
+    void restoreGameEdition(GameEdition edition);
     /** 应用版本模式（含 Rust 版预览页与侧边栏显隐） */
-    void applyEdition(GameEdition edition);
+    void applyEdition(GameEdition edition, bool navigate = true);
     /** 展示 Rust 版实验性预览页（按需创建，不占用 PageIndex） */
-    void showRustEditionPage();
+    Q_INVOKABLE void showRustEditionPage();
+    /** 只创建 Rust 版控制台页面（不切页）：首页启动时当启动引擎用 */
+    void ensureRustEditionPage();
+    /** 打开 Rust 控制台并定位到某个实例的指定分区（日志 / 存档等） */
+    void showRustInstanceConsole(const QString &instanceId, int section);
+    /** 设置页「版本与更新」入口：直接落到控制台的版本分区 */
+    Q_INVOKABLE void showRustBuildsPage();
+    /** 设置页「Rust 版账号」入口：直接落到控制台的账号分区 */
+    Q_INVOKABLE void showRustAccountPage();
+    Q_INVOKABLE void showRustInstanceSelectPage();
+    /** category 取 RustResourcesPage::Category 的整数值 */
+    void showRustResourcesPage(int category);
+    /** Rust 版资源下载：交给 Horizon 官方启动器安装到当前 Rust 实例 */
+    void installRustContent(const ModInfo &info, ContentType type);
+    /** Rust 版方块盒子资源详情页：复用 Java 版资源详情版面，下载后导入 Rust 实例 */
+    void showRustContentDetailPage(const ModInfo &info, ContentType type);
+    /** 下载论坛资源的某个版本，并安装进当前 Rust 实例 */
+    void installRustBlockBoxVersion(const ModInfo &info, const ModVersionFile &versionFile,
+                                    ContentType type);
+
+    /** Rust 版统一启动入口：启动前体检 → 启动 → 失败时页面给出原因 */
+    void launchRustInstance(const QString &instanceId = QString());
+    /** 把当前 Rust 实例名同步到顶栏游戏卡 */
+    void refreshRustTopBar();
 
     static constexpr int kMaxCardDownloadDepth = 3; ///< 一键下载递归前置的最大深度，防止循环依赖
     QSet<QString> m_cardDownloadVisited;            ///< 一次"一键下载"流程中已处理的资源 ID（source:id）
     QSet<QString> m_cardDownloadDetailTried;        ///< 一次"一键下载"流程中已请求过详情的资源 ID，避免重复补全与死循环
+    QList<CartItem> m_cartDownloadQueue;            ///< 购物车批量下载待处理队列
+    bool m_cartBatchInProgress = false;             ///< 批量下载进行中：不重置一键下载的去重集合
     QSet<QString> m_projectionModAutoTried;         ///< 已自动尝试装过投影模组的实例路径（失败也不反复重试）
 };

@@ -45,7 +45,7 @@ void PublishResourcePage::buildUi()
     layout->addWidget(pageTitle);
 
     auto *subtitle = new QLabel(
-        tr("先选资源类型：模组、资源包等会带你前往对应平台发布；插件直接在站内上传，投影可以自己选发到方块盒子还是拾木空间"),
+        tr("先选资源类型：模组、资源包、光影包、数据包可以直接发到方块盒子论坛，也能跳转 CurseForge / Modrinth 发布；插件直接在站内上传，投影可以自己选发到方块盒子还是拾木空间"),
         content);
     subtitle->setObjectName(QStringLiteral("resourcesPageSubtitle"));
     subtitle->setWordWrap(true);
@@ -75,20 +75,54 @@ void PublishResourcePage::buildUi()
             cardsHost, PublishKit::kindName(kind), PublishKit::kindDescription(kind),
             PublishKit::kindGradientStart(kind), PublishKit::kindGradientEnd(kind),
             PublishKit::kindIconPath(kind), 300, 108);
+        card->setProperty("resourceKind", static_cast<int>(kind));
         card->onClick = [this, kind]() { emit kindSelected(kind); };
         flow->addWidget(card);
+        m_kindCards.append(card);
     }
 
     layout->addWidget(cardsHost);
     layout->addStretch(1);
 
     auto *hint = new QLabel(
-        tr("插件会发布到社区的「插件分享」板块，要上传 .BlockBox 插件包；投影选「方块盒子」就发到「投影分享」板块，选「拾木空间」则在浏览器里发布。只想交流讨论的话，发帖时选对应板块即可。"),
+        tr("模组、资源包、光影包、数据包发到社区的「资源分享」板块，填好简介、分类、许可证与版本信息并上传文件即可；插件会发布到「插件分享」板块，要上传 .BlockBox 插件包；投影选「方块盒子」就发到「投影分享」板块，选「拾木空间」则在浏览器里发布。只想交流讨论的话，发帖时选对应板块即可。"),
         content);
     hint->setObjectName(QStringLiteral("forumMuted"));
     hint->setWordWrap(true);
     layout->addWidget(hint);
+    m_hintLabel = hint;
 
     scroll->setWidget(content);
     outer->addWidget(scroll);
+}
+
+void PublishResourcePage::setRustEdition(bool rust)
+{
+    if (m_rustEdition == rust)
+        return;
+    m_rustEdition = rust;
+
+    // Rust 版只保留 Horizon 支持的四种内容
+    for (QWidget *card : m_kindCards)
+    {
+        if (!card)
+            continue;
+        const auto kind = static_cast<PublishKit::ResourceKind>(
+            card->property("resourceKind").toInt());
+        const bool horizonKind = (kind == PublishKit::ResourceKind::Mod
+                                  || kind == PublishKit::ResourceKind::ResourcePack
+                                  || kind == PublishKit::ResourceKind::ShaderPack
+                                  || kind == PublishKit::ResourceKind::DataPack);
+        card->setVisible(!rust || horizonKind);
+    }
+    if (m_hintLabel)
+    {
+        m_hintLabel->setText(
+            rust
+                ? tr("Rust 版和 Horizon 一样支持模组、资源包、光影包、数据包：可以直接发到方块盒子论坛的「资源分享」板块，"
+                     "也能跳转 Modrinth 发布。")
+                : tr("模组、资源包、光影包、数据包发到社区的「资源分享」板块，填好简介、分类、许可证与版本信息并上传文件即可；"
+                     "插件会发布到「插件分享」板块，要上传 .BlockBox 插件包；投影选「方块盒子」就发到「投影分享」板块，"
+                     "选「拾木空间」则在浏览器里发布。只想交流讨论的话，发帖时选对应板块即可。"));
+    }
 }

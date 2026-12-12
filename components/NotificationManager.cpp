@@ -50,8 +50,17 @@ void NotificationManager::showError(QWidget *parent, const QString &text, int du
 
 void NotificationManager::showErrorWithNetworkCheck(QWidget *parent, const QString &text, int duration)
 {
+    QWidget *host = parent ? parent->window() : nullptr;
     instance()->showCard(NotificationCard::Error, parent, text, duration,
-                          NotificationCard::tr("网络自检"));
+                         NotificationCard::tr("网络自检"),
+                         [host]() { NetworkCheckDialog::runCheck(host); });
+}
+
+void NotificationManager::showAction(QWidget *parent, NotificationCard::Type type,
+                                     const QString &text, const QString &actionText,
+                                     const std::function<void()> &onAction, int duration)
+{
+    instance()->showCard(type, parent, text, duration, actionText, onAction);
 }
 
 QString NotificationManager::withDetail(const QString &titleTemplate, const QString &titleArg,
@@ -72,7 +81,8 @@ QString NotificationManager::withDetail(const QString &titleTemplate, const QStr
 
 void NotificationManager::showCard(NotificationCard::Type type, QWidget *parent,
                                     const QString &text, int duration,
-                                    const QString &actionText)
+                                    const QString &actionText,
+                                    const std::function<void()> &onAction)
 {
     // 卡片统一挂到窗口上：调用方多半传的是页面控件，页面带顶栏 / 侧栏偏移，
     // 按页面坐标算「左下角」会把提示推到窗口外面
@@ -88,11 +98,13 @@ void NotificationManager::showCard(NotificationCard::Type type, QWidget *parent,
 
     connect(card, &NotificationCard::dismissRequested,
             this, &NotificationManager::removeCard);
-    // 点了「网络自检」：以宿主窗口为父弹出网络连通性自检对话框
-    connect(card, &NotificationCard::actionClicked, this, [host](NotificationCard *card) {
-        Q_UNUSED(card);
-        NetworkCheckDialog::runCheck(host);
-    });
+    if (onAction) {
+        // 自定义操作（例如「撤销」）：先收起卡片，再执行回调
+        connect(card, &NotificationCard::actionClicked, this, [onAction](NotificationCard *card) {
+            card->dismiss();
+            onAction();
+        });
+    }
     // 父控件先于本管理器销毁时（例如关闭窗口）把卡片指针摘掉，避免列表里留下悬空指针
     connect(card, &QObject::destroyed, this, [this, card]() { m_cards.removeAll(card); });
 

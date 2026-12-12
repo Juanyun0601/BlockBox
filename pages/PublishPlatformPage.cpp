@@ -82,6 +82,14 @@ void PublishPlatformPage::buildUi()
     outer->addWidget(scroll);
 }
 
+void PublishPlatformPage::setRustEdition(bool rust)
+{
+    if (m_rustEdition == rust)
+        return;
+    m_rustEdition = rust;
+    setKind(m_kind);
+}
+
 void PublishPlatformPage::setKind(PublishKit::ResourceKind kind)
 {
     m_kind = kind;
@@ -90,26 +98,43 @@ void PublishPlatformPage::setKind(PublishKit::ResourceKind kind)
 
     // 投影两边都能发：方块盒子里直接发帖上传，拾木空间在浏览器里发
     const bool bothSides = (kind == PublishKit::ResourceKind::Schematic);
+    // 模组 / 资源包 / 光影包 / 数据包：方块盒子论坛现在也能直接发（与 Modrinth 同款字段）
+    const bool forumKind = (kind == PublishKit::ResourceKind::Mod
+                            || kind == PublishKit::ResourceKind::ResourcePack
+                            || kind == PublishKit::ResourceKind::ShaderPack
+                            || kind == PublishKit::ResourceKind::DataPack);
     if (bothSides)
     {
         m_subtitle->setText(
             tr("投影可以发到方块盒子社区，也可以发到拾木空间，选一个平台继续"));
     }
+    else if (forumKind)
+    {
+        m_subtitle->setText(
+            m_rustEdition
+                ? tr("可以直接发布到方块盒子论坛的「资源分享」板块（Rust 版会按 Horizon 的方式读取与安装），"
+                     "也可以跳转 Modrinth 发布")
+                : tr("可以直接发布到方块盒子论坛的「资源分享」板块（简介、分类、许可证与版本信息和 Modrinth 一致），"
+                     "也可以跳转 CurseForge / Modrinth 发布"));
+    }
     else
     {
         m_subtitle->setText(
-            tr("方块盒子不托管%1文件，请选择下面的平台，在网页端完成发布").arg(name));
+            tr("方块盒子论坛暂不支持发布%1，请选择下面的平台，在网页端完成发布").arg(name));
     }
 
     if (m_sectionTitle)
-        m_sectionTitle->setText(bothSides ? tr("发布到哪个平台") : tr("跳转平台"));
+        m_sectionTitle->setText((bothSides || forumKind) ? tr("发布到哪个平台") : tr("跳转平台"));
 
     if (m_hint)
     {
         m_hint->setText(bothSides
                             ? tr("发到方块盒子会在启动器里直接进「投影分享」板块上传；发到拾木空间会在浏览器里打开发布页，"
                                  "发完把「资源 > 投影」的来源切到拾木空间就能看到。")
-                            : tr("平台页面会在浏览器里打开；发布成功后回到方块盒子，资源页就能搜到你的作品。"));
+                        : forumKind
+                              ? tr("发到方块盒子会进「资源分享」板块，填好信息并上传文件后立刻可见；"
+                                   "发完在「资源」页把下载源切到「方块盒子」就能搜索、一键下载。")
+                              : tr("平台页面会在浏览器里打开；发布成功后回到方块盒子，资源页就能搜到你的作品。"));
     }
 
     rebuildPlatformCards();
@@ -147,16 +172,36 @@ void PublishPlatformPage::rebuildPlatformCards()
         return;
     }
 
-    // ── CurseForge ──
-    const QString cfUrl = PublishKit::curseForgeUrl(m_kind);
-    auto *cfCard = PublishKit::makeChoiceCard(
-        m_cardsHost, tr("跳转 CurseForge"),
-        tr("在 CurseForge 官网发布%1 · curseforge.com").arg(PublishKit::kindName(m_kind)),
-        QColor(QStringLiteral("#F97316")), QColor(QStringLiteral("#C2410C")),
-        QStringLiteral(":/Images/Icons/external_link.svg"), 400, 108);
-    cfCard->setToolTip(cfUrl);
-    cfCard->onClick = [this, cfUrl]() { emit jumpRequested(cfUrl); };
-    m_cardsLayout->addWidget(cfCard);
+    // ── 模组 / 资源包 / 光影包 / 数据包：方块盒子论坛站内发布 + 两个外站 ──
+    const bool forumKind = (m_kind == PublishKit::ResourceKind::Mod
+                            || m_kind == PublishKit::ResourceKind::ResourcePack
+                            || m_kind == PublishKit::ResourceKind::ShaderPack
+                            || m_kind == PublishKit::ResourceKind::DataPack);
+    if (forumKind)
+    {
+        auto *localCard = PublishKit::makeChoiceCard(
+            m_cardsHost, tr("发布到方块盒子"),
+            tr("进社区「资源分享」板块：填简介、分类、许可证与版本信息，上传文件后直接发布"),
+            QColor(QStringLiteral("#3B82F6")), QColor(QStringLiteral("#1D4ED8")),
+            QStringLiteral(":/Images/Icons/list.svg"), 400, 108);
+        localCard->setToolTip(tr("在方块盒子论坛的「资源分享」板块发布"));
+        localCard->onClick = [this]() { emit composeRequested(); };
+        m_cardsLayout->addWidget(localCard);
+    }
+
+    // ── CurseForge（Rust 版不列：Horizon 只从 Modrinth 取资源） ──
+    if (!(m_rustEdition && forumKind))
+    {
+        const QString cfUrl = PublishKit::curseForgeUrl(m_kind);
+        auto *cfCard = PublishKit::makeChoiceCard(
+            m_cardsHost, tr("跳转 CurseForge"),
+            tr("在 CurseForge 官网发布%1 · curseforge.com").arg(PublishKit::kindName(m_kind)),
+            QColor(QStringLiteral("#F97316")), QColor(QStringLiteral("#C2410C")),
+            QStringLiteral(":/Images/Icons/external_link.svg"), 400, 108);
+        cfCard->setToolTip(cfUrl);
+        cfCard->onClick = [this, cfUrl]() { emit jumpRequested(cfUrl); };
+        m_cardsLayout->addWidget(cfCard);
+    }
 
     // ── Modrinth ──
     const QString mrUrl = PublishKit::modrinthUrl(m_kind);
@@ -222,6 +267,17 @@ void PublishPlatformPage::rebuildTips()
             tr("1. 方块盒子：在发布详情页选「投影分享」板块，写简介并上传投影文件，发完立刻在社区可见"),
             tr("2. 拾木空间：浏览器登录后新建帖子，填标题、选分类并上传 .litematic / .schem"),
             tr("3. 两边的投影都能在「资源 > 投影」里搜索，一键下载进实例"),
+        };
+    }
+    else if (m_kind == PublishKit::ResourceKind::Mod
+             || m_kind == PublishKit::ResourceKind::ResourcePack
+             || m_kind == PublishKit::ResourceKind::ShaderPack
+             || m_kind == PublishKit::ResourceKind::DataPack)
+    {
+        tips = {
+            tr("1. 方块盒子：填标题、简介、分类与许可证，上传资源和图标，填版本号后直接发布"),
+            tr("2. 论坛账号要先登录并完成人机验证，发布后立刻在「资源分享」板块可见"),
+            tr("3. 回到「资源」页把下载源切到「方块盒子」，就能搜到自己的作品并一键下载"),
         };
     }
     else

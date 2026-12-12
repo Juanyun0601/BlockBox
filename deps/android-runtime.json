@@ -52,6 +52,40 @@
       "available": false,
       "note": "官方安装包尚未发布：手机端启动 Java 版还需要配套的 JNI 运行环境，准备好后这里会直接出现安装按钮。",
       "packages": {}
+    },
+    {
+      "id": "graphics-gl4es",
+      "name": "图形层（GL4ES）",
+      "kind": "graphics",
+      "version": "1.0.0",
+      "required": false,
+      "description": "窗口层 libglfw.so + OpenGL 2.1 → GLES 翻译层（GL4ES）+ LWJGL 安卓原生库，1.16.5 及更早版本用这一套。",
+      "available": false,
+      "note": "安装包里已内置一套，开箱就能启动；这里放的是图形层更新包，上传到 Releases 后把 available 改成 true，用户就能在「设置 → 图形层」里更新。",
+      "packages": {
+        "arm64-v8a": {
+          "url": "https://github.com/Juanyun0601/BlockBox/releases/download/deps-graphics-gl4es/graphics-gl4es-android-arm64-v8a.tar.gz",
+          "size": 0,
+          "sha256": ""
+        }
+      }
+    },
+    {
+      "id": "graphics-mobileglues",
+      "name": "图形层（MobileGlues，新版/光影）",
+      "kind": "graphics",
+      "version": "1.0.0",
+      "required": false,
+      "description": "窗口层 + OpenGL 3.2 → GLES 翻译层（MobileGlues）+ LWJGL 安卓原生库，1.17 及以后与光影需要这一套。",
+      "available": false,
+      "note": "安装包里已内置一套，开箱就能启动；这里放的是图形层更新包，上传到 Releases 后把 available 改成 true 即可下载。",
+      "packages": {
+        "arm64-v8a": {
+          "url": "https://github.com/Juanyun0601/BlockBox/releases/download/deps-graphics-mobileglues/graphics-mobileglues-android-arm64-v8a.tar.gz",
+          "size": 0,
+          "sha256": ""
+        }
+      }
     }
   ]
 }

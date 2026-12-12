@@ -985,12 +985,15 @@ void ForumSchematicListPage::renderBlockBoxCard(const ForumThreadInfo &thread)
     const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
     // 卡片外观与「插件」「下载模组」等列表页的列表卡片同款
-    auto *card = new QWidget(m_listHost);
+    auto *card = new ForumKit::ClickableCard(m_listHost);
     card->setObjectName(QStringLiteral("modCardListItem"));
     card->setProperty("cardRole", "container");
     card->setFixedHeight(76);
+    QStringList cardTipBits;
     if (!fileTip.isEmpty())
-        card->setToolTip(fileTip);
+        cardTipBits << fileTip;
+    cardTipBits << tr("单击卡片进入帖子详情");
+    card->setToolTip(cardTipBits.join(QStringLiteral("\n")));
 
     auto *rowLayout = new QHBoxLayout(card);
     rowLayout->setContentsMargins(14, 12, 14, 12);
@@ -1062,6 +1065,8 @@ void ForumSchematicListPage::renderBlockBoxCard(const ForumThreadInfo &thread)
 
     const int threadId = thread.id;
     const QString fileName = thread.schematic.fileName;
+    // 整张卡可点：单击（不拖拽）直接进帖子详情
+    card->onClick = [this, threadId]() { emit threadOpenRequested(threadId); };
     QPushButton *downloadButton = createBtn(QStringLiteral(":/Images/Icons/download.svg"),
                                             tr("下载到实例"));
     connect(downloadButton, &QPushButton::clicked, this,
@@ -1086,11 +1091,14 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
         post.title.trimmed().isEmpty() ? tr("未命名投影") : post.title.trimmed();
     const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    auto *card = new QWidget(m_listHost);
+    auto *card = new ForumKit::ClickableCard(m_listHost);
     card->setObjectName(QStringLiteral("modCardListItem"));
     card->setProperty("cardRole", "container");
     card->setFixedHeight(76);
-    card->setToolTip(post.summary.isEmpty() ? displayName : post.summary);
+    QStringList tipBits;
+    tipBits << (post.summary.trimmed().isEmpty() ? displayName : post.summary.trimmed());
+    tipBits << tr("单击卡片查看详情");
+    card->setToolTip(tipBits.join(QStringLiteral("\n")));
 
     auto *rowLayout = new QHBoxLayout(card);
     rowLayout->setContentsMargins(14, 12, 14, 12);
@@ -1176,6 +1184,8 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
     btnLayout->setContentsMargins(0, 0, 0, 0);
 
     const ShimuPostInfo postCopy = post;
+    // 整张卡可点：单击（不拖拽）直接进应用内的投影帖详情
+    card->onClick = [this, postCopy]() { emit shimuPostOpenRequested(postCopy); };
     QPushButton *downloadButton = createBtn(
         QStringLiteral(":/Images/Icons/download.svg"),
         post.isPaid && !post.purchased ? tr("付费投影，先去拾木空间购买") : tr("下载到实例"));
@@ -1232,7 +1242,7 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
     const QString displayName = item.name.trimmed().isEmpty() ? tr("未命名投影") : item.name.trimmed();
     const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    auto *card = new QWidget(m_listHost);
+    auto *card = new ForumKit::ClickableCard(m_listHost);
     card->setObjectName(QStringLiteral("modCardListItem"));
     card->setProperty("cardRole", "container");
     card->setFixedHeight(76);
@@ -1242,6 +1252,7 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
         tipBits << item.summary;
     if (!item.sourceLink.isEmpty())
         tipBits << tr("原作者链接：%1").arg(item.sourceLink);
+    tipBits << tr("单击卡片看详情");
     card->setToolTip(tipBits.join(QStringLiteral("\n")));
 
     auto *rowLayout = new QHBoxLayout(card);
@@ -1259,13 +1270,17 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
     if (!item.imageUrl.isEmpty())
     {
         QPointer<QLabel> iconGuard(icon);
-        ForumImageStore::instance()->requestImage(item.imageUrl, [iconGuard](const QImage &image) {
-            if (iconGuard.isNull())
-                return;
-            const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
-            if (!rounded.isNull())
-                iconGuard->setPixmap(rounded);
-        });
+        // Reden 的图床有防盗链：不带 Referer 一律 403
+        ForumImageStore::instance()->requestImage(
+            item.imageUrl,
+            [iconGuard](const QImage &image) {
+                if (iconGuard.isNull())
+                    return;
+                const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
+                if (!rounded.isNull())
+                    iconGuard->setPixmap(rounded);
+            },
+            QStringLiteral("https://redenmc.com/"));
     }
 
     auto *infoLayout = new QVBoxLayout();
@@ -1320,6 +1335,8 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
     btnLayout->setContentsMargins(0, 0, 0, 0);
 
     const RedenSchematicInfo itemCopy = item;
+    // 整张卡可点：单击进应用内的投影详情页（生成型在详情页里说明去网站生成）
+    card->onClick = [this, itemCopy]() { emit redenItemOpenRequested(itemCopy); };
     if (item.isGenerator())
     {
         // 参数生成型要在网站上按尺寸现生成，启动器里下不到文件
@@ -1340,14 +1357,12 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
         connect(downloadButton, &QPushButton::clicked, this,
                 [this, itemCopy]() { downloadRedenItem(itemCopy); });
         btnLayout->addWidget(downloadButton);
-
-        QPushButton *openButton = createBtn(QStringLiteral(":/Images/Icons/external_link.svg"),
-                                            tr("去 Reden 看原帖"));
-        connect(openButton, &QPushButton::clicked, this, [itemCopy]() {
-            QDesktopServices::openUrl(QUrl(RedenSchematicApi::webUrlFor(itemCopy)));
-        });
-        btnLayout->addWidget(openButton);
     }
+    QPushButton *openButton = createBtn(QStringLiteral(":/Images/Icons/overview.svg"),
+                                        tr("查看详情"));
+    connect(openButton, &QPushButton::clicked, this,
+            [this, itemCopy]() { emit redenItemOpenRequested(itemCopy); });
+    btnLayout->addWidget(openButton);
     rowLayout->addLayout(btnLayout);
 
     m_listLayout->addWidget(card);
@@ -1358,11 +1373,11 @@ void ForumSchematicListPage::renderBuildSchematicCard(const BuildSchematicInfo &
     const QString displayName = item.title.trimmed();
     const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    auto *card = new QWidget(m_listHost);
+    auto *card = new ForumKit::ClickableCard(m_listHost);
     card->setObjectName(QStringLiteral("modCardListItem"));
     card->setProperty("cardRole", "container");
     card->setFixedHeight(76);
-    card->setToolTip(tr("%1\n下载要经过 BuildSchematics 官网页面，点右边的按钮用浏览器打开")
+    card->setToolTip(tr("%1\n单击卡片看详情：作者、适配版本、方块数、材料清单和下载都在启动器里")
                          .arg(displayName));
 
     auto *rowLayout = new QHBoxLayout(card);
@@ -1427,17 +1442,16 @@ void ForumSchematicListPage::renderBuildSchematicCard(const BuildSchematicInfo &
     openButton->setObjectName(QStringLiteral("modCardActionBtn"));
     openButton->setProperty("cardRole", "actionBtn");
     openButton->setFixedSize(32, 32);
-    openButton->setToolTip(tr("去官网下载（浏览器里点一次下载）"));
+    openButton->setToolTip(tr("查看详情（作者 / 材料清单 / 下载）"));
     openButton->setCursor(Qt::PointingHandCursor);
     openButton->setIcon(
-        IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/globe.svg"), themeColor, 18));
+        IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/overview.svg"), themeColor, 18));
     openButton->setIconSize(QSize(18, 18));
     const BuildSchematicInfo itemCopy = item;
-    connect(openButton, &QPushButton::clicked, this, [this, itemCopy]() {
-        m_statusLabel->setText(tr("已用浏览器打开 BuildSchematics 的下载页，在那边点一次下载就行"));
-        m_statusLabel->show();
-        QDesktopServices::openUrl(QUrl(BuildSchematicsApi::webUrlFor(itemCopy)));
-    });
+    // 整张卡可点：单击进应用内的投影详情页
+    card->onClick = [this, itemCopy]() { emit buildSchematicOpenRequested(itemCopy); };
+    connect(openButton, &QPushButton::clicked, this,
+            [this, itemCopy]() { emit buildSchematicOpenRequested(itemCopy); });
     btnLayout->addWidget(openButton);
     rowLayout->addLayout(btnLayout);
 
@@ -1482,7 +1496,8 @@ void ForumSchematicListPage::onFilterClicked()
     ResourceFilterDialog dialog(
         tr("投影筛选"),
         tr("按投影文件格式筛选：选出想看的格式后，列表只留下这一种；选「全部格式」恢复。\n"
-           "Reden 只发 Litematica（.litematic），BuildSchematics 的格式要看官网详情页。"),
+           "Reden 只发 Litematica（.litematic）；BuildSchematics 那份要进详情页才看得到格式，"
+           "筛格式时先不列出来。"),
         tr("文件格式"), this);
 
     QVector<QPair<QString, QString>> options;

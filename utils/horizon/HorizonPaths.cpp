@@ -7,6 +7,7 @@
 #include "HorizonPaths.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -18,6 +19,7 @@
 #include <functional>
 
 #include "platform.h"
+#include "utils/SettingsManager.h"
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -28,6 +30,29 @@ namespace {
 const char *kFallbackGameVersion = "26.3";
 const char *kCompleteMarker = ".installed";
 const char *kResourcesManifest = "horizon-resources.json";
+const char *kDefaultMirror = "https://dl.playhorizon.dev";
+const char *kMirrorSettingKey = "horizon/mirrorBase";
+// 方块盒子 CDN 上的 Horizon 镜像：目录结构与官方 dl.playhorizon.dev 一致
+const char *kBlockboxMirror = "https://cdn.mcblockbox.top/horizon";
+const char *kBlockboxMirrorSettingKey = "horizon/blockboxMirrorBase";
+const char *kUseBlockboxMirrorKey = "horizon/useBlockboxMirror";
+
+/** 把镜像地址规整成「协议 + 主机 + 可选路径」，去掉尾部斜杠与多余空白 */
+QString normalizedMirror(const QString &raw)
+{
+    QString base = raw.trimmed();
+    if (base.isEmpty())
+        return QString::fromLatin1(kDefaultMirror);
+
+    // 只接受 http(s)：其它写法（本地路径、file:// 等）一律回退默认镜像
+    if (!base.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
+        && !base.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+        return QString::fromLatin1(kDefaultMirror);
+    }
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    return base;
+}
 
 QString dataRootInternal()
 {
@@ -159,9 +184,144 @@ QString downloadsRoot()
     return dataRoot() + QStringLiteral("/downloads");
 }
 
+QString savesDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/saves");
+}
+
+QString logsDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/logs");
+}
+
+QString crashReportsDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/crash-reports");
+}
+
+QString resourcePacksDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/resourcepacks");
+}
+
+QString shaderPacksDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/shaderpacks");
+}
+
+QString datapacksDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/datapacks");
+}
+
+QString modsDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/mods");
+}
+
+QString backupsDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/backups");
+}
+
+QString mirrorBase()
+{
+    const QString configured =
+        SettingsManager::instance()->property(kMirrorSettingKey).toString();
+    return normalizedMirror(configured);
+}
+
+QString blockboxMirrorBase()
+{
+    const QString configured =
+        SettingsManager::instance()->property(kBlockboxMirrorSettingKey).toString();
+    return normalizedMirror(configured.isEmpty() ? QString::fromLatin1(kBlockboxMirror)
+                                                 : configured);
+}
+
+bool useBlockboxMirror()
+{
+    return SettingsManager::instance()->property(kUseBlockboxMirrorKey, true).toBool();
+}
+
+QStringList downloadCandidates(const QString &url)
+{
+    QStringList candidates;
+    if (url.isEmpty())
+        return candidates;
+
+    const QString upstream = QString::fromLatin1(kDefaultMirror);
+    const QString configured = mirrorBase();
+
+    QString relative;
+    if (url.startsWith(upstream + QLatin1Char('/')))
+        relative = url.mid(upstream.size());
+    else if (url.startsWith(configured + QLatin1Char('/')))
+        relative = url.mid(configured.size());
+
+    if (useBlockboxMirror() && !relative.isEmpty()) {
+        const QString mirrored = blockboxMirrorBase() + relative;
+        if (mirrored != url)
+            candidates << mirrored;
+    }
+    if (!candidates.contains(url))
+        candidates << url;
+    return candidates;
+}
+
+QString catalogUrl()
+{
+    return mirrorBase() + QStringLiteral("/catalog.json");
+}
+
+QString releasesJsonUrl()
+{
+    return mirrorBase() + QStringLiteral("/releases.json");
+}
+
+QString releasesPageUrl()
+{
+    return QStringLiteral("https://playhorizon.dev/releases");
+}
+
+QStringList catalogUrls()
+{
+    QStringList urls;
+    if (useBlockboxMirror()) {
+        // CDN 会按 URL 缓存列表；带小时级版本号，最多一小时就能拿到官方新目录
+        const QString version = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMddHH"));
+        const QString mirrored = blockboxMirrorBase() + QStringLiteral("/catalog.json?v=")
+                                 + version;
+        urls << mirrored;
+    }
+    if (!urls.contains(catalogUrl()))
+        urls << catalogUrl();
+    return urls;
+}
+
 QString launcherExe()
 {
     return runtimeRoot() + QStringLiteral("/horizon-launcher") + binarySuffix();
+}
+
+QString clientExe(const QString &tag)
+{
+    const QString dir = versionDir(tag);
+    const QString plain = dir + QStringLiteral("/horizon-client") + binarySuffix();
+    if (QFileInfo::exists(plain))
+        return plain;
+#ifdef Q_OS_MACOS
+    // 官方 macOS 包把游戏放在应用包里，和启动器同一个目录结构
+    const QString bundled = dir + QStringLiteral("/Horizon.app/Contents/MacOS/horizon-client");
+    if (QFileInfo::exists(bundled))
+        return bundled;
+#endif
+    return plain;
+}
+
+QString sessionsDir()
+{
+    return dataRoot() + QStringLiteral("/sessions");
 }
 
 QString versionDir(const QString &tag)
@@ -248,7 +408,8 @@ QProcessEnvironment processEnvironment(const QString &gameHome)
 
 void ensureBaseDirs()
 {
-    for (const QString &path : {dataRoot(), runtimeRoot(), versionsRoot(), instancesRoot(), downloadsRoot()})
+    for (const QString &path : {dataRoot(), runtimeRoot(), versionsRoot(), instancesRoot(), downloadsRoot(),
+                               sessionsDir()})
         QDir().mkpath(path);
 }
 

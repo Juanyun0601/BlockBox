@@ -51,7 +51,7 @@ namespace {
 constexpr int kDomain = 0x3200;
 constexpr const char* kTag = "BlockBoxProbe";
 
-std::mutex g_mutex;          // 保护 g_report / 供多个探针顺序写
+std::recursive_mutex g_mutex;          // 保护 g_report / 供多个探针顺序写
 std::string g_report;        // 累积报告（ArkTS 侧读取）
 std::atomic<bool> g_glRunning{false};
 std::atomic<int> g_surfaceWidth{1280};
@@ -65,7 +65,7 @@ EGLContext g_context = EGL_NO_CONTEXT;
 void LogE(const std::string& line)
 {
     OH_LOG_Print(LOG_APP, LOG_INFO, kDomain, kTag, "%{public}s", line.c_str());
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
     g_report += line;
     g_report += '\n';
 }
@@ -484,6 +484,12 @@ bool StartGameStack(uint64_t surfaceId, std::string* report)
         return false;
     }
 
+    // gl4es 编译时关掉了自动构造初始化（NO_INIT_CONSTRUCTOR），必须在上下文就绪后显式初始化，
+    // 否则第一次 glGetString 就会因为内部状态为空而段错误（实测 SIGSEGV @0x1828）。
+    if (auto glInit = reinterpret_cast<void (*)()>(::dlsym(gl, "initialize_gl4es"))) {
+        glInit();
+    }
+
     const unsigned char* version = glGetString(0x1F02);   // GL_VERSION
     const unsigned char* renderer = glGetString(0x1F01);  // GL_RENDERER
     *report += std::string("gl4es GL_VERSION=") + (version ? reinterpret_cast<const char*>(version) : "(null)") + "\n";
@@ -649,7 +655,7 @@ napi_value ToNapi(napi_env env, const std::string& s)
 
 napi_value NapiRunBasic(napi_env env, napi_callback_info)
 {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
     g_report.clear();
     ProbeBasic();
     return ToNapi(env, g_report);
@@ -657,7 +663,7 @@ napi_value NapiRunBasic(napi_env env, napi_callback_info)
 
 napi_value NapiRunMemory(napi_env env, napi_callback_info)
 {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
     g_report.clear();
     ProbeMemory();
     return ToNapi(env, g_report);
@@ -675,7 +681,7 @@ napi_value NapiRunExec(napi_env env, napi_callback_info info)
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir) - 1, &len);
     }
 
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
     g_report.clear();
     ProbeExec(std::string(dir));
     return ToNapi(env, g_report);
@@ -694,7 +700,7 @@ napi_value NapiStartGl(napi_env env, napi_callback_info info)
     }
     uint64_t surfaceId = strtoull(idText, nullptr, 10);
 
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
     g_report.clear();
     bool ok = StartGl(surfaceId);
     return ToNapi(env, g_report + (ok ? "" : "GL 启动失败\n"));
@@ -703,13 +709,13 @@ napi_value NapiStartGl(napi_env env, napi_callback_info info)
 napi_value NapiStopGl(napi_env env, napi_callback_info)
 {
     StopGl();
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
     return ToNapi(env, "GL 已停止");
 }
 
 napi_value NapiDumpReport(napi_env env, napi_callback_info)
 {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
     return ToNapi(env, g_report);
 }
 
@@ -725,9 +731,10 @@ napi_value NapiStartStack(napi_env env, napi_callback_info info)
     }
     const uint64_t surfaceId = strtoull(idText, nullptr, 10);
 
+    // 同一块 surface 不能同时被两套 EGL 上下文使用：先停掉自动跑的 GL 测试\n    StopGl();
     std::string report = "==== 游戏运行时链路（libglfw + gl4es）====\n";
     {
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_mutex);
         StartGameStack(surfaceId, &report);
         g_report += report;
     }
@@ -779,7 +786,7 @@ napi_value NapiRunJvm(napi_env env, napi_callback_info info)
     }
     host.Stop();
     {
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_mutex);
         g_report += text;
     }
     return ToNapi(env, text);
@@ -797,9 +804,12 @@ napi_value NapiStartMobileGlues(napi_env env, napi_callback_info info)
     }
     const uint64_t surfaceId = strtoull(idText, nullptr, 10);
 
+    // 同上：先停掉已有的 GL 渲染线程，避免两个上下文抢同一 surface
+    StopGl();
+    StopGameStack();
     std::string report = "==== MobileGlues 通道（GL 3.2 翻译层）====\n";
     {
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_mutex);
         StartMobileGlues(surfaceId, &report);
         g_report += report;
     }

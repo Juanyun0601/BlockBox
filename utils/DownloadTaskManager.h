@@ -37,13 +37,16 @@ enum class TaskType
     InstanceInstall,   ///< 安装新实例
     LoaderInstall,     ///< 安装加载器（Forge / NeoForge 等）
     ContentDownload,   ///< 实例资源下载（模组 / 资源包 / 光影 / 存档等）
+    ModpackInstall,    ///< 在线整合包装成新实例（下载压缩包 → 装本体 / 加载器 →
+                       ///< 下载模组 → 解压覆盖），详情页按这条流水线分阶段显示
     JavaDownload,      ///< Java 运行时下载
     LanTransfer,       ///< 局域网传输
     ChatP2P,           ///< 聊天文件直传（好友私聊 P2P）
     AiModel,           ///< AI 模型下载
     SystemTool,        ///< 系统组件下载
     DirectDownload,    ///< 直链下载（更多 > 多线程下载）
-    RuntimeDependency  ///< 运行依赖安装
+    RuntimeDependency, ///< 运行依赖安装
+    RustInstall        ///< Rust 版（Horizon）安装新实例：运行时 → 版本 → 26.3 资源 → 实例
 };
 
 /// 任务控制动作：任务栏 / 任务列表 / 任务详情页上的「暂停 / 继续 / 取消」
@@ -85,6 +88,8 @@ struct DownloadTask {
     QString mcVersion;
     QStringList loaders;
     TaskType type = TaskType::Generic;
+    QString contentLabel; ///< 资源类任务的资源类别（模组 / 资源包 / 光影包 / 数据包 / 存档）
+    QString contentName;  ///< 资源类任务的资源名称（卡片标题、详情页标题用）
     int progress;
     double progressDouble;
     DownloadTaskStatus status;
@@ -119,6 +124,14 @@ struct DownloadTask {
         , startTime(0)
         , estimatedEndTime(0)
     {}
+
+    /// 卡片 / 列表展示用的名字：资源类任务显示资源名，其余显示实例名
+    QString displayTitle() const
+    {
+        if (type == TaskType::ContentDownload && !contentName.isEmpty())
+            return contentName;
+        return instanceName;
+    }
 };
 
 class DownloadTaskManager : public QObject
@@ -132,11 +145,26 @@ public:
     /// 创建带类型标签的任务（详情页按类型渲染）
     QString addTaskWithType(const QString &instanceName, const QString &instancePath,
                             const QString &mcVersion, const QStringList &loaders, TaskType type);
+    /// 创建资源下载任务（模组 / 资源包 / 光影包 / 数据包 / 存档等）
+    ///
+    /// 资源下载是独立的一类任务：详情页只有「下载文件 → 完成」两步，标题与卡片
+    /// 都按资源名展示，不再沿用安装新实例的版本清单 / 依赖库 / 加载器等阶段。
+    /// 创建后直接进入下载中状态，调用方只需接下载进度。
+    QString addContentTask(const QString &instanceName, const QString &instancePath,
+                           const QString &contentLabel, const QString &contentName,
+                           const QString &fileName);
     void updateTaskProgress(const QString &taskId, int progress, qint64 bytesReceived, qint64 bytesTotal);
     void updateTaskProgressDouble(const QString &taskId, double progress, qint64 bytesReceived, qint64 bytesTotal, qint64 speed);
     void updateTaskCurrentFile(const QString &taskId, const QString &fileName);
     void updateTaskDisplayStatus(const QString &taskId, const QString &display);
     void updateTaskStatus(const QString &taskId, DownloadTaskStatus status, const QString &message = QString());
+    /// 补齐任务元信息（游戏版本 / 加载器 / 目标实例目录）
+    ///
+    /// 在线整合包要等压缩包下载回来解析完才知道装的是哪个版本、哪个加载器，
+    /// 安装结束时才知道最终实例目录。空值表示这一项还没确定、保持原样。
+    void updateTaskMeta(const QString &taskId, const QString &mcVersion = QString(),
+                        const QStringList &loaders = QStringList(),
+                        const QString &instancePath = QString());
     void updateTaskStep(const QString &taskId, const QString &step);
     void updateTaskSpeed(const QString &taskId, qint64 speed);
     void updateTaskStage(const QString &taskId, DownloadStage stage, int stageProgress = 0);
@@ -194,6 +222,8 @@ private:
     };
 
     QString generateTaskId();
+    /// 登记一条已经填好的任务并发出 taskAdded / 活跃数变化信号
+    QString registerTask(DownloadTask &task);
     void emitActiveTaskCountChanged();
 
     static DownloadTaskManager *m_instance;

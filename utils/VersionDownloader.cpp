@@ -913,7 +913,7 @@ void VersionDownloader::addCompletedFile(const QString &filePath, qint64 fileSiz
 
 void VersionDownloader::reportPhaseProgress(bool force)
 {
-    if (!m_phaseJob || m_currentTaskId.isEmpty())
+    if (!m_phaseJob)
         return;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -944,6 +944,11 @@ void VersionDownloader::reportPhaseProgress(bool force)
         inFlight += it.value();
     }
 
+    // 字节进度对外广播：没有挂任务栏任务时（例如 Rust 版安装流水线）也要能看到走了多少
+    emit downloadProgressUpdated(m_downloadedBytes + inFlight, m_totalBytes);
+
+    if (m_currentTaskId.isEmpty())
+        return;
     DownloadTaskManager::instance()->updateTaskProgress(
         m_currentTaskId, global, m_downloadedBytes + inFlight, m_totalBytes);
 }
@@ -1480,7 +1485,13 @@ void VersionDownloader::addAssetTotalSize(const QJsonObject &versionManifest)
 
 void VersionDownloader::updateTaskProgress(qint64 bytesReceived, qint64 bytesTotal)
 {
-    if (m_currentTaskId.isEmpty() || bytesTotal <= 0) return;
+    if (bytesTotal <= 0) return;
+
+    // 字节进度先广播出去：没挂任务栏任务时也要有进度可用（Rust 版安装流水线
+    // 靠它把「正在下载 26.3」换算成自己的进度区间）
+    emit downloadProgressUpdated(bytesReceived, bytesTotal);
+
+    if (m_currentTaskId.isEmpty()) return;
 
     int percent = qBound(0, static_cast<int>((bytesReceived * 100) / bytesTotal), 100);
     DownloadTaskManager::instance()->updateTaskProgressPercent(m_currentTaskId, percent);

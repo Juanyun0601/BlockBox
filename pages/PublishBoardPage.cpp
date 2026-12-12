@@ -131,6 +131,7 @@ void PublishBoardPage::renderBoards(const QVector<ForumBoard> &boards)
         // 「教程」发、「有奖问答」只能从「问答」发：帖子这里都不列出来
         if (board.slug == QLatin1String("plugin-share")
             || board.slug == QLatin1String("schematic-share")
+            || board.slug == QLatin1String("resource-share")
             || board.slug == QLatin1String("tutorial-share")
             || board.slug == QLatin1String("qa"))
             continue;

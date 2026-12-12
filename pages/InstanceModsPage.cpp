@@ -2257,16 +2257,13 @@ void InstanceModsPage::processNextModUpdate()
             fileName = mod.fileName;
     }
 
-    // 注册下载任务
+    // 注册下载任务：模组更新走资源下载任务类型
     QString instanceName = QFileInfo(m_instancePath).fileName();
-    QString taskId = DownloadTaskManager::instance()->addTaskWithType(
-        instanceName, m_instancePath, QString(), QStringList(), TaskType::ContentDownload);
-
+    QString taskId = DownloadTaskManager::instance()->addContentTask(
+        instanceName, m_instancePath, tr("模组"), mod.name, fileName);
     DownloadTaskManager::instance()->updateTaskStatus(
         taskId, DownloadTaskStatus::Downloading,
         tr("更新模组: ") + mod.name);
-    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, fileName);
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
 
     // 镜像优先下载，失败自动回退官方源
     const QString requestUrl = McimHelper::rewriteFileUrl(target.downloadUrl);

@@ -9,16 +9,20 @@
 #include "../layouts/MasonryLayout.h"
 #include "components/FavoriteFolderDialog.h"
 #include "components/NotificationManager.h"
+#include "components/SearchSuggestPopup.h"
 #include "components/ShareToFriendDialog.h"
 #include "utils/ForumAccountService.h"
+#include "utils/ForumContentService.h"
 #include "utils/SettingsManager.h"
 #include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
 #include "utils/FavoritesManager.h"
+#include "utils/CartManager.h"
 #include "utils/content/ContentData.h"
 #include "utils/content/ContentListCache.h"
 #include "utils/mod/MCModAPI.h"
 #include "utils/mod/SearchQueryResolver.h"
+#include "utils/SearchSuggestSource.h"
 
 #include <QApplication>
 #include <QCursor>
@@ -31,6 +35,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QNetworkAccessManager>
@@ -128,6 +133,9 @@ void ModDownloadPage::initUI()
 
     cardLayout->addLayout(searchLayout);
 
+    // 联想词：一边打字一边在搜索框下面给候选（最近搜索 / 当前列表 / 名称表）
+    setupSearchSuggestions();
+
     // 中文搜索提示：说明当前关键词被翻译成了哪个英文名
     m_searchHint = new QLabel(filterCard);
     m_searchHint->setObjectName("searchHintLabel");
@@ -151,6 +159,8 @@ void ModDownloadPage::initUI()
     m_sourceCombo->addItem(tr("全部来源"), AllSources);
     m_sourceCombo->addItem(tr("CurseForge"), CurseForge);
     m_sourceCombo->addItem(tr("Modrinth"), Modrinth);
+    // 方块盒子论坛「资源分享」里的模组帖（启动器自建资源源）
+    m_sourceCombo->addItem(tr("方块盒子"), BlockBox);
     filterLayout->addWidget(srcLabel);
     filterLayout->addWidget(m_sourceCombo);
 
@@ -559,6 +569,15 @@ void ModDownloadPage::refreshCurrentSource()
 {
     m_currentSource = m_sourceCombo->currentData().toInt();
 
+    if (m_currentSource == BlockBox) {
+        // 方块盒子源没有分类接口：进页面 / 切源时直接拉第一页
+        if (m_currentQuery.isEmpty() && m_allMods.isEmpty()) {
+            m_currentPage = 0;
+            performSearch(false);
+        }
+        return;
+    }
+
     if (m_categoriesCache.contains(m_currentSource)) {
         // 缓存命中：仅保留「列表为空时自动补一次加载」的原有副作用，
         // 不再借道 onCategoriesLoaded（该方法现按发送方归类缓存）
@@ -580,9 +599,74 @@ void ModDownloadPage::refreshCurrentSource()
 void ModDownloadPage::onSearchTriggered()
 {
     m_currentQuery = m_searchEdit->text().trimmed();
+    if (m_suggest)
+        m_suggest->dismiss();
+    if (!m_currentQuery.isEmpty())
+        rememberSearchKeyword(m_currentQuery);
     m_currentPage = 0;
     m_allMods.clear();
     performSearch(false);
+}
+
+void ModDownloadPage::rememberSearchKeyword(const QString &keyword)
+{
+    // 与「资源 > 下载 > 模组」共用一份最近搜索（同一批内容）
+    m_recentSearches = SearchSuggest::rememberKeyword(QStringLiteral("content/searchRecent/mod"), keyword, 8);
+}
+
+void ModDownloadPage::setupSearchSuggestions()
+{
+    if (!m_searchEdit || m_suggest)
+        return;
+
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchEdit);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setText(text);
+        m_searchEdit->setFocus();
+        onSearchTriggered();
+    });
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(90);
+    connect(m_suggestTimer, &QTimer::timeout, this, &ModDownloadPage::refreshSearchSuggestions);
+    connect(m_searchEdit, &QLineEdit::textEdited, this, [this](const QString &) {
+        if (m_suggestTimer)
+            m_suggestTimer->start();
+    });
+
+    // 输入框按键要先过联想词：↑↓ 选、回车 / Esc 由弹窗决定是否消费
+    m_searchEdit->installEventFilter(this);
+}
+
+void ModDownloadPage::refreshSearchSuggestions()
+{
+    if (!m_suggest || !m_searchEdit)
+        return;
+
+    const QString text = m_searchEdit->text().trimmed();
+    if (text.isEmpty() || !m_searchEdit->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    if (m_recentSearches.isEmpty())
+        m_recentSearches = SearchSuggest::recentKeywords(QStringLiteral("content/searchRecent/mod"), 8);
+
+    QStringList loadedTitles;
+    loadedTitles.reserve(m_cardInfos.size());
+    for (const ModInfo &info : m_cardInfos) {
+        const QString title = info.chineseName.isEmpty() ? info.name : info.chineseName;
+        if (!title.isEmpty())
+            loadedTitles.append(title);
+    }
+
+    const QVector<SearchSuggestEntry> entries = SearchSuggest::buildContentEntries(
+        text, m_recentSearches, loadedTitles, m_queryResolver, 8);
+    m_suggest->showEntries(entries, text);
 }
 
 void ModDownloadPage::onSourceChanged(int index)
@@ -594,6 +678,10 @@ void ModDownloadPage::onSourceChanged(int index)
     m_isLoading = false;
 
     populateSortCombo(m_currentSource);
+
+    // 分类筛选弹窗只有 CurseForge / Modrinth 两栏，方块盒子源不显示
+    if (m_filterBtn)
+        m_filterBtn->setVisible(m_currentSource != BlockBox);
 
     if (m_currentSource != AllSources) {
         refreshCurrentSource();
@@ -647,7 +735,8 @@ void ModDownloadPage::onLoaderFilterChanged(int)
 void ModDownloadPage::onSortChanged(int index)
 {
     Q_UNUSED(index);
-    if (!m_currentQuery.isEmpty()) {
+    // 方块盒子源没有「初始热门列表」的说法，换排序就该重新拉一页
+    if (!m_currentQuery.isEmpty() || m_currentSource == BlockBox) {
         m_currentPage = 0;
         m_allMods.clear();
         performSearch(false);
@@ -792,6 +881,13 @@ void ModDownloadPage::performSearch(bool append)
     if (m_searchHint)
         m_searchHint->hide();
 
+    // 方块盒子论坛的资源本来就是中文，不需要先解析成英文名
+    if (m_currentSource == BlockBox)
+    {
+        issueSearchRequests(m_currentQuery);
+        return;
+    }
+
     // 中文关键词先解析成下载源能识别的英文名，解析完成后再发请求
     const quint64 token = ++m_queryToken;
     m_queryResolver->resolve(token, m_currentQuery, QStringLiteral("mod"));
@@ -831,6 +927,11 @@ void ModDownloadPage::issueSearchRequests(const QString &keyword)
     m_currentSource = m_sourceCombo->currentData().toInt();
     QString gameVersion = selectedGameVersion();
 
+    if (m_currentSource == BlockBox) {
+        searchBlockBox(keyword);
+        return;
+    }
+
     if (m_currentSource == AllSources) {
         QString universalSort = m_sortCombo->currentData().toString();
 
@@ -869,6 +970,41 @@ void ModDownloadPage::issueSearchRequests(const QString &keyword)
                                        m_currentPage, 20, sortField);
         }
     }
+}
+
+void ModDownloadPage::searchBlockBox(const QString &keyword)
+{
+    // 排序下拉的 data 与论坛接口的 sort 不完全同名，这里做一次映射
+    QString forumSort = m_sortCombo->currentData().toString();
+    if (forumSort == QLatin1String("popularity") || forumSort == QLatin1String("total_downloads"))
+        forumSort = QStringLiteral("downloads");
+    else if (forumSort == QLatin1String("last_updated"))
+        forumSort = QStringLiteral("updated");
+    else if (forumSort == QLatin1String("author") || forumSort == QLatin1String("name"))
+        forumSort = QStringLiteral("name");
+    else
+        forumSort = QStringLiteral("latest");   // relevance / date_created / 兜底
+
+    const int page = m_currentPage + 1;
+    ForumContentService::instance()->searchForumResources(
+        keyword, QStringLiteral("mod"), selectedGameVersion(), selectedLoader(),
+        forumSort, page, 20,
+        [this](const QVector<ForumResourceInfo> &resources, const ForumPagination &pagination) {
+            ModSearchResult result;
+            for (const ForumResourceInfo &resource : resources)
+                result.mods.append(forumResourceToModInfo(resource, false));
+            result.totalHits = pagination.total;
+            result.offset = (pagination.page - 1) * pagination.perPage;
+            result.hasMore = pagination.page < pagination.pages;
+            onSearchCompleted(result);
+        },
+        [this](const QString &message, int status) {
+            // 论坛接口需要登录 / 人机验证时说明能操作的动作，其余按普通网络错误提示
+            if (status == 403)
+                onSearchFailed(tr("方块盒子论坛还没通过登录或人机验证：%1").arg(message));
+            else
+                onSearchFailed(message);
+        });
 }
 
 void ModDownloadPage::onSearchCompleted(const ModSearchResult &result)
@@ -1282,9 +1418,9 @@ void ModDownloadPage::addListCard(const ModInfo &info)
     });
     btnLayout->addWidget(favBtn);
 
-    QPushButton *saveBtn = createBtn(":/Images/Icons/download.svg", tr("另存为"));
-    connect(saveBtn, &QPushButton::clicked, this, [info]() {});
-    btnLayout->addWidget(saveBtn);
+    QPushButton *cartBtn = createBtn(":/Images/Icons/shopping_cart.svg", tr("加入购物车（可批量下载）"));
+    connect(cartBtn, &QPushButton::clicked, this, [this, info]() { toggleCartItem(info); });
+    btnLayout->addWidget(cartBtn);
 
     mainLayout->addLayout(btnLayout);
 
@@ -1294,9 +1430,13 @@ void ModDownloadPage::addListCard(const ModInfo &info)
     if (!info.iconUrl.isEmpty())
         loadCardIcon(iconLabel, info.iconUrl);
 
-    QString lookupKey = info.source + ":" + info.id;
-    m_chineseNameLookups.insert(lookupKey, card);
-    m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    // 方块盒子源的名称本来就是中文，不需要再去 MCMod 查中文名
+    if (info.source != QLatin1String("blockbox"))
+    {
+        QString lookupKey = info.source + ":" + info.id;
+        m_chineseNameLookups.insert(lookupKey, card);
+        m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    }
 }
 
 /* 瀑布流卡片操作配置（小卡片展开态与瀑布流共用） */
@@ -1368,12 +1508,15 @@ QList<MasonryContentCard::ActionSpec> ModDownloadPage::buildMasonryActions(const
         QString displayName = info.chineseName.isEmpty() ? info.name : info.chineseName;
         QString sourceLabel = (info.source == QStringLiteral("modrinth"))
                                   ? tr("Modrinth 模组")
-                                  : tr("CurseForge 模组");
+                                  : (info.source == QStringLiteral("blockbox"))
+                                        ? tr("方块盒子资源")
+                                        : tr("CurseForge 模组");
         ShareToFriendDialog::share(this, displayName, info.pageUrl, sourceLabel);
     }});
 
-    actions.append({ QStringLiteral(":/Images/Icons/download.svg"), tr("另存为"), QColor(),
-                     []() {} });
+    actions.append({ QStringLiteral(":/Images/Icons/shopping_cart.svg"),
+                     tr("加入购物车（可批量下载）"), QColor(),
+                     [this, info]() { toggleCartItem(info); } });
 
     return actions;
 }
@@ -1388,9 +1531,13 @@ void ModDownloadPage::addMasonryCard(const ModInfo &info)
     card->installEventFilter(this);
     m_cardWidgets.append(card);
 
-    QString lookupKey = info.source + ":" + info.id;
-    m_chineseNameLookups.insert(lookupKey, card);
-    m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    // 方块盒子源的名称本来就是中文，不需要再去 MCMod 查中文名
+    if (info.source != QLatin1String("blockbox"))
+    {
+        QString lookupKey = info.source + ":" + info.id;
+        m_chineseNameLookups.insert(lookupKey, card);
+        m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    }
 }
 
 /* 视图切换：重建卡片（保留当前页数据） */
@@ -1449,6 +1596,13 @@ void ModDownloadPage::loadCardIcon(QLabel *iconLabel, const QString &iconUrl)
 
 bool ModDownloadPage::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_searchEdit && event->type() == QEvent::KeyPress) {
+        // 联想词弹窗开着时，方向键 / 回车 / Esc 先归它处理
+        if (m_suggest && m_suggest->handleKeyPress(static_cast<QKeyEvent *>(event)))
+            return true;
+        return QWidget::eventFilter(watched, event);
+    }
+
     if (event->type() == QEvent::MouseButtonPress) {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
         if (mouseEvent->button() != Qt::LeftButton)
@@ -1520,7 +1674,9 @@ void ModDownloadPage::onCardContextMenu(const QPoint &pos)
         QString displayName = info.chineseName.isEmpty() ? info.name : info.chineseName;
         QString sourceLabel = (info.source == QStringLiteral("modrinth"))
                                   ? tr("Modrinth 模组")
-                                  : tr("CurseForge 模组");
+                                  : (info.source == QStringLiteral("blockbox"))
+                                        ? tr("方块盒子资源")
+                                        : tr("CurseForge 模组");
         ShareToFriendDialog::share(this, displayName, info.pageUrl, sourceLabel);
     }
     else if (chosen == copyNameAction)
@@ -1594,6 +1750,24 @@ void ModDownloadPage::applyLocalCardFilter()
         m_pageFilter.setShow(card, PageFilter::matches(PageFilter::collectText(card), m_pageFilterQuery));
 }
 
+void ModDownloadPage::toggleCartItem(const ModInfo &info)
+{
+    switch (CartManager::instance()->toggleItem(info, ContentType::Mod))
+    {
+    case CartManager::ToggleResult::Added:
+        NotificationManager::showSuccess(
+            this, tr("已加入购物车（共 %1 件）：到账户页打开购物车就能批量下载")
+                      .arg(CartManager::instance()->count()));
+        break;
+    case CartManager::ToggleResult::Removed:
+        NotificationManager::showInfo(this, tr("已从购物车移除"));
+        break;
+    case CartManager::ToggleResult::Invalid:
+        NotificationManager::showInfo(this, tr("当前资源信息不完整，无法加入购物车"));
+        break;
+    }
+}
+
 void ModDownloadPage::updatePaginationControls()
 {
     bool hasCards = !m_cardWidgets.isEmpty();
@@ -1648,8 +1822,16 @@ void ModDownloadPage::showLoading(bool show)
 
 void ModDownloadPage::populateSortCombo(int source)
 {
-    Q_UNUSED(source);
     m_sortCombo->clear();
+    if (source == BlockBox)
+    {
+        // 方块盒子源只有这几种排序（论坛资源接口的 sort 参数）
+        m_sortCombo->addItem(tr("最近发布"), "relevance");
+        m_sortCombo->addItem(tr("下载量"), "total_downloads");
+        m_sortCombo->addItem(tr("最近更新"), "last_updated");
+        m_sortCombo->addItem(tr("名称"), "name");
+        return;
+    }
     m_sortCombo->addItem(tr("相关度"), "relevance");
     m_sortCombo->addItem(tr("热门/下载量"), "popularity");
     m_sortCombo->addItem(tr("名称"), "name");

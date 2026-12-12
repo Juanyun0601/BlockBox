@@ -36,6 +36,25 @@ public:
     /** @brief 文本中是否包含中日韩统一表意文字 */
     static bool containsChinese(const QString &text);
 
+    /** 名称表里的一条联想：中文名 + 英文项目名 */
+    struct NameSuggestion
+    {
+        QString chinese;
+        QString english;
+    };
+
+    /**
+     * @brief 在内置名称表里按前缀 / 片段联想资源名（本地匹配，不联网）
+     *
+     * 词表就是 resources 里的 mcmod_names.json（英文项目名 → 中文名），
+     * 中文输入匹配中文名、英文输入匹配英文名，两边都能命中，供搜索框的
+     * 联想词用：用户敲「机」就能看到「机械动力 / Create」。
+     *
+     * @param text  当前输入
+     * @param limit 最多返回几条
+     */
+    QVector<NameSuggestion> suggestNames(const QString &text, int limit = 8) const;
+
     /**
      * @brief 解析搜索关键词
      * @param requestId 请求序号，回调时原样带回，便于丢弃过期请求

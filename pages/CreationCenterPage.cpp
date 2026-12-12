@@ -7,7 +7,10 @@
 
 #include "CreationCenterPage.h"
 
+#include <QComboBox>
+#include <QDialog>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -166,6 +169,36 @@ void CreationCenterPage::buildUi()
     addChip(WorkFilter::Schematic, tr("投影"));
     addChip(WorkFilter::Plain, tr("普通帖"));
     filterRowLayout->addStretch(1);
+
+    // 合集筛选：按系列看自己的作品；「未加入合集」方便把散着的作品挑出来归拢
+    m_collectionCombo = new QComboBox(m_filterRow);
+    m_collectionCombo->setObjectName(QStringLiteral("forumField"));
+    m_collectionCombo->setFixedHeight(26);
+    m_collectionCombo->setMinimumWidth(150);
+    m_collectionCombo->setToolTip(tr("按合集筛选作品"));
+    m_collectionCombo->addItem(tr("全部合集"), 0);
+    m_collectionCombo->addItem(tr("未加入合集"), -1);
+    connect(m_collectionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_collectionCombo)
+                    return;
+                m_collectionFilter = m_collectionCombo->currentData().toInt();
+                m_page = 1;
+                applyFilter();
+                renderCurrentPage();
+            });
+    filterRowLayout->addWidget(m_collectionCombo);
+
+    // 合集管理入口：改名、删掉不用的合集（删合集不会删作品）
+    auto *collectionManageButton = new QPushButton(tr("管理"), m_filterRow);
+    collectionManageButton->setObjectName(QStringLiteral("forumGhostButton"));
+    collectionManageButton->setCursor(Qt::PointingHandCursor);
+    collectionManageButton->setFixedHeight(26);
+    collectionManageButton->setToolTip(tr("给合集改名，或者删掉不用的合集"));
+    connect(collectionManageButton, &QPushButton::clicked, this,
+            &CreationCenterPage::manageCollections);
+    filterRowLayout->addWidget(collectionManageButton);
+
     m_countLabel = ForumKit::makeMuted(m_filterRow);
     filterRowLayout->addWidget(m_countLabel);
     layout->addWidget(m_filterRow);
@@ -250,6 +283,14 @@ void CreationCenterPage::open()
     m_page = 1;
     m_totalPages = 1;
     m_partial = false;
+    m_collectionFilter = 0;
+    if (m_collectionCombo)
+    {
+        // 静默复位到「全部合集」：筛选在下面统一重算
+        m_collectionCombo->blockSignals(true);
+        m_collectionCombo->setCurrentIndex(0);
+        m_collectionCombo->blockSignals(false);
+    }
     m_pager->setPage(1, 1);
     updateSummary();
     updateFilterChips();
@@ -271,6 +312,7 @@ void CreationCenterPage::open()
     }
 
     loadClaims();
+    loadCollections();
     loadAllWorks();
 }
 
@@ -353,13 +395,24 @@ bool CreationCenterPage::matchesFilter(const ForumThreadInfo &thread, WorkFilter
     }
 }
 
-/** 按当前类型胶囊 + 关键词重筛一遍，并同步胶囊上的数量 */
+bool CreationCenterPage::matchesCollection(const ForumThreadInfo &thread, int filter)
+{
+    if (filter == 0)
+        return true;
+    if (filter < 0)
+        return !thread.inCollection();
+    return thread.collectionId == filter;
+}
+
+/** 按当前类型胶囊 + 合集 + 关键词重筛一遍，并同步胶囊上的数量 */
 void CreationCenterPage::applyFilter()
 {
     m_filtered.clear();
     for (const ForumThreadInfo &thread : m_allWorks)
     {
         if (!matchesFilter(thread, m_filter))
+            continue;
+        if (!matchesCollection(thread, m_collectionFilter))
             continue;
         if (!m_keyword.isEmpty())
         {
@@ -391,6 +444,165 @@ void CreationCenterPage::setFilter(WorkFilter filter)
     m_page = 1;
     applyFilter();
     renderCurrentPage();
+}
+
+/** 拉一次「我的合集」：合集下拉用来按系列筛作品，拉不到就只剩「全部 / 未加入」两项 */
+void CreationCenterPage::loadCollections()
+{
+    if (m_collectionsLoading || !ForumAccountService::instance()->isLoggedIn())
+        return;
+    m_collectionsLoading = true;
+    ForumContentService::instance()->fetchMyCollections(
+        [this](const QVector<ForumCollectionInfo> &collections) {
+            m_collectionsLoading = false;
+            m_collections = collections;
+            rebuildCollectionCombo();
+        },
+        [this](const QString &, int) {
+            m_collectionsLoading = false;
+        });
+}
+
+void CreationCenterPage::rebuildCollectionCombo()
+{
+    if (!m_collectionCombo)
+        return;
+    const int keep = m_collectionCombo->currentData().toInt();
+    m_collectionCombo->blockSignals(true);
+    m_collectionCombo->clear();
+    m_collectionCombo->addItem(tr("全部合集"), 0);
+    m_collectionCombo->addItem(tr("未加入合集"), -1);
+    for (const ForumCollectionInfo &collection : m_collections)
+        m_collectionCombo->addItem(
+            tr("%1（%2）").arg(collection.title).arg(collection.threadCount), collection.id);
+    const int found = m_collectionCombo->findData(keep);
+    m_collectionCombo->setCurrentIndex(found >= 0 ? found : 0);
+    m_collectionCombo->blockSignals(false);
+    m_collectionFilter = m_collectionCombo->currentData().toInt();
+}
+
+/** 合集管理：改名、删掉不用的合集。删合集不删作品，作品只是从合集里退出来 */
+void CreationCenterPage::manageCollections()
+{
+    if (!ForumAccountService::instance()->isLoggedIn())
+        return;
+
+    setStatus(tr("正在加载合集…"));
+    ForumContentService::instance()->fetchMyCollections(
+        [this](const QVector<ForumCollectionInfo> &collections) {
+            setStatus(QString());
+
+            QDialog dialog(this);
+            dialog.setWindowTitle(tr("管理合集"));
+            dialog.setMinimumWidth(480);
+            auto *layout = new QVBoxLayout(&dialog);
+            layout->addWidget(ForumKit::makeMuted(
+                &dialog, tr("改个名字，或者删掉不用的合集。删合集不会删作品，作品只是从合集里退出来。")));
+
+            auto *rowsHost = new QWidget(&dialog);
+            rowsHost->setAttribute(Qt::WA_StyledBackground, false);
+            auto *rowsLayout = new QVBoxLayout(rowsHost);
+            rowsLayout->setContentsMargins(0, 0, 0, 0);
+            rowsLayout->setSpacing(6);
+            layout->addWidget(rowsHost);
+
+            if (collections.isEmpty())
+            {
+                rowsLayout->addWidget(ForumKit::makeMuted(
+                    rowsHost, tr("还没有合集。发布作品时选「新建合集…」就会有一个。")));
+            }
+
+            for (const ForumCollectionInfo &collection : collections)
+            {
+                auto *row = new QWidget(rowsHost);
+                row->setAttribute(Qt::WA_StyledBackground, false);
+                auto *rowLayout = new QHBoxLayout(row);
+                rowLayout->setContentsMargins(0, 0, 0, 0);
+                rowLayout->setSpacing(8);
+
+                auto *name = new QLabel(collection.title, row);
+                name->setWordWrap(true);
+                rowLayout->addWidget(name, 1);
+                rowLayout->addWidget(
+                    ForumKit::makeMuted(row, tr("%1 个作品").arg(collection.threadCount)));
+
+                auto *renameButton = new QPushButton(tr("改名"), row);
+                renameButton->setObjectName(QStringLiteral("forumGhostButton"));
+                renameButton->setCursor(Qt::PointingHandCursor);
+                renameButton->setFixedHeight(26);
+                connect(renameButton, &QPushButton::clicked, this, [this, name, collection]() {
+                    bool ok = false;
+                    const QString input = QInputDialog::getText(
+                        this, tr("合集改名"), tr("合集名字"), QLineEdit::Normal, collection.title, &ok);
+                    if (!ok)
+                        return;
+                    const QString title = input.trimmed();
+                    if (title.size() < 2 || title.size() > 30)
+                    {
+                        NotificationManager::showInfo(this, tr("合集名字要 2–30 个字"));
+                        return;
+                    }
+                    if (title == collection.title)
+                        return;
+                    ForumContentService::instance()->updateCollection(
+                        collection.id, title, collection.summary,
+                        [this, name, title](const ForumCollectionInfo &updated) {
+                            if (name)
+                                name->setText(updated.title.isEmpty() ? title : updated.title);
+                            NotificationManager::showSuccess(this, tr("合集已改名"));
+                            loadCollections();
+                            loadAllWorks();
+                        },
+                        [this](const QString &message, int) {
+                            NotificationManager::showError(this, message);
+                        });
+                });
+                rowLayout->addWidget(renameButton);
+
+                auto *deleteButton = new QPushButton(tr("删除"), row);
+                deleteButton->setObjectName(QStringLiteral("dangerBtn"));
+                deleteButton->setCursor(Qt::PointingHandCursor);
+                deleteButton->setFixedHeight(26);
+                connect(deleteButton, &QPushButton::clicked, this, [this, row, collection]() {
+                    const AppMessageBox::StandardButton reply = AppMessageBox::question(
+                        this, tr("删除合集"),
+                        tr("删除《%1》？合集里的作品不会被删，只是从合集里退出来。")
+                            .arg(collection.title),
+                        AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
+                    if (reply != AppMessageBox::Yes)
+                        return;
+                    ForumContentService::instance()->deleteCollection(
+                        collection.id,
+                        [this, row]() {
+                            if (row)
+                                row->deleteLater();
+                            NotificationManager::showSuccess(this, tr("合集已删除"));
+                            loadCollections();
+                            loadAllWorks();
+                        },
+                        [this](const QString &message, int) {
+                            NotificationManager::showError(this, message);
+                        });
+                });
+                rowLayout->addWidget(deleteButton);
+                rowsLayout->addWidget(row);
+            }
+            rowsLayout->addStretch(1);
+
+            auto *buttons = new QHBoxLayout();
+            buttons->addStretch(1);
+            auto *closeButton = new QPushButton(tr("关闭"), &dialog);
+            closeButton->setObjectName(QStringLiteral("forumPrimaryButton"));
+            closeButton->setFixedHeight(30);
+            buttons->addWidget(closeButton);
+            layout->addLayout(buttons);
+            connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+
+            dialog.exec();
+        },
+        [this](const QString &message, int) {
+            setStatus(tr("合集加载失败：%1").arg(message), true);
+        });
 }
 
 /** 胶囊文字带上各类型数量，比如「插件 3」 */
@@ -474,6 +686,8 @@ void CreationCenterPage::renderCurrentPage()
             connect(clearButton, &QPushButton::clicked, this, [this]() {
                 if (m_searchEdit)
                     m_searchEdit->clear();
+                if (m_collectionCombo)
+                    m_collectionCombo->setCurrentIndex(0);
                 setFilter(WorkFilter::All);
             });
             m_listLayout->addSpacing(10);
@@ -552,6 +766,8 @@ void CreationCenterPage::renderCurrentPage()
         }
         if (!thread.boardName.isEmpty())
             metaParts << thread.boardName;
+        if (!thread.collectionTitle.isEmpty())
+            metaParts << tr("合集：%1").arg(thread.collectionTitle);
         metaParts << tr("浏览 %1").arg(thread.views);
         metaParts << tr("回复 %1").arg(thread.replies);
         if (thread.createdAt > 0)

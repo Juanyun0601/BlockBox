@@ -30,6 +30,12 @@ public:
     /** 设置当前要发布的资源类型（刷新标题、平台入口与提示） */
     void setKind(PublishKit::ResourceKind kind);
 
+    /** 当前选中的资源类型（方块盒子站内发布时用它决定发布详情页的分类） */
+    PublishKit::ResourceKind kind() const { return m_kind; }
+
+    /** Rust 版：Horizon 只认 Modrinth，平台列表里不再列 CurseForge */
+    void setRustEdition(bool rust);
+
 signals:
     /** 用户点了「在浏览器里发布」的平台入口（CurseForge / Modrinth / 拾木空间） */
     void jumpRequested(const QString &url);
@@ -44,6 +50,7 @@ private:
     QWidget *buildTipsCard(QWidget *parent);
 
     PublishKit::ResourceKind m_kind = PublishKit::ResourceKind::Mod;
+    bool m_rustEdition = false;
     OutlinedLabel *m_pageTitle = nullptr;
     OutlinedLabel *m_sectionTitle = nullptr;
     QLabel *m_subtitle = nullptr;

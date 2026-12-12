@@ -30,19 +30,48 @@ bool HorizonDownload::isRunning() const
 void HorizonDownload::start(const QString &url, const QString &destPath, const QString &expectedSha,
                             qint64 expectedSize)
 {
+    start(QStringList{url}, destPath, expectedSha, expectedSize);
+}
+
+void HorizonDownload::start(const QStringList &urls, const QString &destPath,
+                            const QString &expectedSha, qint64 expectedSize)
+{
     abort();
 
-    m_url = url;
+    m_urls.clear();
+    for (const QString &url : urls) {
+        if (!url.trimmed().isEmpty() && !m_urls.contains(url))
+            m_urls << url;
+    }
+    m_urlIndex = 0;
     m_destPath = destPath;
     m_expectedSha = expectedSha.trimmed().toLower();
     m_expectedSize = expectedSize;
     m_received = 0;
+    m_lastError.clear();
     m_finished = false;
 
+    if (m_urls.isEmpty()) {
+        fail(tr("没有可用的下载地址。"));
+        return;
+    }
+
     QDir().mkpath(QFileInfo(destPath).absolutePath());
+    beginCurrentUrl();
+}
+
+void HorizonDownload::beginCurrentUrl()
+{
+    if (m_urlIndex >= m_urls.size()) {
+        fail(m_lastError.isEmpty() ? tr("所有下载源都失败了。") : m_lastError);
+        return;
+    }
+
+    m_url = m_urls.at(m_urlIndex);
+    m_received = 0;
 
     // 先落在 .part 上，校验通过再改名，中途断掉不会留下"看起来完整"的包
-    m_file.setFileName(destPath + QStringLiteral(".part"));
+    m_file.setFileName(m_destPath + QStringLiteral(".part"));
     if (!m_file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         fail(tr("无法写入下载文件：%1").arg(m_file.errorString()));
         return;
@@ -53,7 +82,10 @@ void HorizonDownload::start(const QString &url, const QString &destPath, const Q
     if (!m_manager)
         m_manager = new QNetworkAccessManager(this);
 
-    QNetworkRequest request{QUrl(url)};
+    if (m_urlIndex > 0)
+        emit sourceChanged(m_url);
+
+    QNetworkRequest request{QUrl(m_url)};
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBox/1.0"));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -63,6 +95,33 @@ void HorizonDownload::start(const QString &url, const QString &destPath, const Q
     connect(m_reply, &QNetworkReply::readyRead, this, &HorizonDownload::onReadyRead);
     connect(m_reply, &QNetworkReply::finished, this, &HorizonDownload::onReplyFinished);
     connect(m_reply, &QNetworkReply::errorOccurred, this, &HorizonDownload::onReplyError);
+}
+
+void HorizonDownload::retryNextUrl(const QString &reason)
+{
+    if (m_finished)
+        return;
+    if (!reason.isEmpty())
+        m_lastError = reason;
+
+    if (m_reply) {
+        auto *reply = m_reply;
+        m_reply = nullptr;
+        disconnect(reply, nullptr, this, nullptr);
+        reply->abort();
+        reply->deleteLater();
+    }
+    cleanup();
+
+    ++m_urlIndex;
+    if (m_urlIndex < m_urls.size()) {
+        beginCurrentUrl();
+        return;
+    }
+
+    m_finished = true;
+    emit finished(false, m_lastError.isEmpty() ? tr("所有下载源都失败了。") : m_lastError,
+                  m_destPath);
 }
 
 void HorizonDownload::abort()
@@ -126,7 +185,7 @@ void HorizonDownload::onReplyError(QNetworkReply::NetworkError code)
     if (code == QNetworkReply::OperationCanceledError)
         return;
     if (!m_finished && m_reply)
-        fail(tr("下载失败：%1").arg(m_reply->errorString()));
+        retryNextUrl(tr("下载失败：%1").arg(m_reply->errorString()));
 }
 
 void HorizonDownload::onReplyFinished()
@@ -141,26 +200,23 @@ void HorizonDownload::onReplyFinished()
     reply->deleteLater();
 
     if (!networkOk) {
-        fail(tr("下载失败：%1").arg(networkError));
+        // 镜像 404 / 超时 / 断流：自动换下一个候选地址
+        retryNextUrl(tr("下载失败：%1").arg(networkError));
         return;
     }
 
     const QString actual = m_hash ? QString::fromLatin1(m_hash->result().toHex()) : QString();
 
-    m_finished = true;
     if (m_file.isOpen())
         m_file.close();
 
     if (!m_expectedSha.isEmpty() && actual != m_expectedSha) {
-        QFile::remove(m_file.fileName());
-        delete m_hash;
-        m_hash = nullptr;
-        emit finished(false,
-                      tr("下载的文件校验不通过（SHA-256 不一致），已丢弃。"),
-                      m_destPath);
+        // 校验不过优先当作「这个源的文件不对」换下一个源；全部试完才报错
+        retryNextUrl(tr("镜像文件校验不通过（SHA-256 不一致）"));
         return;
     }
 
+    m_finished = true;
     delete m_hash;
     m_hash = nullptr;
 

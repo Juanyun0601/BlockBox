@@ -78,6 +78,7 @@
 #include "utils/ForumAccountService.h"
 #include "utils/ForumChatService.h"
 #include "utils/AuthManager.h"
+#include "utils/CartManager.h"
 #include "utils/FavoritesManager.h"
 #include "utils/IconHelper.h"
 #include "utils/GameAchievementCatalog.h"
@@ -89,6 +90,7 @@
 #include "utils/SkinDownloader.h"
 #include "utils/ThemeManager.h"
 #include "utils/UiMetrics.h"
+#include "utils/horizon/HorizonSession.h"
 #include "utils/links/LinkRouter.h"
 
 namespace
@@ -1117,6 +1119,12 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
                 &ForumAccountPage::reloadCharacters);
     }
 
+    // Rust 版的正版角色来自 Horizon 登录态：账号登录 / 换账号后角色页跟着重排
+    connect(HorizonSession::instance(), &HorizonSession::accountChanged, this, [this]() {
+        if (m_activeTab == CharactersTab)
+            reloadCharacters();
+    });
+
     // 论坛账号状态
     connect(m_service, &ForumAccountService::userChanged, this, [this](const ForumUser &user) {
         Q_UNUSED(user);
@@ -1538,10 +1546,10 @@ void ForumAccountPage::hideEvent(QHideEvent *event)
 {
     // 走到别的页面：引导遮罩跟着收掉（没看完的下次进来重讲）
     cancelAccountTour();
-    // 离开账户页就别再等第三方授权了，免得用户在别的页面时这里突然登录成功
-    m_service->cancelOAuthLogin();
-    setOAuthWaiting(false);
-    // 绑定的等待提示也一起收：设备码流程和登录共用一套，上面 cancel 已经把它停了
+    // 离开账户页就别再等第三方授权了，免得用户在别的页面时这里突然登录成功；
+    // 但「上次被系统回收后接回来」的那一次例外，用户其实还在微信 / 浏览器里授权
+    abandonWaitingOAuth();
+    // 绑定的等待提示也一起收：设备码流程和登录共用一套（取消时已经停掉，接回来的那一次留着）
     setOauthBindWaiting(false);
     // 等充值的轮询也先停，回到这一页再续上
     if (m_payPollTimer)
@@ -1778,6 +1786,25 @@ QWidget *ForumAccountPage::buildProfileCard(QWidget *parent)
 
     // 皮肤站入口放在「编辑资料」左侧：论坛账号和皮肤站是同一个账号，
     // 点一下就在软件里整页打开，看衣柜、预览皮肤、一键穿上。
+    auto *cartEntryBtn = new QPushButton(m_profileUserActions);
+    cartEntryBtn->setObjectName(QStringLiteral("fbBtnGhost"));
+    cartEntryBtn->setFixedHeight(36);
+    cartEntryBtn->setMinimumWidth(78);
+    cartEntryBtn->setCursor(Qt::PointingHandCursor);
+    cartEntryBtn->setToolTip(tr("打开购物车，勾选资源批量下载"));
+    connect(cartEntryBtn, &QPushButton::clicked, this, &ForumAccountPage::cartRequested);
+    {
+        // 按钮文字带上购物车件数，资源页加/减后这里同步
+        auto refreshCartText = [cartEntryBtn]() {
+            const int count = CartManager::instance()->count();
+            cartEntryBtn->setText(count > 0 ? tr("购物车 %1").arg(count) : tr("购物车"));
+        };
+        refreshCartText();
+        connect(CartManager::instance(), &CartManager::cartChanged, cartEntryBtn,
+                [refreshCartText](int) { refreshCartText(); });
+    }
+    userActionsLayout->addWidget(cartEntryBtn);
+
     auto *skinSiteBtn = new QPushButton(tr("皮肤站"), m_profileUserActions);
     skinSiteBtn->setObjectName(QStringLiteral("fbBtnGhost"));
     skinSiteBtn->setFixedHeight(36);
@@ -2004,6 +2031,7 @@ QWidget *ForumAccountPage::buildCharactersContent(QWidget *parent)
     addBtn->setFixedHeight(30);
     addBtn->setCursor(Qt::PointingHandCursor);
     addBtn->setToolTip(tr("添加离线、微软正版或第三方账户"));
+    m_addCharacterBtn = addBtn;
     connect(addBtn, &QPushButton::clicked, this, [this]() { emit addGameAccountRequested(); });
     headerLayout->addWidget(addBtn);
 
@@ -3766,8 +3794,7 @@ void ForumAccountPage::showOverview()
     if (m_viewStack->currentIndex() == AuthView
         || m_viewStack->currentIndex() == RecoverView)
     {
-        m_service->cancelOAuthLogin();
-        setOAuthWaiting(false);
+        abandonWaitingOAuth();
         stopInlineQrLogin();
     }
     // 总览 / 详情恢复自适应高度，之前给登录卡收紧的尺寸约束要放开
@@ -3809,6 +3836,9 @@ void ForumAccountPage::syncAuthViewHeight()
     m_viewStack->updateGeometry();
 }
 
+// 定义在本文件后面「第三方登录」那一节：登录卡的等待提示要拿它的本地化名字
+static QString oauthProviderLabel(const QString &id, const QString &serverName);
+
 void ForumAccountPage::openAuth(AuthMode mode)
 {
     // 找回密码已经是独立整页：老的 RecoverMode 入口统一转过去
@@ -3817,8 +3847,7 @@ void ForumAccountPage::openAuth(AuthMode mode)
         openRecoverForm();
         return;
     }
-    m_service->cancelOAuthLogin();
-    setOAuthWaiting(false);
+    abandonWaitingOAuth();
     m_service->fetchOAuthProviders();
     // 顺便问一下论坛的注册规矩：要邮箱验证才显示注册卡上那两栏
     m_service->fetchRegisterPolicy();
@@ -3850,6 +3879,17 @@ void ForumAccountPage::openAuth(AuthMode mode)
     applyAuthQrVisibility();
     if (!kMobileLoginPlatform)
         startInlineQrLogin();
+
+    // 上次等浏览器授权时进程被系统回收了：把那一轮的等待提示接着摆出来。
+    // 不会再打开一次浏览器——人很可能已经在微信 / 浏览器里授权完，这里等结果就行。
+    if (m_service->oauthResumedFromDisk())
+    {
+        m_oauthVerificationUrl = m_service->pendingOAuthUrl();
+        m_oauthProviderName = oauthProviderLabel(m_service->pendingOAuthProvider(), QString());
+        setOAuthWaiting(true);
+        return;
+    }
+
     QTimer::singleShot(0, this, [this]() { m_authNameEdit->setFocus(); });
 }
 
@@ -4318,7 +4358,7 @@ void ForumAccountPage::renderOAuthProviders(const QJsonArray &providers)
 
     m_oauthHasProviders = anyVisible;
     if (!m_oauthHasProviders)
-        m_service->cancelOAuthLogin();
+        abandonWaitingOAuth();
 
     // 重建后维持原来的等待态：正在等浏览器授权时按钮仍然藏起来
     if (m_oauthWaitingActive)
@@ -4404,6 +4444,19 @@ void ForumAccountPage::startWebLogin()
     m_service->startWebLogin();
 }
 
+void ForumAccountPage::abandonWaitingOAuth()
+{
+    // 上次等授权时进程被系统回收、这次已经接回来了：人大概正站在微信 / 浏览器里，
+    // 回到登录卡只是看一眼，不能因为「翻了下界面」就把那次授权丢掉，等它自己出结果。
+    if (m_service->oauthResumedFromDisk())
+    {
+        setOAuthWaiting(false);
+        return;
+    }
+    m_service->cancelOAuthLogin();
+    setOAuthWaiting(false);
+}
+
 void ForumAccountPage::setOAuthWaiting(bool waiting)
 {
     if (!m_oauthSection)
@@ -4446,9 +4499,17 @@ void ForumAccountPage::setOAuthWaiting(bool waiting)
         m_oauthWaiting->show();
     if (m_oauthReopenBtn)
         m_oauthReopenBtn->setEnabled(!m_oauthVerificationUrl.isEmpty());
-    if (m_oauthStatus && !m_oauthVerificationUrl.isEmpty())
+    if (m_oauthStatus && (!m_oauthVerificationUrl.isEmpty() || m_service->oauthResumedFromDisk()))
     {
-        if (m_oauthProviderName == tr("网页登录"))
+        if (m_service->oauthResumedFromDisk())
+        {
+            // 手机端去浏览器 / 微信授权的路上软件被系统回收过，这是重开后续上的那一次
+            m_oauthStatus->setText(
+                tr("上次的 %1 授权还没结束，正在等你完成：在那边点完「允许」这里就会自动登录，"
+                   "不用重新点一遍。")
+                    .arg(m_oauthProviderName.isEmpty() ? tr("第三方账号") : m_oauthProviderName));
+        }
+        else if (m_oauthProviderName == tr("网页登录"))
         {
             m_oauthStatus->setText(
                 tr("已在浏览器打开论坛登录页：用账号密码、扫码或第三方账号登录都行，"
@@ -5689,15 +5750,26 @@ void ForumAccountPage::reloadCharacters()
     if (!SettingsManager::instance())
         return;
 
-    const QList<AccountInfo> accounts = SettingsManager::instance()->getAccounts();
+    QList<AccountInfo> accounts = SettingsManager::instance()->getAccounts();
     QWidget *host = m_charactersLayout->parentWidget();
+
+    // 正版角色排在最前面：Rust 版启动用的是 Horizon 官方启动器里的微软账号，
+    // 它不在游戏账户列表里，但角色页得让人看见现在用的是哪个正版角色
+    const bool rustCard = appendRustAccountCard(host);
 
     // 资料卡上的「游戏账户」数量一起刷新
     if (m_statGameAccounts)
-        m_statGameAccounts->setText(QString::number(accounts.size()));
+        m_statGameAccounts->setText(QString::number(accounts.size() + (rustCard ? 1 : 0)));
 
     if (accounts.isEmpty())
     {
+        if (rustCard)
+        {
+            // 只有正版角色时不摆「还没有游戏账户」空态：卡片本身已经说明是谁
+            setTabHint(tr("当前正版角色：%1").arg(HorizonSession::instance()->accountName()));
+            return;
+        }
+
         auto *empty = new QFrame(host);
         empty->setObjectName(QStringLiteral("fbCharEmpty"));
         empty->setMinimumWidth(360);
@@ -5738,7 +5810,7 @@ void ForumAccountPage::reloadCharacters()
             break;
         }
     }
-    if (currentName.isEmpty())
+    if (currentName.isEmpty() && !accounts.isEmpty())
         currentName = accounts.first().username;
 
     for (const AccountInfo &account : accounts)
@@ -5794,7 +5866,17 @@ void ForumAccountPage::reloadCharacters()
         const QString accountName = account.username;
         card->onClick = [this, accountName]() { switchGameAccount(accountName); };
         card->onDoubleClick = [this, accountName]() { openAccountDetail(accountName); };
-        card->setToolTip(tr("%1\n单击切换为该账户，双击查看账户详情").arg(accountName));
+        QString tip = tr("%1\n单击切换为该账户，双击查看账户详情").arg(accountName);
+        if (m_rustMode)
+        {
+            // Rust 版：选中的这个账户就是进游戏用的身份，离线 / 第三方不用登录微软账号
+            const HorizonLaunchRole role = HorizonIdentity::roleOfType(account.type);
+            tip += QLatin1Char('\n');
+            tip += role == HorizonLaunchRole::Microsoft
+                       ? tr("切到这里时，Rust 版交给 Horizon 用登录的微软账号做正版校验。")
+                       : tr("切到这里时，Rust 版直接用这个角色启动，不用登录微软账号。");
+        }
+        card->setToolTip(tip);
 
         m_charactersLayout->addWidget(card);
 
@@ -5802,7 +5884,122 @@ void ForumAccountPage::reloadCharacters()
         requestRemoteSkin(account.username, account.uuid, account.skinUrl);
     }
 
-    setTabHint(tr("共 %1 个游戏账户").arg(accounts.size()));
+    if (m_rustMode)
+    {
+        const HorizonLaunchRole role = HorizonIdentity::currentRole();
+        const QString launchName = HorizonIdentity::currentAccountName();
+        if (role == HorizonLaunchRole::Microsoft)
+        {
+            const QString ms = HorizonSession::instance()->accountName();
+            setTabHint(ms.isEmpty()
+                           ? tr("共 %1 个游戏账户 · Rust 版用微软正版启动（还没登录微软账号）")
+                                 .arg(accounts.size())
+                           : tr("共 %1 个游戏账户 · Rust 版用微软正版启动（Horizon 账号：%2）")
+                                 .arg(accounts.size())
+                                 .arg(ms));
+        }
+        else
+        {
+            setTabHint(tr("共 %1 个游戏账户 · Rust 版用%2「%3」启动")
+                           .arg(accounts.size())
+                           .arg(HorizonIdentity::roleLabel(role), launchName));
+        }
+    }
+    else if (rustCard)
+    {
+        setTabHint(tr("共 %1 个游戏账户 · 正版角色：%2")
+                       .arg(accounts.size())
+                       .arg(HorizonSession::instance()->accountName()));
+    }
+    else
+    {
+        setTabHint(tr("共 %1 个游戏账户").arg(accounts.size()));
+    }
+}
+
+bool ForumAccountPage::appendRustAccountCard(QWidget *host)
+{
+    HorizonSession *session = HorizonSession::instance();
+    if (!host || !session || !session->hasAccount())
+        return false;
+
+    // 正版角色名就是 Horizon 里的微软账号名（游戏里的玩家名），UUID 用来拉皮肤
+    const QString name = session->accountName();
+    if (name.isEmpty())
+        return false;
+    const QString uuid = session->accountUuid();
+
+    auto *card = new ClickableFrame(host);
+    card->setObjectName(QStringLiteral("fbCharCard"));
+    card->setFixedWidth(214);
+    // 只有切到微软正版身份时，Rust 版才真的用这个账号校验；选离线 / 第三方时它只是登录记录
+    const bool msActive = m_rustMode && HorizonIdentity::currentRole() == HorizonLaunchRole::Microsoft;
+    card->setProperty("inUse", msActive);
+
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(0, 0, 0, 0);
+    cardLayout->setSpacing(0);
+
+    const int coverHeight = kCharacterCoverHeight;
+    auto *cover = new QLabel(card);
+    cover->setFixedHeight(coverHeight);
+    cover->setAlignment(Qt::AlignCenter);
+    cover->setPixmap(renderCharacterCover(skinForAccount(name, uuid), 214, coverHeight));
+    cardLayout->addWidget(cover);
+    m_characterCovers.insert(name, cover);
+    m_characterCoverHeights.insert(name, coverHeight);
+
+    auto *body = new QWidget(card);
+    auto *bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(12, 10, 12, 12);
+    bodyLayout->setSpacing(6);
+
+    auto *nameLabel = new QLabel(name, body);
+    nameLabel->setObjectName(QStringLiteral("fbCharName"));
+    bodyLayout->addWidget(nameLabel);
+
+    auto *metaRow = new QHBoxLayout();
+    metaRow->setContentsMargins(0, 0, 0, 0);
+    metaRow->setSpacing(6);
+
+    auto *typeChip = new QLabel(tr("微软正版"), body);
+    typeChip->setObjectName(QStringLiteral("fbRowChip"));
+    metaRow->addWidget(typeChip);
+    metaRow->addStretch();
+
+    auto *stateLabel = new QLabel(msActive ? tr("当前正版") : tr("Rust 版账号"), body);
+    stateLabel->setObjectName(msActive ? QStringLiteral("fbChip") : QStringLiteral("fbNote"));
+    metaRow->addWidget(stateLabel);
+    bodyLayout->addLayout(metaRow);
+
+    cardLayout->addWidget(body);
+
+    card->onClick = [this]() { emit rustAccountRequested(); };
+    card->onDoubleClick = [this]() { emit rustAccountRequested(); };
+    card->setToolTip(msActive
+                         ? tr("%1\n现在选中的是微软正版，Rust 版启动时用 Horizon 的这个账号做正版校验；\n"
+                              "点一下去「Rust 版 > 账号」重新登录或换账号。")
+                               .arg(name)
+                         : tr("%1\n这是 Horizon 官方启动器里登录的微软账号；\n"
+                              "切到微软正版角色时才会用它校验，选离线 / 第三方角色时用不上。")
+                               .arg(name));
+
+    m_charactersLayout->addWidget(card);
+
+    // 本地没有这个角色的皮肤就异步拉一张（按 UUID 找官方皮肤）
+    requestRemoteSkin(name, uuid, QString());
+    return true;
+}
+
+void ForumAccountPage::setRustMode(bool rust)
+{
+    if (m_rustMode == rust)
+        return;
+
+    m_rustMode = rust;
+    // 只重排角色页；别的页签的提示文字交给各自的页去写
+    if (m_activeTab == CharactersTab)
+        reloadCharacters();
 }
 
 void ForumAccountPage::switchGameAccount(const QString &accountName)
@@ -6073,6 +6270,7 @@ QWidget *ForumAccountPage::buildAccountDetailView(QWidget *parent)
     m_detailActionCombo->addItem(tr("复制 UUID"), "copy_uuid");
     m_detailActionCombo->addItem(tr("刷新皮肤"), "refresh_skin");
     m_detailActionCombo->addItem(tr("打开皮肤编辑器"), "open_skin_editor");
+    m_detailActionCombo->addItem(tr("打开购物车"), "open_cart");
     m_detailActionCombo->setCursor(Qt::PointingHandCursor);
     actionRow->addWidget(m_detailActionCombo, 1);
 
@@ -6344,10 +6542,20 @@ void ForumAccountPage::deleteDetailAccount()
 
 void ForumAccountPage::executeDetailAction()
 {
-    if (!m_detailActionCombo || m_detailAccountName.isEmpty())
+    if (!m_detailActionCombo)
         return;
 
     const QString action = m_detailActionCombo->currentData().toString();
+
+    // 购物车与具体游戏账户无关，放在账户名判空之前处理
+    if (action == QStringLiteral("open_cart"))
+    {
+        emit cartRequested();
+        return;
+    }
+
+    if (m_detailAccountName.isEmpty())
+        return;
 
     if (action == QStringLiteral("copy_username"))
     {

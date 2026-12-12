@@ -48,8 +48,6 @@
 
 #include "platform.h"
 #include "components/AppMessageBox.h"
-#include "components/QuizReminder.h"
-#include "components/UserAgreementDialog.h"
 
 #include "utils/AndroidBridge.h"
 #include "utils/AsyncInitializer.h"
@@ -64,7 +62,6 @@
 #include "utils/LowConfigMode.h"
 #include "utils/PerformanceMonitor.h"
 #include "utils/QuickLaunchManager.h"
-#include "utils/QuizBank.h"
 #include "utils/ResourceManager.h"
 #include "utils/SettingsManager.h"
 #include "utils/StartupProgressWidget.h"
@@ -157,29 +154,6 @@ void registerBlockboxUrlScheme()
     }
 }
 #endif
-
-/**
- * @brief 启动后在右下角显示入站答题提醒
- *
- * 答题结果和论坛账号绑定：账号还没通过时每次启动都会在主窗口右下角弹一个小提醒，
- * 用户可以选择「开始答题」，也可以「跳过」直接使用启动器（发帖和评论需要先通过答题）。
- * 提醒窗挂在主窗口上，随主窗口一起销毁；已通过答题则不再出现。
- */
-void showQuizReminder(QWidget *parent)
-{
-    if (!parent || QuizBank::hasPassed()
-        || ForumAccountService::instance()->hasPassedQuiz())
-        return;
-
-    QuizReminder *reminder = new QuizReminder(parent);
-    if (MainWindow *mainWindow = qobject_cast<MainWindow *>(parent))
-    {
-        // 未登录点「去登录」：直接打开账号页的登录表单
-        QObject::connect(reminder, &QuizReminder::loginRequested, mainWindow,
-                         &MainWindow::openForumAccountLogin);
-    }
-    reminder->showReminder();
-}
 
 /// 这条重要公告是不是已经被用户勾选过「不再弹出」
 bool isImportantAnnouncementDismissed(const QString &id)
@@ -414,6 +388,82 @@ void bbStartupTrace(const QString &line, bool truncate = false)
 }
 
 
+#if defined(Q_OS_ANDROID)
+// 安卓：玩家/调试放进「外部数据目录/java/<运行环境>」的 JRE，启动时搬进应用内部目录。
+// 外部存储里的 .so 会被 linker 的 namespace 拒绝，进程内 JVM 只能在内部目录里加载。
+void bbImportExternalJavaRuntimes()
+{
+    const QString internalRoot =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/BlockBox/java");
+    if (!QDir(internalRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty()) {
+        return;  // 内部已经装过就不动
+    }
+    const QString externalRoot = Platform::getDataDirectory() + QStringLiteral("/java");
+    QDir ext(externalRoot);
+    if (!ext.exists()) {
+        return;
+    }
+    QDir().mkpath(internalRoot);
+    for (const QFileInfo& entry : ext.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString source = entry.absoluteFilePath();
+        if (!QFileInfo::exists(source + QStringLiteral("/bin/java"))) {
+            continue;
+        }
+        const QString target = internalRoot + QLatin1Char('/') + entry.fileName();
+        QDirIterator it(source, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const QString rel = QDir(source).relativeFilePath(path);
+            const QString dest = target + QLatin1Char('/') + rel;
+            if (QFileInfo(path).isDir()) {
+                QDir().mkpath(dest);
+                continue;
+            }
+            QDir().mkpath(QFileInfo(dest).absolutePath());
+            if (!QFileInfo::exists(dest)) {
+                QFile::copy(path, dest);
+            }
+        }
+        qWarning() << "[JavaImport] 已导入运行环境:" << target;
+    }
+}
+#endif
+
+#if defined(Q_OS_ANDROID)
+// 上一轮启动游戏没善终时，把游戏 stderr 尾部另存成可读文件
+// （进程内 JVM 挂掉时进程会直接消失，界面来不及显示任何东西）。
+void bbCollectFailedLaunchLog()
+{
+    const QString dataDir = Platform::getDataDirectory();
+    const QString marker = dataDir + QStringLiteral("/.minecraft/.bb_launch_marker");
+    if (!QFileInfo::exists(marker)) {
+        return;
+    }
+    QFile::remove(marker);
+
+    QFile in(dataDir + QStringLiteral("/.minecraft/jvm_stderr.log"));
+    if (!in.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QByteArray all = in.readAll();
+    const QByteArray tail = all.size() > 60000 ? all.right(60000) : all;
+
+    const QString dir = dataDir + QStringLiteral("/crash-reports");
+    QDir().mkpath(dir);
+    const QString outPath = dir + QStringLiteral("/launch-failure-%1.log")
+                                       .arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
+    QFile out(outPath);
+    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        out.write("=== 上一次启动游戏的输出（游戏自己的 stderr 尾部）===\n");
+        out.write(tail);
+        out.write("\n=== END ===\n");
+        qWarning() << "[AndroidLaunch] 上次启动失败，已保存游戏输出:" << outPath;
+    }
+}
+#endif
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -458,8 +508,25 @@ int main(int argc, char *argv[])
     glFormat.setSamples(0);
     QSurfaceFormat::setDefaultFormat(glFormat);
 
+#if defined(Q_OS_ANDROID)
+    // 安卓端关掉「控件走 RHI 合成」这条渲染路径。
+    // 真机崩溃报告显示：游戏画面 SurfaceView 一叠加，Qt 这边下次 flush 时
+    // QPlatformBackingStore::rhiFlush 会拿到空的 texture list 并空指针崩溃
+    // （QPlatformTextureList::count() 里 address=0x8）。走回栅格化绘制就绕开了。
+    qputenv("QT_WIDGETS_RHI", "0");
+#endif
+
     QApplication a(argc, argv);
     bbStartupTrace(QStringLiteral("QApplication 已创建"));
+
+#if defined(Q_OS_ANDROID)
+    // 上一次启动游戏如果没善终（进程内 JVM 半路挂掉会让整个进程消失），
+    // 这里把游戏自己的 stderr 尾部存成可读报告，方便用户回传。
+    bbCollectFailedLaunchLog();
+    // 把玩家放进外部数据目录的运行环境搬进内部目录（内部已有则跳过）。
+    // 放到后台线程：这一步可能要拷上百 MB，放在主线程会让启动卡住甚至被系统判成 ANR。
+    QThread::create([]() { bbImportExternalJavaRuntimes(); })->start();
+#endif
 
 
     // 设置应用程序图标
@@ -541,8 +608,8 @@ int main(int argc, char *argv[])
 
     // 安卓返回键分级处理：应用级事件过滤器拦下 Qt::Key_Back，交给主窗口
     // 按优先级消化（关弹窗 → 收覆盖层 → 收子导航 → 收键盘 → 返回上页 →
-    // 弹窗确认退出）。事件被消化后 Qt 不再把它交给系统默认行为——否则
-    // 系统会直接把整个应用退掉（弹窗开着、键盘开着也照退不误）。
+    // 按一下顶栏返回键 → 连按两次退出）。事件被消化后 Qt 不再把它交给系统默认行为——
+    // 否则系统会直接把整个应用退掉（弹窗开着、键盘开着也照退不误）。
     // 过滤器在主窗口构造之后安装（见下方 MainWindow w 创建处）。
     class BackKeyFilter : public QObject
     {
@@ -693,6 +760,13 @@ int main(int argc, char *argv[])
         w.showFromTray();
         w.handleExternalQuickLaunchPayload(payloadJson);
     });
+
+    // 浏览器 / 微信授权完成页回跳 blockbox:// 链接：应用已在运行时把窗口拉回前台，
+    // 链接本身交给统一的链接处理（登录结果仍由设备码轮询收尾）
+    AndroidBridge::setExternalUrlHandler([&w](const QString &url) {
+        w.showFromTray();
+        w.handleExternalJoinUrl(url);
+    });
 #endif
 
 #ifndef Q_OS_ANDROID
@@ -781,53 +855,61 @@ int main(int argc, char *argv[])
             CrashReporter::instance()->setAppPhase(QCoreApplication::translate("MainWindow", "运行中"));
             bbStartupTrace(QStringLiteral("主窗口已显示"));
 
-#if defined(Q_OS_ANDROID)
-            // 调试钩子：数据目录里放 auto_launch_game.flag 时，主窗口出来后自动点一次
-            // 「启动游戏」。没有人在场也能反复验证启动链路（真机自动化点击不可靠）。
+#if defined(Q_OS_ANDROID) && !defined(BLOCKBOX_OFFICIAL_BUILD)
+            // 调试钩子（仅自编测试包生效）：数据目录里放 auto_launch_game.flag 时，
+            // 主窗口出来后自动点一次「启动游戏」。正式包里这段代码不存在，
+            // 免得测试用的开关文件留在用户设备上、一开 App 就自动拉起游戏。
             if (QFileInfo::exists(Platform::getDataDirectory()
                                   + QStringLiteral("/auto_launch_game.flag"))) {
                 QTimer::singleShot(6000, &w, [&w]() {
-                    QMetaObject::invokeMethod(&w, "onLaunchGameClicked", Qt::DirectConnection);
+                    // 调试钩子：优先带实例路径调用（onLaunchGameClicked(const QString&)），
+                    // 这样不依赖界面里是否已经选过实例。
+                    const QString instFile = Platform::getDataDirectory()
+                                             + QStringLiteral("/current_instance.txt");
+                    QFile f(instFile);
+                    QString instancePath;
+                    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        instancePath = QString::fromUtf8(f.readAll()).trimmed();
+                    }
+                    if (instancePath.isEmpty()) {
+                        // 退一步：直接扫 .minecraft/versions 取第一个实例
+                        const QString versionsDir = Platform::getDataDirectory()
+                                                    + QStringLiteral("/.minecraft/versions");
+                        const QFileInfoList entries = QDir(versionsDir).entryInfoList(
+                            QDir::Dirs | QDir::NoDotAndDotDot);
+                        if (!entries.isEmpty()) {
+                            instancePath = entries.first().absoluteFilePath();
+                        }
+                    }
+                    qWarning() << "[AndroidLaunch] 钩子解析实例:" << instancePath;
+                    const QMetaObject* meta = w.metaObject();
+                    for (int i = 0; i < meta->methodCount(); ++i) {
+                        const QMetaMethod method = meta->method(i);
+                        if (method.name() != QByteArrayLiteral("debugLaunchInstance")) {
+                            continue;
+                        }
+                        if (method.parameterCount() == 1) {
+                            qWarning() << "[AndroidLaunch] 自动启动钩子触发（debugLaunchInstance）:"
+                                       << instancePath;
+                            method.invoke(&w, Qt::DirectConnection, Q_ARG(QString, instancePath));
+                            return;
+                        }
+                    }
+                    qWarning() << "[AndroidLaunch] 自动启动钩子：找不到 debugLaunchInstance";
                 });
             }
 #endif
 
-            // 首次使用（以及本次更新后第一次打开）先确认使用协议与隐私政策。
-            // 只有用户明确点「不同意并退出」才退出软件：安卓上点图标启动的那一下
-            // 触摸、系统抢焦点都可能把弹窗直接关掉，那不算用户拒绝——
-            // 否则表现就是点图标一闪而过、软件根本起不来。
-            UserAgreementDialog::Decision agreement =
-                UserAgreementDialog::decide(UserAgreementDialog::FirstLaunch, &w);
-            bbStartupTrace(QStringLiteral("协议确认结果: %1")
-                               .arg(agreement == UserAgreementDialog::Accepted
-                                        ? QStringLiteral("已同意")
-                                        : (agreement == UserAgreementDialog::Declined
-                                               ? QStringLiteral("用户拒绝")
-                                               : QStringLiteral("被关闭"))));
-            for (int retry = 0;
-                 agreement == UserAgreementDialog::Dismissed && retry < 2; ++retry) {
-                QCoreApplication::processEvents();
-                QThread::msleep(250);
-                agreement = UserAgreementDialog::decide(UserAgreementDialog::FirstLaunch, &w);
-            }
-            if (agreement == UserAgreementDialog::Declined) {
-                QTimer::singleShot(0, qApp, []() { QCoreApplication::quit(); });
-                return;
-            }
-            if (agreement == UserAgreementDialog::Dismissed) {
-                // 仍被关掉：先保证软件能起来，稍后再请用户确认一次
-                qWarning() << "[App]" << "协议确认窗未能停留，稍后重试";
-                QTimer::singleShot(1500, &w, [&w]() {
-                    UserAgreementDialog::ensureAccepted(UserAgreementDialog::FirstLaunch, &w);
-                });
-            }
+            // 首次启动的使用协议不再单独弹窗：已并入新手引导的「使用协议」步骤，
+            // 用户在引导页里同意后才能继续（详见 OnboardingWizard）。
+            // 论坛登录前的协议确认仍在登录处按需弹出。
 
             // 安卓端先把系统权限要到手（首次启动会弹出说明 + 授权跳转），
             // 之后再进新手引导或弹公告 / 提醒，保证引导期间就有存储可用
             requestAndroidStartupPermissions(&w);
             bbStartupTrace(QStringLiteral("启动流程完成（后续引导 / 公告 / 检查更新）"));
 
-            // 协议确认之后再开始统计会话（匿名统计默认关闭，这里只记录会话起点）
+            // 开始统计会话（匿名统计默认关闭，这里只记录会话起点）
             Telemetry::instance()->start();
             CrashReporter::instance()->setCurrentPage(QStringLiteral("home"));
             Telemetry::pageView(QStringLiteral("home"));
@@ -855,6 +937,15 @@ int main(int argc, char *argv[])
                         w.showFromTray();
                         w.handleExternalQuickLaunchPayload(androidQuickLaunchPayload);
                     });
+
+                // 安卓冷启动：浏览器 / 微信授权完回跳 blockbox:// 链接把软件拉起来的。
+                // 登录结果靠 ForumAccountService 里存着的设备码自己轮询到，这里只负责接手链接。
+                const QString androidExternalUrl = AndroidBridge::takePendingExternalUrl();
+                if (!androidExternalUrl.isEmpty())
+                    QTimer::singleShot(600, &w, [&w, androidExternalUrl]() {
+                        w.showFromTray();
+                        w.handleExternalJoinUrl(androidExternalUrl);
+                    });
 #endif
             };
 
@@ -867,12 +958,10 @@ int main(int argc, char *argv[])
             // 首次运行（未走完引导）：直接进入新手引导页
             if (isFirstRun) {
                 QTimer::singleShot(400, [&w, handlePendingExternalActions, reportCrashThen]() {
-                    // 引导页走完后再做首次启动的后续动作（入站答题提醒 / 崩溃上报 / 检查更新）。
+                    // 引导页走完后再做首次启动的后续动作（崩溃上报 / 检查更新）。
                     // onboardingFinished() 只在首次启动进入引导时发出一次，设置里再次打开不会重复打扰。
                     QObject::connect(&w, &MainWindow::onboardingFinished, &w,
                                      [&w, handlePendingExternalActions, reportCrashThen](bool) {
-                        // 新手引导之后在右下角提醒入站答题（可直接跳过，不阻塞使用）
-                        showQuizReminder(&w);
                         // 重要公告弹窗结束后先处理崩溃报告，再检查更新，避免多个弹窗叠在一起
                         maybeShowImportantAnnouncement(&w, [&w, reportCrashThen]() {
                             reportCrashThen([&w]() { maybeCheckUpdates(&w); });
@@ -882,7 +971,6 @@ int main(int argc, char *argv[])
                     w.showOnboardingPage(true);
                 });
             } else {
-                showQuizReminder(&w);
                 maybeShowImportantAnnouncement(&w, [&w, reportCrashThen]() {
                     reportCrashThen([&w]() { maybeCheckUpdates(&w); });
                 });

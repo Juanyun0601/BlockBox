@@ -23,6 +23,7 @@
 
 #include "ForumAccountService.h"
 #include "FavoritesManager.h"
+#include "mod/ModData.h"
 
 /** 论坛接口统一的分页信息 */
 struct ForumPagination
@@ -218,6 +219,38 @@ struct ForumWorkSource
     bool isRepost() const { return type == QStringLiteral("repost"); }
 };
 
+/**
+ * 作品合集：作者把同一系列的作品（插件 / 投影 / 资源 / 教程 / 帖子）归到一起。
+ * 一个作品最多属于一个合集，合集属于发布它的作者本人。
+ */
+struct ForumCollectionInfo
+{
+    int id = 0;
+    QString title;
+    QString summary;      ///< 一句话简介（可空）
+    int threadCount = 0;  ///< 合集里的作品数
+    qint64 createdAt = 0;
+    qint64 updatedAt = 0;
+    ForumCoverInfo cover;   ///< 封面（可空，详情接口带回）
+    ForumUser author;       ///< 合集作者（详情接口带回）
+
+    bool isValid() const { return id > 0; }
+};
+
+/**
+ * 发布 / 改作品时选的合集：
+ *   id > 0        → 挂到已有的这个合集
+ *   title 非空    → 顺手新建一个合集再挂上去
+ *   两个都是空的  → 不加入合集
+ */
+struct ForumCollectionPick
+{
+    int id = 0;
+    QString title;
+
+    bool isEmpty() const { return id <= 0 && title.trimmed().isEmpty(); }
+};
+
 /** 转载认领单：认领人提交，转载作者同意后作品转移给认领人 */
 struct ForumClaimInfo
 {
@@ -272,6 +305,91 @@ struct ForumThreadClaim
     bool hasMine() const { return mineId > 0; }
 };
 
+/**
+ * 方块盒子论坛「资源分享」里的一个版本（模组 / 资源包 / 光影包 / 数据包）。
+ * 字段口径与 Modrinth 的 version 对齐：版本号、游戏版本、加载器、发布通道、更新日志。
+ */
+struct ForumResourceVersionInfo
+{
+    int id = 0;
+    qint64 uploadId = 0;
+    QString name;                 ///< 版本名（可空，展示时退回版本号）
+    QString version;              ///< 版本号（如 1.2.0）
+    QStringList gameVersions;
+    QStringList loaders;          ///< 仅模组有
+    QString releaseType = QStringLiteral("release");   ///< release / beta / alpha
+    QString changelog;            ///< 更新日志（Markdown）
+    QString fileName;
+    qint64 fileSize = 0;
+    QString fileHash;
+    int downloads = 0;
+    qint64 createdAt = 0;
+    QString downloadUrl;          ///< 直下地址（相对 /api/…，调用方按论坛域名补全）
+
+    bool isValid() const { return id > 0; }
+};
+
+/** 论坛「资源分享」里的一个作品（对应一条资源帖） */
+struct ForumResourceInfo
+{
+    int id = 0;
+    int threadId = 0;
+    QString kind;                 ///< mod / resourcepack / shader / datapack
+    QString name;
+    QString summary;              ///< 一句话简介
+    QString description;          ///< 详细介绍（正文，Markdown；列表接口不带）
+    QStringList categories;
+    QString license;
+    QString icon;                 ///< 站内图标路径（/uploads/…），可空
+    QStringList gallery;          ///< 展示图（站内路径或外链）
+    QVector<ForumResourceLink> links;
+    qint64 downloads = 0;
+    int versionCount = 0;
+    qint64 createdAt = 0;
+    QString threadTitle;
+    ForumUser author;
+    ForumResourceVersionInfo latestVersion;
+    QVector<ForumResourceVersionInfo> versions;   ///< 详情接口才有，新的在前
+
+    bool isValid() const { return id > 0; }
+};
+
+/** 资源文件上传回执（POST /api/upload/resource 的解析结果） */
+struct ForumResourceUpload
+{
+    int uploadId = 0;
+    QString kind;
+    QString fileName;
+    qint64 fileSize = 0;
+    QString fileHash;
+    QString url;
+
+    bool isValid() const { return uploadId > 0; }
+};
+
+/** 发布一个资源帖所需的全部内容（字段与 Modrinth 的项目 + 版本一致） */
+struct ForumResourcePublishRequest
+{
+    QString kind;                 ///< mod / resourcepack / shader / datapack
+    QString title;                ///< 帖子标题 / 资源名
+    QString content;              ///< 正文 / 详细介绍（Markdown）
+    QString summary;              ///< 一句话简介
+    QString license;
+    QStringList tags;
+    QStringList categories;
+    int uploadId = 0;             ///< 主文件上传 id
+    int iconUploadId = 0;         ///< 图标（图床 id，0 = 不要）
+    int coverUploadId = 0;        ///< 封面（图床 id，0 = 不要）
+    QVector<ForumResourceLink> links;
+    QVector<ForumCarouselItem> carousel;
+    ForumWorkSource source;
+    ForumResourceVersionInfo version;
+    ForumCollectionPick collection;   ///< 发布时选的合集（可空）
+};
+
+/** 论坛资源 → 启动器在线资源卡片 / 详情页用的 ModInfo（source = "blockbox"） */
+ModInfo forumResourceToModInfo(const ForumResourceInfo &resource, bool withVersions);
+
 /** 主题（列表行与帖子详情头部共用） */
 struct ForumThreadInfo
 {
@@ -294,6 +412,7 @@ struct ForumThreadInfo
     QString snippet;   ///< 搜索结果带命中片段，其余场景为空
     ForumPluginInfo plugin;   ///< 插件帖才有（有插件 isValid() 为真）
     ForumSchematicInfo schematic;   ///< 投影帖才有（有投影 isValid() 为真）
+    ForumResourceInfo resource;     ///< 资源帖才有（模组 / 资源包 / 光影包 / 数据包）
     bool tutorial = false;   ///< 教程帖（thread_tutorials 里有行）；附件列表只在详情接口给全
     QVector<ForumAttachmentInfo> attachments;   ///< 教程帖的资料附件（详情接口才有）
     ForumQuestionInfo question;   ///< 有奖问答才有（isValid() 为真）
@@ -302,6 +421,10 @@ struct ForumThreadInfo
     QVector<ForumCarouselItem> carousel;   ///< 轮播图（资源帖 / 导航帖可带，详情接口才有）
     ForumWorkSource source;   ///< 作品来源（原创 / 转载）；老接口不带 source 时按原创算
     ForumThreadClaim claim;   ///< 转载认领状态（只有转载帖才 present）
+    int collectionId = 0;     ///< 所属合集（0 = 没进合集）
+    QString collectionTitle;  ///< 所属合集的标题（collectionId > 0 时才有）
+
+    bool inCollection() const { return collectionId > 0; }
 
     bool isValid() const { return id > 0; }
 };
@@ -574,50 +697,129 @@ public:
     // ── 互动（需要登录，失败时论坛会返回中文原因） ──
     void createThread(const QString &boardSlug, const QString &title, const QString &content,
                       const QStringList &tags, std::function<void(int threadId)> onOk,
-                      FailHandler onFail = nullptr);
+                      FailHandler onFail = nullptr,
+                      const ForumCollectionPick &collection = ForumCollectionPick());
 
     /** 带插件发帖：pluginUploadId 为 /api/upload/plugin 返回的上传 id；links 为绑定的相关链接；
      *  source 为作品来源（转载要带原链接和说明）；carousel 为轮播图（图片 / B 站视频，可空）；
-     *  coverUploadId 为封面图上传 id（0 = 不要封面） */
+     *  coverUploadId 为封面图上传 id（0 = 不要封面）；collection 为发布时选的合集（可空） */
     void createPluginThread(const QString &boardSlug, const QString &title, const QString &content,
                             const QStringList &tags, int pluginUploadId,
                             const QVector<ForumResourceLink> &links,
                             const ForumWorkSource &source,
                             const QVector<ForumCarouselItem> &carousel, int coverUploadId,
-                            std::function<void(int threadId)> onOk, FailHandler onFail = nullptr);
+                            std::function<void(int threadId)> onOk, FailHandler onFail = nullptr,
+                            const ForumCollectionPick &collection = ForumCollectionPick());
 
     /** 带投影发帖：uploads 是随帖绑定的投影文件（一帖最多 8 份，各带版本名）；
      *  links 为绑定的相关链接；source 为作品来源（转载要带原链接和说明）；
-     *  carousel 为轮播图（图片 / B 站视频，可空）；coverUploadId 为封面图上传 id（0 = 不要封面） */
+     *  carousel 为轮播图（图片 / B 站视频，可空）；coverUploadId 为封面图上传 id（0 = 不要封面）；
+     *  collection 为发布时选的合集（可空） */
     void createSchematicThread(const QString &boardSlug, const QString &title, const QString &content,
                                const QStringList &tags,
                                const QVector<ForumSchematicBinding> &uploads,
                                const QVector<ForumResourceLink> &links,
                                const ForumWorkSource &source,
                                const QVector<ForumCarouselItem> &carousel, int coverUploadId,
-                               std::function<void(int threadId)> onOk, FailHandler onFail = nullptr);
+                               std::function<void(int threadId)> onOk, FailHandler onFail = nullptr,
+                               const ForumCollectionPick &collection = ForumCollectionPick());
 
     /** 发教程帖：固定发进「教程分享」板块，attachmentUploadIds 为 /api/upload/file 返回的上传 id；
-     *  coverUploadId 为封面图上传 id（0 = 不要封面） */
+     *  coverUploadId 为封面图上传 id（0 = 不要封面）；collection 为发布时选的合集（可空） */
     void createTutorialThread(const QString &title, const QString &content, const QStringList &tags,
                               const QVector<int> &attachmentUploadIds, int coverUploadId,
-                              std::function<void(int threadId)> onOk, FailHandler onFail = nullptr);
+                              std::function<void(int threadId)> onOk, FailHandler onFail = nullptr,
+                              const ForumCollectionPick &collection = ForumCollectionPick());
 
     /** 发有奖问答：固定发进「有奖问答」板块，赏金在发布时就从账户里托管 */
     void createQuestionThread(const QString &title, const QString &content, const QStringList &tags,
                               int bounty, std::function<void(int threadId)> onOk,
-                              FailHandler onFail = nullptr);
+                              FailHandler onFail = nullptr,
+                              const ForumCollectionPick &collection = ForumCollectionPick());
 
     /** 发导航帖：kind 为 website（网站）/ server（服务器），板块由服务端按类型固定指定；
-     *  carousel 为轮播图（图片 / B 站视频，可空）；coverUploadId 为封面图上传 id（0 = 不要封面） */
+     *  carousel 为轮播图（图片 / B 站视频，可空）；coverUploadId 为封面图上传 id（0 = 不要封面）；
+     *  collection 为发布时选的合集（可空） */
     void createNavigationThread(const QString &kind, const QString &url, const QString &title,
                                 const QString &content, const QStringList &tags,
                                 const QVector<ForumCarouselItem> &carousel, int coverUploadId,
-                                std::function<void(int threadId)> onOk, FailHandler onFail = nullptr);
+                                std::function<void(int threadId)> onOk, FailHandler onFail = nullptr,
+                                const ForumCollectionPick &collection = ForumCollectionPick());
+
+    // ── 作品合集（系列） ──
+
+    /** 我自己的合集（创作中心筛选 / 发布页下拉用），按最近更新排前面 */
+    void fetchMyCollections(std::function<void(const QVector<ForumCollectionInfo> &)> onOk,
+                            FailHandler onFail = nullptr);
+
+    /** 一个合集的详情：合集信息 + 合集里的作品（按作者发布顺序） */
+    void fetchCollection(int collectionId,
+                         std::function<void(const ForumCollectionInfo &,
+                                            const QVector<ForumThreadInfo> &)> onOk,
+                         FailHandler onFail = nullptr);
+
+    void createCollection(const QString &title, const QString &summary,
+                          std::function<void(const ForumCollectionInfo &)> onOk,
+                          FailHandler onFail = nullptr);
+
+    /** 改合集标题 / 简介（title 传空 = 不改标题；summary 传空 = 清空简介） */
+    void updateCollection(int collectionId, const QString &title, const QString &summary,
+                          std::function<void(const ForumCollectionInfo &)> onOk,
+                          FailHandler onFail = nullptr);
+
+    /** 删合集：作品本身不删，只是从合集里退出来 */
+    void deleteCollection(int collectionId, std::function<void()> onOk,
+                          FailHandler onFail = nullptr);
+
+    /**
+     * @brief 把作品移进 / 移出合集
+     * @param collectionId > 0 挂到该合集，0 = 移出合集
+     * @param newTitle     非空时顺手新建一个合集再挂上去（此时忽略 collectionId）
+     */
+    void setThreadCollection(int threadId, int collectionId, const QString &newTitle,
+                             std::function<void()> onOk, FailHandler onFail = nullptr);
 
     /** 采纳某一层回答：赏金当场发给那一层的作者（只有提问者 / 管理员能调） */
     void acceptQuestionAnswer(int threadId, int postId, std::function<void()> onOk,
                               FailHandler onFail = nullptr);
+
+    // ── 资源分享（模组 / 资源包 / 光影包 / 数据包：发布、列表、详情、版本） ──
+
+    /**
+     * @brief 搜索 / 浏览方块盒子资源（启动器「在线资源 → 方块盒子源」用）
+     * @param kind        mod / resourcepack / shader / datapack，空 = 不限
+     * @param gameVersion 游戏版本筛选（可空）
+     * @param loader      加载器筛选（可空，仅模组有意义）
+     * @param sort        latest / updated / downloads / name
+     */
+    void searchForumResources(const QString &query, const QString &kind,
+                              const QString &gameVersion, const QString &loader,
+                              const QString &sort, int page, int perPage,
+                              std::function<void(const QVector<ForumResourceInfo> &,
+                                                 const ForumPagination &)> onOk,
+                              FailHandler onFail = nullptr);
+
+    /** 取一个论坛资源的完整详情（含全部版本与下载地址） */
+    void fetchForumResource(int resourceId,
+                            std::function<void(const ForumResourceInfo &)> onOk,
+                            FailHandler onFail = nullptr);
+
+    /** 上传一个资源文件（模组 .jar，资源包 / 光影包 / 数据包 .zip）；kind 决定服务端校验 */
+    void uploadResourceFile(const QString &kind, const QString &filePath,
+                            std::function<void(int percent)> onProgress,
+                            std::function<void(const ForumResourceUpload &)> onOk,
+                            FailHandler onFail = nullptr);
+
+    /** 发布一个资源帖（固定发到「资源分享」板块，服务端绑定文件与第一个版本） */
+    void createResourceThread(const ForumResourcePublishRequest &request,
+                              std::function<void(int threadId)> onOk,
+                              FailHandler onFail = nullptr);
+
+    /** 作者给已发布的资源补一个新版本（先上传拿 uploadId，再落到版本表） */
+    void addResourceVersion(int resourceId, int uploadId,
+                            const ForumResourceVersionInfo &version,
+                            std::function<void(const ForumResourceVersionInfo &)> onOk,
+                            FailHandler onFail = nullptr);
 
     // ── 插件帖（发帖人上传插件包；下载匿名可用，门禁在人机验证层） ──
 
@@ -743,7 +945,7 @@ public:
                        std::function<void(const QVector<ForumComment> &, const ForumPagination &)> onOk,
                        FailHandler onFail = nullptr);
 
-    /** 发表一条评论（需要登录 + 已通过入站答题） */
+    /** 发表一条评论（需要登录） */
     void postComment(int threadId, const QString &content,
                      std::function<void(const ForumComment &)> onOk, FailHandler onFail = nullptr);
 
@@ -816,10 +1018,13 @@ private:
     static ForumThreadInfo parseThreadInfo(const QJsonObject &object);
     static ForumPluginInfo parsePluginInfo(const QJsonObject &object);
     static ForumSchematicInfo parseSchematicInfo(const QJsonObject &object);
+    static ForumResourceInfo parseResourceInfo(const QJsonObject &object);
+    static ForumResourceVersionInfo parseResourceVersionInfo(const QJsonObject &object);
     static QVector<ForumSchematicFileInfo> parseSchematicFiles(const QJsonValue &value);
     static ForumAttachmentInfo parseAttachmentInfo(const QJsonObject &object);
     static ForumQuestionInfo parseQuestionInfo(const QJsonObject &object);
     static ForumNavigationInfo parseNavigationInfo(const QJsonObject &object);
+    static ForumCollectionInfo parseCollectionInfo(const QJsonObject &object);
     static ForumPost parsePost(const QJsonObject &object);
     static ForumComment parseComment(const QJsonObject &object);
     static ForumClaimInfo parseClaim(const QJsonObject &object);

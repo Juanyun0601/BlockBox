@@ -236,7 +236,15 @@ QString RuntimeDependencyManager::installRoot()
 QString RuntimeDependencyManager::installDirFor(const RuntimeDependency &dependency)
 {
     const QString kind = dependency.kind.trimmed().toLower();
-    const QString subDir = (kind == QLatin1String("runtime")) ? QStringLiteral("runtime") : QStringLiteral("java");
+    // java：Java 运行环境（启动器扫 Java 时会把每个子目录当候选运行时）
+    // graphics：图形层包（窗口层 + GL 翻译层 + LWJGL 原生库），单独放一个目录，
+    //           不和运行环境混在一起，删/换图形层不会碰到 JDK
+    // 其余：通用运行库
+    QString subDir = QStringLiteral("runtime");
+    if (kind == QLatin1String("java"))
+        subDir = QStringLiteral("java");
+    else if (kind == QLatin1String("graphics"))
+        subDir = QStringLiteral("graphics");
     QString id = dependency.id.trimmed();
     if (id.isEmpty())
         id = QStringLiteral("dependency");

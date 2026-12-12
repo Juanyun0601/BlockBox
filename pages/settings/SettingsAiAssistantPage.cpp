@@ -1044,6 +1044,13 @@ void SettingsPage::refreshAiDefaultModelCombo()
 
 void SettingsPage::setBrowserBridgeStatus(bool running, quint16 port, const QString &detail)
 {
+    // AI 助手页是懒创建的：状态先存下来，页面建好后再回填（见
+    // applyPendingServerStatuses），否则这里会悄悄丢掉运行状态
+    m_browserBridgeStatusKnown = true;
+    m_browserBridgeStatusRunning = running;
+    m_browserBridgeStatusPort = port;
+    m_browserBridgeStatusDetail = detail;
+
     if (!m_browserBridgeStatusLabel)
     {
         return;
@@ -1066,6 +1073,12 @@ void SettingsPage::setBrowserBridgeStatus(bool running, quint16 port, const QStr
 
 void SettingsPage::setMcpServerStatus(bool running, quint16 port, const QString &detail)
 {
+    // 同 setBrowserBridgeStatus：先存起来，AI 助手页建好后回填
+    m_mcpStatusKnown = true;
+    m_mcpStatusRunning = running;
+    m_mcpStatusPort = port;
+    m_mcpStatusDetail = detail;
+
     if (!m_mcpStatusLabel)
     {
         return;
@@ -1084,6 +1097,15 @@ void SettingsPage::setMcpServerStatus(bool running, quint16 port, const QString 
     {
         m_mcpStatusLabel->setText(tr("状态：未启动"));
     }
+}
+
+void SettingsPage::applyPendingServerStatuses()
+{
+    if (m_mcpStatusKnown)
+        setMcpServerStatus(m_mcpStatusRunning, m_mcpStatusPort, m_mcpStatusDetail);
+    if (m_browserBridgeStatusKnown)
+        setBrowserBridgeStatus(m_browserBridgeStatusRunning, m_browserBridgeStatusPort,
+                               m_browserBridgeStatusDetail);
 }
 
 void SettingsPage::refreshDshPluginCard()

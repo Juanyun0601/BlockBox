@@ -47,11 +47,12 @@ constexpr auto kServerSourceKey = "bb_server_nav_source";
 /** 瀑布流封面列表的视图偏好（每个页面只记「列表 / 瀑布流」） */
 constexpr auto kFlowViewKey = "forum_thread_flow";
 
-/** 封面类板块：教程 / 插件 / 投影 / 网站导航 / 服务器导航 */
+/** 封面类板块：教程 / 插件 / 投影 / 资源 / 网站导航 / 服务器导航 */
 bool isCoverBoardSlug(const QString &slug)
 {
     return slug == QLatin1String("tutorial-share") || slug == QLatin1String("plugin-share")
-           || slug == QLatin1String("schematic-share") || slug == QLatin1String("website-nav")
+           || slug == QLatin1String("schematic-share") || slug == QLatin1String("resource-share")
+           || slug == QLatin1String("website-nav")
            || slug == QLatin1String("server-nav");
 }
 
@@ -64,6 +65,8 @@ QString coverKindOf(const ForumThreadInfo &thread)
         return QStringLiteral("plugin");
     if (thread.schematic.isValid() || thread.boardSlug == QLatin1String("schematic-share"))
         return QStringLiteral("schematic");
+    if (thread.resource.isValid() || thread.boardSlug == QLatin1String("resource-share"))
+        return QStringLiteral("resource");
     if (thread.navigation.isServer() || thread.boardSlug == QLatin1String("server-nav"))
         return QStringLiteral("server");
     if (thread.navigation.isValid() || thread.boardSlug == QLatin1String("website-nav"))
@@ -80,6 +83,8 @@ QString coverGlyphOf(const QString &kind)
         return QObject::tr("插");
     if (kind == QLatin1String("schematic"))
         return QObject::tr("投");
+    if (kind == QLatin1String("resource"))
+        return QObject::tr("资");
     if (kind == QLatin1String("server"))
         return QObject::tr("服");
     if (kind == QLatin1String("website"))
@@ -984,9 +989,11 @@ QWidget *ForumThreadListPage::createThreadCoverCard(const ForumThreadInfo &threa
 
     // 计数行：插件 / 投影 / 教程 / 导航帖聊的是评论，其它帖是楼层回复
     const bool commentThread = thread.plugin.isValid() || thread.schematic.isValid()
-                               || thread.tutorial || thread.navigation.isValid()
+                               || thread.resource.isValid() || thread.tutorial
+                               || thread.navigation.isValid()
                                || thread.boardSlug == QLatin1String("plugin-share")
                                || thread.boardSlug == QLatin1String("schematic-share")
+                               || thread.boardSlug == QLatin1String("resource-share")
                                || thread.boardSlug == QLatin1String("website-nav")
                                || thread.boardSlug == QLatin1String("server-nav");
     auto *counts = new QLabel(
@@ -1616,9 +1623,11 @@ void ForumThreadListPage::appendThreadRows(const QVector<ForumThreadInfo> &threa
         // 右侧统计：插件 / 投影分享板块里的帖子、以及教程帖 / 导航帖讨论的是评论，不是楼层回复
         const bool resourceThread = thread.boardSlug == QLatin1String("plugin-share")
                                     || thread.boardSlug == QLatin1String("schematic-share")
+                                    || thread.boardSlug == QLatin1String("resource-share")
                                     || thread.boardSlug == QLatin1String("website-nav")
                                     || thread.boardSlug == QLatin1String("server-nav")
                                     || thread.plugin.isValid() || thread.schematic.isValid()
+                                    || thread.resource.isValid()
                                     || thread.tutorial || thread.navigation.isValid();
         auto *countsColumn = new QVBoxLayout();
         countsColumn->setSpacing(2);

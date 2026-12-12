@@ -7,6 +7,7 @@
 
 #include "ShimuPostDetailPage.h"
 
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
@@ -20,13 +21,12 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QStyle>
 #include <QUrl>
 #include <QVBoxLayout>
-#include <algorithm>
 
 #include "components/ForumKit.h"
 #include "components/NotificationManager.h"
+#include "components/SchematicDetailShell.h"
 #include "components/ScreenshotViewer.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/ForumImageStore.h"
@@ -37,7 +37,7 @@
 
 namespace {
 
-/** 拾木帖子的价格文案：免费不显示，付费分「已购买 / 未购买」（与列表页同款） */
+/** 拾木帖子的价格文案：免费不显示，付费分「已购买 / 未购买」 */
 QString priceText(const ShimuPostInfo &post)
 {
     if (!post.isPaid)
@@ -54,7 +54,7 @@ QStringList heroMetaBits(const ShimuPostInfo &post)
     if (!post.categoryName.trimmed().isEmpty())
         bits << post.categoryName.trimmed();
     bits << (post.authorName.trimmed().isEmpty() ? QObject::tr("作者未知")
-                                                 : post.authorName.trimmed());
+                                                 : QObject::tr("作者 %1").arg(post.authorName.trimmed()));
     if (!post.createTime.trimmed().isEmpty())
         bits << post.createTime.trimmed();
     return bits;
@@ -138,87 +138,16 @@ ShimuPostDetailPage::ShimuPostDetailPage(QWidget *parent)
 
 void ShimuPostDetailPage::buildUi()
 {
-    auto *mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
 
-    m_scroll = new QScrollArea(this);
-    m_scroll->setWidgetResizable(true);
-    m_scroll->setFrameShape(QFrame::NoFrame);
-    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scroll->setStyleSheet(QStringLiteral("QScrollArea{background:transparent;}"));
+    m_shell = new SchematicDetailShell(this);
+    layout->addWidget(m_shell, 1);
 
-    m_content = new QWidget(m_scroll);
-    m_content->setAttribute(Qt::WA_StyledBackground, false);
-    m_contentLayout = new QVBoxLayout(m_content);
-    m_contentLayout->setContentsMargins(6, 4, 6, 4);
-    m_contentLayout->setSpacing(10);
-
-    // ── 状态行 + 重试按钮（加载中 / 失败时显示） ──
-    m_statusLabel = ForumKit::makeMuted(m_content);
-    m_statusLabel->setAlignment(Qt::AlignCenter);
-    m_statusLabel->setWordWrap(true);
-    m_contentLayout->addWidget(m_statusLabel);
-
-    m_retryButton = new QPushButton(tr("重试"), m_content);
-    m_retryButton->setObjectName(QStringLiteral("modSearchBtn"));
-    m_retryButton->setFixedHeight(32);
-    m_retryButton->setFixedWidth(120);
-    m_retryButton->setCursor(Qt::PointingHandCursor);
-    connect(m_retryButton, &QPushButton::clicked, this, &ShimuPostDetailPage::loadDetail);
-    m_contentLayout->addWidget(m_retryButton, 0, Qt::AlignHCenter);
-    m_retryButton->hide();
-    m_statusLabel->hide();
-
-    // ── 头部卡（与论坛资源帖头部同款皮肤） ──
-    m_heroCard = ForumKit::makeCard(m_content, QStringLiteral("forumPluginHero"));
-    m_heroBody = new QVBoxLayout(m_heroCard);
-    m_heroBody->setContentsMargins(22, 22, 22, 20);
-    m_heroBody->setSpacing(10);
-    m_contentLayout->addWidget(m_heroCard);
-
-    // ── 介绍卡 ──
-    m_summaryCard = ForumKit::makeCard(m_content);
-    m_summaryBody = new QVBoxLayout(m_summaryCard);
-    m_summaryBody->setContentsMargins(18, 14, 18, 14);
-    m_summaryBody->setSpacing(8);
-    m_contentLayout->addWidget(m_summaryCard);
-
-    // ── 预览图卡 ──
-    m_imagesCard = ForumKit::makeCard(m_content);
-    m_imagesBody = new QVBoxLayout(m_imagesCard);
-    m_imagesBody->setContentsMargins(18, 14, 18, 14);
-    m_imagesBody->setSpacing(10);
-    m_contentLayout->addWidget(m_imagesCard);
-
-    // ── 投影文件卡 ──
-    m_filesCard = ForumKit::makeCard(m_content);
-    m_filesBody = new QVBoxLayout(m_filesCard);
-    m_filesBody->setContentsMargins(18, 14, 18, 14);
-    m_filesBody->setSpacing(8);
-    m_contentLayout->addWidget(m_filesCard);
-
-    // ── 底部：浏览器原帖入口 ──
-    auto *webButton = new QPushButton(tr("在浏览器打开原帖"), m_content);
-    webButton->setObjectName(QStringLiteral("modSearchBtn"));
-    webButton->setFixedHeight(36);
-    webButton->setCursor(Qt::PointingHandCursor);
-    webButton->setIcon(IconHelper::loadColoredIcon(
-        QStringLiteral(":/Images/Icons/external_link.svg"),
-        QColor(ThemeManager::instance()->currentThemeColor()), 16));
-    webButton->setIconSize(QSize(16, 16));
-    connect(webButton, &QPushButton::clicked, this, &ShimuPostDetailPage::openWebPost);
-    m_contentLayout->addWidget(webButton);
-
-    m_contentLayout->addStretch(1);
-
-    m_heroCard->hide();
-    m_summaryCard->hide();
-    m_imagesCard->hide();
-    m_filesCard->hide();
-
-    m_scroll->setWidget(m_content);
-    mainLayout->addWidget(m_scroll, 1);
+    // 详情拉取失败时状态行里给一个「重试」链接
+    connect(m_shell->statusLabel(), &QLabel::linkActivated, this,
+            [this](const QString &) { loadDetail(); });
 }
 
 void ShimuPostDetailPage::clearContent()
@@ -226,23 +155,20 @@ void ShimuPostDetailPage::clearContent()
     m_post = ShimuPostInfo();
     m_postLoaded = false;
     m_loading = false;
+    m_railStatus = nullptr;
     m_imageCache.clear();
     m_imageLabels.clear();
-    m_statusLabel->hide();
-    m_retryButton->hide();
-    m_heroCard->hide();
-    m_summaryCard->hide();
-    m_imagesCard->hide();
-    m_filesCard->hide();
+    m_shell->clearSections();
+    m_shell->clearStatus();
 }
 
 void ShimuPostDetailPage::openPost(const ShimuPostInfo &post)
 {
     m_post = post;
     m_postLoaded = false;
+    m_railStatus = nullptr;
     m_imageCache.clear();
     m_imageLabels.clear();
-    m_retryButton->hide();
 
     // 列表带来的数据先上屏，详情接口回来后再补齐文件清单与预览图
     renderPost();
@@ -257,8 +183,7 @@ void ShimuPostDetailPage::loadDetail()
     // 换帖时旧请求回来直接丢掉，避免把上一帖的文件清单混进来
     const int generation = ++m_loadGeneration;
     m_loading = true;
-    m_statusLabel->setText(tr("正在加载帖子详情…"));
-    m_statusLabel->show();
+    m_shell->setStatus(tr("正在加载帖子详情…"));
 
     ShimuProjectionApi::instance()->fetchPost(
         m_post.postId,
@@ -271,117 +196,230 @@ void ShimuPostDetailPage::loadDetail()
             m_imageCache.clear();
             m_imageLabels.clear();
             renderPost();
-            m_statusLabel->hide();
+            m_shell->clearStatus();
         },
         [this, generation](const QString &message, int) {
             if (generation != m_loadGeneration)
                 return;
             m_loading = false;
-            setStatus(tr("详情加载失败：%1").arg(message), true);
-            m_retryButton->show();
+            m_shell->setStatus(
+                tr("详情加载失败：%1<br>点<a href=\"retry\">这里</a>重试").arg(message), true);
         });
 }
 
 void ShimuPostDetailPage::renderPost()
 {
-    ForumKit::clearLayout(m_heroBody);
-    ForumKit::clearLayout(m_summaryBody);
-    ForumKit::clearLayout(m_imagesBody);
-    ForumKit::clearLayout(m_filesBody);
     m_imageLabels.clear();
+    m_imageCache.clear();
+    m_railStatus = nullptr;
+    m_shell->clearSections();
 
     if (!m_post.isValid())
         return;
 
     renderHero();
-    renderSummary();
-    renderImages();
-    renderFiles();
-
-    m_heroCard->setVisible(m_heroBody->count() > 0);
-    m_summaryCard->setVisible(m_summaryBody->count() > 0);
-    m_imagesCard->setVisible(m_imagesBody->count() > 0);
-    m_filesCard->setVisible(m_filesBody->count() > 0);
+    renderRail();
+    renderMain();
+    m_shell->setHeroVisible(true);
 }
 
 void ShimuPostDetailPage::renderHero()
 {
-    // ── 徽章行：来源 + 精华 / 置顶 ──
-    auto *flagsRow = new QHBoxLayout();
-    flagsRow->setSpacing(6);
-    flagsRow->addWidget(ForumKit::makeBadge(m_heroCard, tr("拾木空间")));
-    if (m_post.isTop)
-        flagsRow->addWidget(ForumKit::makeBadge(m_heroCard, tr("置顶")));
-    if (m_post.isFeatured)
-        flagsRow->addWidget(ForumKit::makeBadge(m_heroCard, tr("精华")));
-    flagsRow->addStretch(1);
-    m_heroBody->addLayout(flagsRow);
+    QWidget *hero = m_shell->heroCard();
+    const QString title = m_post.title.trimmed().isEmpty() ? tr("未命名投影")
+                                                           : m_post.title.trimmed();
 
-    // ── 标题行：标题 + 付费价格徽章 ──
-    auto *titleRow = new QHBoxLayout();
-    titleRow->setSpacing(8);
-    auto *title = new QLabel(m_post.title.trimmed().isEmpty() ? tr("未命名投影")
-                                                              : m_post.title.trimmed(),
-                             m_heroCard);
-    title->setObjectName(QStringLiteral("forumPluginHeroTitle"));
-    title->setWordWrap(true);
-    title->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    titleRow->addWidget(title, 1);
+    // ── 徽章行：来源 + 置顶 / 精华 ──
+    auto *flags = m_shell->addHeroFlagsRow();
+    flags->addWidget(ForumKit::makeBadge(hero, tr("拾木空间")));
+    if (m_post.isTop)
+        flags->addWidget(ForumKit::makeBadge(hero, tr("置顶")));
+    if (m_post.isFeatured)
+        flags->addWidget(ForumKit::makeBadge(hero, tr("精华")));
     if (!priceText(m_post).isEmpty())
     {
         // 已购买是普通徽章；没买的把价格标红，提醒先去原帖购买
-        titleRow->addWidget(ForumKit::makeBadge(m_heroCard, priceText(m_post),
-                                                !m_post.purchased),
-                            0, Qt::AlignTop);
+        flags->addWidget(
+            ForumKit::makeBadge(hero, priceText(m_post), !m_post.purchased));
     }
-    m_heroBody->addLayout(titleRow);
+    flags->addStretch(1);
 
-    // ── 元信息行：分类 · 作者 · 发布时间 ──
-    auto *meta = new QLabel(heroMetaBits(m_post).join(QStringLiteral(" · ")), m_heroCard);
+    // ── 标题 ──
+    auto *titleLabel = new QLabel(title, hero);
+    titleLabel->setObjectName(QStringLiteral("forumPluginHeroTitle"));
+    titleLabel->setWordWrap(true);
+    titleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_shell->heroBody()->addWidget(titleLabel);
+
+    // ── 副标题：挂了几个投影文件 / 总大小 ──
+    if (!m_post.files.isEmpty())
+    {
+        QStringList subBits;
+        subBits << tr("%1 个投影文件").arg(m_post.files.size());
+        if (m_post.totalSize() > 0)
+            subBits << ForumKit::humanFileSize(m_post.totalSize());
+        auto *sub = new QLabel(subBits.join(QStringLiteral("  ·  ")), hero);
+        sub->setObjectName(QStringLiteral("forumPluginHeroSub"));
+        sub->setWordWrap(true);
+        m_shell->heroBody()->addWidget(sub);
+    }
+
+    // ── 元信息：分类 · 作者 · 时间 ──
+    auto *meta = new QLabel(heroMetaBits(m_post).join(QStringLiteral(" · ")), hero);
     meta->setObjectName(QStringLiteral("forumPluginHeroMeta"));
     meta->setWordWrap(true);
-    m_heroBody->addWidget(meta);
+    m_shell->heroBody()->addWidget(meta);
 
     // ── 统计行：浏览 / 点赞 / 评论 / 收藏 ──
-    auto *stats = new QLabel(heroStatsText(m_post), m_heroCard);
-    stats->setObjectName(QStringLiteral("forumPluginHeroMeta"));
+    auto *stats = new QLabel(heroStatsText(m_post), hero);
+    stats->setObjectName(QStringLiteral("forumPluginHint"));
     stats->setWordWrap(true);
-    m_heroBody->addWidget(stats);
+    m_shell->heroBody()->addWidget(stats);
 }
 
-void ShimuPostDetailPage::renderSummary()
+void ShimuPostDetailPage::renderRail()
 {
+    // ── 「下载」小节：和方块盒子投影帖详情页同一个位置、同一个主按钮 ──
+    QFrame *downloadSection = m_shell->addRailSection(tr("下载"));
+    auto *downloadLayout = qobject_cast<QVBoxLayout *>(downloadSection->layout());
+    if (!downloadLayout)
+        return;
+
+    if (m_post.files.isEmpty())
+    {
+        auto *hint = new QLabel(m_loading ? tr("正在取回文件清单…")
+                                          : tr("这条帖子里没有可下载的投影文件"),
+                                downloadSection);
+        hint->setObjectName(QStringLiteral("forumPluginHint"));
+        hint->setWordWrap(true);
+        downloadLayout->addWidget(hint);
+    }
+    else
+    {
+        // 一帖挂了好几份（主世界 / 下界…）：先挑版本再下载
+        QComboBox *versionCombo = nullptr;
+        if (m_post.files.size() > 1)
+        {
+            versionCombo = new QComboBox(downloadSection);
+            versionCombo->setObjectName(QStringLiteral("forumField"));
+            versionCombo->setToolTip(tr("挑要下载的版本：主世界 / 下界等各是一份投影"));
+            for (int i = 0; i < m_post.files.size(); ++i)
+            {
+                const ShimuFileInfo &file = m_post.files.at(i);
+                versionCombo->addItem(
+                    tr("%1 · %2").arg(file.name, ForumKit::humanFileSize(file.size)), i);
+            }
+            downloadLayout->addWidget(versionCombo);
+        }
+
+        const bool paidLocked = m_post.isPaid && !m_post.purchased;
+        auto *downloadButton = new QPushButton(
+            paidLocked ? tr("购买后下载")
+                       : (versionCombo ? tr("下载选中的版本") : tr("下载投影")),
+            downloadSection);
+        downloadButton->setObjectName(QStringLiteral("forumPluginInstallBtn"));
+        downloadButton->setCursor(Qt::PointingHandCursor);
+        downloadButton->setMinimumHeight(42);
+        downloadButton->setIcon(IconHelper::loadColoredIcon(
+            QStringLiteral(":/Images/Icons/download.svg"), QColor(QStringLiteral("#ffffff")), 18));
+        downloadButton->setIconSize(QSize(18, 18));
+        connect(downloadButton, &QPushButton::clicked, this, [this, versionCombo]() {
+            const int index = versionCombo ? versionCombo->currentData().toInt() : 0;
+            if (index < 0 || index >= m_post.files.size())
+                return;
+            downloadFile(m_post.files.at(index));
+        });
+        downloadLayout->addWidget(downloadButton);
+    }
+
+    auto *openButton = new QPushButton(tr("在浏览器打开原帖"), downloadSection);
+    openButton->setObjectName(QStringLiteral("forumSchematicPreviewBtn"));
+    openButton->setCursor(Qt::PointingHandCursor);
+    openButton->setMinimumHeight(36);
+    openButton->setIcon(IconHelper::loadColoredIcon(
+        QStringLiteral(":/Images/Icons/external_link.svg"),
+        QColor(ThemeManager::instance()->currentThemeColor()), 16));
+    openButton->setIconSize(QSize(16, 16));
+    connect(openButton, &QPushButton::clicked, this, &ShimuPostDetailPage::openWebPost);
+    downloadLayout->addWidget(openButton);
+
+    auto *hint = new QLabel(tr("下载会直接存进当前实例的 schematics 文件夹，Litematica 就能加载；"
+                              "还没选实例时会先让你挑保存位置"),
+                            downloadSection);
+    hint->setObjectName(QStringLiteral("forumPluginHint"));
+    hint->setWordWrap(true);
+    downloadLayout->addWidget(hint);
+
+    m_railStatus = new QLabel(downloadSection);
+    m_railStatus->setObjectName(QStringLiteral("forumPluginStatus"));
+    m_railStatus->setWordWrap(true);
+    m_railStatus->hide();
+    downloadLayout->addWidget(m_railStatus);
+
+    // ── 「帖子信息」小节 ──
+    QFrame *infoSection = m_shell->addRailSection(tr("帖子信息"));
+    m_shell->addRailKeyValue(infoSection, tr("作者"),
+                             m_post.authorName.isEmpty() ? tr("未知") : m_post.authorName);
+    m_shell->addRailKeyValue(infoSection, tr("分类"), m_post.categoryName);
+    m_shell->addRailKeyValue(infoSection, tr("发布"), m_post.createTime.left(10));
+    m_shell->addRailKeyValue(infoSection, tr("浏览"), tr("%1 次").arg(qMax(0, m_post.viewCount)));
+    m_shell->addRailKeyValue(infoSection, tr("点赞"), tr("%1 次").arg(qMax(0, m_post.likeCount)));
+    m_shell->addRailKeyValue(infoSection, tr("评论"), tr("%1 条").arg(qMax(0, m_post.commentCount)));
+    m_shell->addRailKeyValue(infoSection, tr("收藏"), tr("%1 次").arg(qMax(0, m_post.collectCount)));
+    m_shell->addRailKeyValue(infoSection, tr("价格"), priceText(m_post));
+
+    // 左栏内容比右栏短时，卡片保持自己的高度，不被拉长
+    m_shell->railLayout()->addStretch(1);
+}
+
+void ShimuPostDetailPage::renderMain()
+{
+    if (!m_post.imageUrls.isEmpty())
+    {
+        m_shell->addSectionTitle(tr("展示图"));
+        appendImages(m_post.imageUrls);
+    }
+
+    m_shell->addSectionTitle(tr("详细信息"));
+    QFrame *card = m_shell->addBodyCard();
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(20, 16, 20, 18);
+    cardLayout->setSpacing(0);
+
     const QString summary = m_post.summary.trimmed();
     if (summary.isEmpty())
-        return;
+    {
+        auto *empty = new QLabel(tr("这条帖子没有写文字介绍，去原帖看看作者怎么说。"), card);
+        empty->setObjectName(QStringLiteral("forumPluginHint"));
+        empty->setWordWrap(true);
+        cardLayout->addWidget(empty);
+    }
+    else
+    {
+        auto *body = new QLabel(summary, card);
+        body->setWordWrap(true);
+        body->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        cardLayout->addWidget(body);
+    }
 
-    auto *sectionTitle = ForumKit::makeSectionTitle(m_summaryCard, tr("介绍"));
-    m_summaryBody->addWidget(sectionTitle);
-
-    auto *body = new QLabel(summary, m_summaryCard);
-    body->setWordWrap(true);
-    body->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_summaryBody->addWidget(body);
+    // 右栏内容比左栏短时同样别把最后一张卡拉长
+    m_shell->mainLayout()->addStretch(1);
 }
 
-void ShimuPostDetailPage::renderImages()
+void ShimuPostDetailPage::appendImages(const QStringList &urls)
 {
-    const QStringList urls = m_post.imageUrls;
-    if (urls.isEmpty())
-        return;
+    QFrame *card = m_shell->addBodyCard();
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(14, 14, 14, 12);
+    cardLayout->setSpacing(10);
 
-    auto *sectionTitle =
-        ForumKit::makeSectionTitle(m_imagesCard, tr("预览图"));
-    m_imagesBody->addWidget(sectionTitle);
-
-    m_imageCache.clear();
-    m_imageCache.resize(urls.size());   // 默认空图占位，加载完逐张回填
+    m_imageCache.fill(QImage(), urls.size());
 
     // 图片异步加载：同一张图所有等待者一起回调（ForumImageStore 自带去重与缓存）
     for (int i = 0; i < urls.size(); ++i)
     {
-        auto *label = new PreviewImageLabel(m_imagesCard);
-        m_imagesBody->addWidget(label);
+        auto *label = new PreviewImageLabel(card);
+        cardLayout->addWidget(label);
         m_imageLabels.append(label);
         label->installEventFilter(this);
 
@@ -395,74 +433,17 @@ void ShimuPostDetailPage::renderImages()
         });
     }
 
-    auto *hint = ForumKit::makeMuted(m_imagesCard, tr("点击图片可以放大翻看"));
-    m_imagesBody->addWidget(hint);
+    auto *hint = new QLabel(tr("点击图片可以放大翻看"), card);
+    hint->setObjectName(QStringLiteral("forumPluginHint"));
+    cardLayout->addWidget(hint);
 }
 
-void ShimuPostDetailPage::renderFiles()
+void ShimuPostDetailPage::setRailStatus(const QString &text, bool error)
 {
-    if (m_post.files.isEmpty())
+    if (!m_railStatus)
         return;
-
-    auto *sectionTitle = ForumKit::makeSectionTitle(m_filesCard, tr("投影文件"));
-    m_filesBody->addWidget(sectionTitle);
-
-    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
-    for (const ShimuFileInfo &file : m_post.files)
-    {
-        auto *row = new QWidget(m_filesCard);
-        auto *rowLayout = new QHBoxLayout(row);
-        rowLayout->setContentsMargins(0, 4, 0, 4);
-        rowLayout->setSpacing(10);
-
-        auto *icon = new QLabel(row);
-        icon->setFixedSize(28, 28);
-        icon->setAlignment(Qt::AlignCenter);
-        icon->setText(QStringLiteral("📄"));
-        rowLayout->addWidget(icon);
-
-        auto *nameColumn = new QVBoxLayout();
-        nameColumn->setContentsMargins(0, 0, 0, 0);
-        nameColumn->setSpacing(2);
-        auto *name = ForumKit::makeElided(row, file.name);
-        name->setObjectName(QStringLiteral("modCardName"));
-        name->setToolTip(file.name);
-        nameColumn->addWidget(name);
-        QStringList bits;
-        if (file.size > 0)
-            bits << ForumKit::humanFileSize(file.size);
-        if (!file.tag.trimmed().isEmpty())
-            bits << file.tag.trimmed();
-        if (!bits.isEmpty())
-            nameColumn->addWidget(ForumKit::makeMuted(row, bits.join(QStringLiteral(" · "))));
-        rowLayout->addLayout(nameColumn, 1);
-
-        auto *downloadButton = new QPushButton(tr("下载"), row);
-        downloadButton->setObjectName(QStringLiteral("modSearchBtn"));
-        downloadButton->setFixedHeight(30);
-        downloadButton->setFixedWidth(84);
-        downloadButton->setCursor(Qt::PointingHandCursor);
-        downloadButton->setIcon(IconHelper::loadColoredIcon(
-            QStringLiteral(":/Images/Icons/download.svg"), themeColor, 14));
-        downloadButton->setIconSize(QSize(14, 14));
-        downloadButton->setToolTip(file.name);
-        const ShimuFileInfo fileCopy = file;
-        connect(downloadButton, &QPushButton::clicked, this,
-                [this, fileCopy]() { downloadFile(fileCopy); });
-        rowLayout->addWidget(downloadButton, 0, Qt::AlignVCenter);
-
-        m_filesBody->addWidget(row);
-    }
-
-    if (m_post.files.size() > 1)
-        m_filesBody->addWidget(
-            ForumKit::makeMuted(m_filesCard, tr("一帖挂了多份投影，挑需要的下载")));
-}
-
-void ShimuPostDetailPage::setStatus(const QString &text, bool error)
-{
-    m_statusLabel->setText(text);
-    m_statusLabel->show();
+    m_railStatus->setText(text);
+    m_railStatus->show();
     if (error)
         NotificationManager::showError(this, text);
 }
@@ -481,7 +462,7 @@ void ShimuPostDetailPage::downloadFile(const ShimuFileInfo &file)
     {
         const QString message = tr("这份投影是付费内容（¥%1），要先去拾木空间买过才能下载。")
                                     .arg(QString::number(m_post.payAmount, 'f', 2));
-        setStatus(message);
+        setRailStatus(message);
         NotificationManager::showInfo(this, message);
         QDesktopServices::openUrl(QUrl(ShimuProjectionApi::webUrlFor(m_post)));
         return;
@@ -502,7 +483,7 @@ void ShimuPostDetailPage::downloadFile(const ShimuFileInfo &file)
         }
         if (!QDir().mkpath(dirPath))
         {
-            setStatus(tr("实例的 schematics 文件夹建不出来，检查一下实例目录"), true);
+            setRailStatus(tr("实例的 schematics 文件夹建不出来，检查一下实例目录"), true);
             return;
         }
         targetPath = SchematicDownloadTarget::uniquePath(dirPath, targetName);
@@ -512,7 +493,7 @@ void ShimuPostDetailPage::downloadFile(const ShimuFileInfo &file)
         targetPath = QFileDialog::getSaveFileName(window(), tr("保存投影文件"), targetName);
         if (targetPath.isEmpty())
         {
-            setStatus(tr("已取消保存"));
+            setRailStatus(tr("已取消保存"));
             return;
         }
     }
@@ -542,6 +523,7 @@ void ShimuPostDetailPage::downloadFile(const ShimuFileInfo &file)
         [this, taskId, targetPath]() {
             DownloadTaskManager::instance()->updateTaskStatus(
                 taskId, DownloadTaskStatus::Completed, tr("已保存"));
+            setRailStatus(tr("「%1」已保存").arg(QFileInfo(targetPath).fileName()));
             NotificationManager::showSuccess(
                 this, tr("「%1」已保存").arg(QFileInfo(targetPath).fileName()));
             emit projectionSaved();
@@ -549,14 +531,15 @@ void ShimuPostDetailPage::downloadFile(const ShimuFileInfo &file)
         [this, taskId](const QString &message, int httpStatus) {
             DownloadTaskManager::instance()->updateTaskStatus(
                 taskId, DownloadTaskStatus::Failed, message);
-            setStatus(message, true);
+            setRailStatus(message, true);
             if (httpStatus == 401)
                 emit loginRequested();
         },
         [this, taskId]() {
             DownloadTaskManager::instance()->updateTaskStatus(taskId,
                                                               DownloadTaskStatus::Cancelled);
-            m_statusLabel->hide();
+            if (m_railStatus)
+                m_railStatus->hide();
         });
     if (downloadId.isEmpty())
         return; // 同步就失败了：fail 回调已经把任务标成失败并给出原因

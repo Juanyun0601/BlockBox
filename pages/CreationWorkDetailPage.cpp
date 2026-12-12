@@ -7,6 +7,7 @@
 
 #include "CreationWorkDetailPage.h"
 
+#include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
 #include <QFileDialog>
@@ -85,6 +86,23 @@ void CreationWorkDetailPage::buildUi()
 
     m_metaLabel = ForumKit::makeMuted(headerCard);
     headerLayout->addWidget(m_metaLabel);
+
+    // ── 所属合集：显示现在归在哪个合集，旁边给一个改合集的入口 ──
+    auto *collectionRow = new QHBoxLayout();
+    collectionRow->setContentsMargins(0, 0, 0, 0);
+    collectionRow->setSpacing(8);
+    m_collectionLabel = new QLabel(headerCard);
+    m_collectionLabel->setObjectName(QStringLiteral("forumMuted"));
+    m_collectionLabel->setWordWrap(true);
+    collectionRow->addWidget(m_collectionLabel, 1);
+    m_collectionButton = new QPushButton(tr("改合集"), headerCard);
+    m_collectionButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_collectionButton->setCursor(Qt::PointingHandCursor);
+    m_collectionButton->setFixedHeight(26);
+    connect(m_collectionButton, &QPushButton::clicked, this,
+            &CreationWorkDetailPage::changeCollection);
+    collectionRow->addWidget(m_collectionButton);
+    headerLayout->addLayout(collectionRow);
     layout->addWidget(headerCard);
 
     // ── 数据卡 ──
@@ -244,6 +262,15 @@ void CreationWorkDetailPage::renderWork()
     if (m_thread.lastPostAt > 0)
         metaParts << tr("最后回复 %1").arg(ForumKit::relativeTime(m_thread.lastPostAt));
     m_metaLabel->setText(metaParts.join(QStringLiteral(" · ")));
+
+    // 合集：进了合集就显示名字，没进就提示可以归档
+    if (m_collectionLabel)
+    {
+        m_collectionLabel->setText(
+            m_thread.inCollection()
+                ? tr("所属合集：%1").arg(m_thread.collectionTitle)
+                : tr("所属合集：没有加入合集（同一系列的作品可以归到一起）"));
+    }
 
     m_statViews->setText(QString::number(m_thread.views));
     m_statReplies->setText(QString::number(m_thread.replies));
@@ -439,6 +466,97 @@ void CreationWorkDetailPage::deleteWork()
         },
         [this](const QString &message, int) {
             NotificationManager::showError(this, message);
+        });
+}
+
+void CreationWorkDetailPage::changeCollection()
+{
+    if (m_thread.id <= 0 || m_uploading)
+        return;
+
+    // 先拉一次合集清单：弹窗里的下拉就是它，拉不到就别让用户白填
+    setStatus(tr("正在加载合集…"));
+    const int threadId = m_thread.id;
+    ForumContentService::instance()->fetchMyCollections(
+        [this, threadId](const QVector<ForumCollectionInfo> &collections) {
+            if (threadId != m_thread.id)
+                return;
+            setStatus(QString());
+
+            QDialog dialog(this);
+            dialog.setWindowTitle(tr("改合集"));
+            dialog.setMinimumWidth(400);
+            auto *layout = new QVBoxLayout(&dialog);
+            layout->addWidget(
+                new QLabel(tr("把作品归到某个合集；选「不加入合集」就把作品移出来"), &dialog));
+
+            auto *combo = new QComboBox(&dialog);
+            combo->addItem(tr("不加入合集"), 0);
+            for (const ForumCollectionInfo &collection : collections)
+                combo->addItem(
+                    tr("%1（%2 个作品）").arg(collection.title).arg(collection.threadCount),
+                    collection.id);
+            combo->addItem(tr("＋ 新建合集…"), -1);
+            const int currentIndex = combo->findData(m_thread.collectionId);
+            combo->setCurrentIndex(currentIndex >= 0 ? currentIndex : 0);
+            layout->addWidget(combo);
+
+            auto *titleEdit = new QLineEdit(&dialog);
+            titleEdit->setMaxLength(30);
+            titleEdit->setPlaceholderText(tr("新合集的名字，如「红石教程系列」"));
+            titleEdit->setVisible(false);
+            layout->addWidget(titleEdit);
+            connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+                    [combo, titleEdit](int) {
+                        const bool creating = combo->currentData().toInt() == -1;
+                        titleEdit->setVisible(creating);
+                        if (creating)
+                            titleEdit->setFocus();
+                    });
+
+            auto *buttons = new QHBoxLayout();
+            buttons->addStretch(1);
+            auto *cancel = new QPushButton(tr("取消"), &dialog);
+            auto *save = new QPushButton(tr("保存"), &dialog);
+            save->setObjectName(QStringLiteral("forumPrimaryButton"));
+            buttons->addWidget(cancel);
+            buttons->addWidget(save);
+            layout->addLayout(buttons);
+            connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+            connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
+
+            if (dialog.exec() != QDialog::Accepted)
+                return;
+
+            const int picked = combo->currentData().toInt();
+            const QString newTitle = titleEdit->text().trimmed();
+            if (picked == -1 && newTitle.size() < 2)
+            {
+                NotificationManager::showInfo(this, tr("新合集的名字至少要 2 个字"));
+                return;
+            }
+            if ((picked == 0 && !m_thread.inCollection())
+                || (picked > 0 && picked == m_thread.collectionId))
+            {
+                NotificationManager::showInfo(this, tr("作品已经在这里了，不用再改"));
+                return;
+            }
+
+            setStatus(tr("正在保存合集…"));
+            ForumContentService::instance()->setThreadCollection(
+                m_thread.id, picked, picked == -1 ? newTitle : QString(),
+                [this]() {
+                    setStatus(QString());
+                    NotificationManager::showSuccess(this, tr("合集已更新"));
+                    loadContent();
+                    emit workChanged();
+                },
+                [this](const QString &message, int) {
+                    setStatus(tr("保存失败：%1").arg(message), true);
+                });
+        },
+        [this](const QString &message, int) {
+            setStatus(tr("合集加载失败：%1").arg(message), true);
         });
 }
 

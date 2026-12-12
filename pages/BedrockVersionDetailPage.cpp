@@ -9,20 +9,78 @@
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSharedPointer>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QFileDialog>
+
+#include <algorithm>
+
 #include "components/AppMessageBox.h"
+#include "components/CustomCheckBox.h"
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
+#include "utils/BedrockLauncher.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/MultiThreadDownloader.h"
 #include "utils/SettingsManager.h"
+#include "utils/bedrock/BedrockInstanceManager.h"
+
+namespace {
+// certutil 会把哈希按空格分组输出，逐行去掉空白后能识别出 32 位十六进制就是 MD5
+QString extractMd5FromCertUtil(const QString &output)
+{
+    static const QRegularExpression hexRe(QStringLiteral("^[0-9a-fA-F]{32}$"));
+    const QStringList lines = output.split(QRegularExpression(QStringLiteral("[\\r\\n]+")),
+                                          Qt::SkipEmptyParts);
+    for (QString line : lines) {
+        line.remove(QLatin1Char(' '));
+        line.remove(QLatin1Char('\t'));
+        if (hexRe.match(line).hasMatch())
+            return line.toLower();
+    }
+    return QString();
+}
+
+// Add-AppxPackage 的失败原因基本都是 HRESULT，这里翻译成用户能照做的一句话
+QString describeAppxFailure(const QString &output)
+{
+    if (output.contains(QLatin1String("0x80073CF3"), Qt::CaseInsensitive)
+        || output.contains(QLatin1String("0x80073D02"), Qt::CaseInsensitive)
+        || output.contains(QStringLiteral("依赖"))) {
+        return BedrockVersionDetailPage::tr("系统缺少运行库或游戏正在运行。请先在微软商店安装「应用安装程序 / "
+                           "Microsoft.VCLibs」等依赖，完全退出基岩版后重试。");
+    }
+    if (output.contains(QLatin1String("0x80073CFF"), Qt::CaseInsensitive)
+        || output.contains(QLatin1String("0x80073CF0"), Qt::CaseInsensitive)
+        || output.contains(QStringLiteral("无法打开包"))) {
+        return BedrockVersionDetailPage::tr("安装包文件不完整或已损坏。请删除该文件后重新下载。");
+    }
+    if (output.contains(QLatin1String("0x803F6107"), Qt::CaseInsensitive)
+        || output.contains(QStringLiteral("许可"))
+        || output.contains(QLatin1String("license"), Qt::CaseInsensitive)) {
+        return BedrockVersionDetailPage::tr("系统没有找到这个游戏的许可。请用已购买 Minecraft 的微软账号登录"
+                           "微软商店，在商店里点一次「获取 / 安装」后再回来重试。");
+    }
+    if (output.contains(QLatin1String("0x80073D0A"), Qt::CaseInsensitive)
+        || output.contains(QStringLiteral("开发人员"))) {
+        return BedrockVersionDetailPage::tr("需要在「设置 → 更新和安全 → 开发者选项」里打开开发人员模式后重试。");
+    }
+    return QString();
+}
+} // namespace
 
 BedrockVersionDetailPage::BedrockVersionDetailPage(QWidget *parent)
     : QWidget(parent)
@@ -30,6 +88,8 @@ BedrockVersionDetailPage::BedrockVersionDetailPage(QWidget *parent)
     , m_pendingOpenAfterFetch(false)
 {
     initUI();
+
+    m_probeNam = new QNetworkAccessManager(this);
 
     BedrockVersionService *service = BedrockVersionService::instance();
     connect(service, &BedrockVersionService::downloadLinksFetched,
@@ -127,6 +187,48 @@ void BedrockVersionDetailPage::initUI()
     pathLayout->addWidget(m_savePathCombo, 1);
     pathLayout->addWidget(m_addFolderBtn);
 
+    // ── 下载节点行：同一份安装包在多个 CDN 上都有，速度差很多 ──
+    QWidget *nodeWidget = new QWidget(this);
+    QHBoxLayout *nodeLayout = new QHBoxLayout(nodeWidget);
+    nodeLayout->setContentsMargins(0, 0, 0, 0);
+    nodeLayout->setSpacing(12);
+
+    QLabel *nodeTitle = new QLabel(tr("下载节点:"), nodeWidget);
+    nodeTitle->setObjectName("loaderSectionLabel");
+    m_nodeCombo = new QComboBox(nodeWidget);
+    m_nodeCombo->setObjectName("loaderPathCombo");
+    m_nodeCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_nodeCombo->setToolTip(tr("同一份安装包在多个下载节点上都有。选「自动」会先测一下各自速度，"
+                               "用最快的那条下载；也可以自己指定节点。"));
+
+    nodeLayout->addWidget(nodeTitle);
+    nodeLayout->addWidget(m_nodeCombo, 1);
+
+    // ── 自动安装开关：下完直接装，不用再点一次「是否安装」 ──
+    QWidget *autoWidget = new QWidget(this);
+    QHBoxLayout *autoLayout = new QHBoxLayout(autoWidget);
+    autoLayout->setContentsMargins(0, 0, 0, 0);
+    autoLayout->setSpacing(10);
+
+    m_autoInstallCheck = new CustomCheckBox(QString(), autoWidget);
+    QLabel *autoLabel = new QLabel(tr("下载完成后自动安装"), autoWidget);
+    QLabel *autoHint = new QLabel(tr("下载和完整性校验通过后直接开始安装，不再弹窗确认。"), autoWidget);
+    autoHint->setObjectName("hintLabel");
+
+    autoLayout->addWidget(m_autoInstallCheck);
+    autoLayout->addWidget(autoLabel);
+    autoLayout->addWidget(autoHint);
+    autoLayout->addStretch();
+
+    // 记住上次选择：默认开启（这个入口本来就是「一键装好」）
+    const bool autoInstall = SettingsManager::instance()
+                                 ->getProperty(QStringLiteral("bedrock/autoInstallAfterDownload"), true)
+                                 .toBool();
+    m_autoInstallCheck->setChecked(autoInstall);
+    connect(m_autoInstallCheck, &CustomCheckBox::toggled, this, [](bool checked) {
+        SettingsManager::instance()->setProperty(QStringLiteral("bedrock/autoInstallAfterDownload"), checked);
+    });
+
     // ── 进度 ──
     m_progressBar = new QProgressBar(this);
     m_progressBar->setRange(0, 100);
@@ -152,6 +254,8 @@ void BedrockVersionDetailPage::initUI()
     mainLayout->addWidget(detailPanel);
     mainLayout->addWidget(topBar);
     mainLayout->addWidget(pathWidget);
+    mainLayout->addWidget(nodeWidget);
+    mainLayout->addWidget(autoWidget);
     mainLayout->addWidget(m_progressBar);
     mainLayout->addWidget(m_progressLabel);
     mainLayout->addLayout(folderRow);
@@ -168,11 +272,24 @@ void BedrockVersionDetailPage::setVersionEntry(const BedrockVersionEntry &entry)
     m_progressLabel->clear();
     m_openFolderBtn->setVisible(false);
 
+    // 安装包多节点：同一份包在各 CDN 节点上都有，默认让用户选「自动测速」
+    m_attemptQueue.clear();
+    m_nodeCombo->blockSignals(true);
+    m_nodeCombo->clear();
+    m_nodeCombo->addItem(tr("自动（测速选最快的节点）"), QString());
+    for (const QString &mirror : entry.packageMirrors)
+        m_nodeCombo->addItem(BedrockVersionService::mirrorLabel(mirror), mirror);
+    m_nodeCombo->setCurrentIndex(0);
+    m_nodeCombo->blockSignals(false);
+    const bool hasMirrors = isMcappx() && !entry.packageMirrors.isEmpty();
+    m_nodeCombo->setEnabled(hasMirrors);
+
     // 默认文件名
     const QString arch = entry.packageArch.isEmpty() ? QStringLiteral("x64") : entry.packageArch;
     m_fileNameEdit->setText(QStringLiteral("Minecraft_Bedrock_%1_%2.msixvc")
                                 .arg(entry.version, arch));
     m_downloadBtn->setText(isMcappx() ? tr("下载并安装") : tr("打开网盘链接"));
+    m_downloadBtn->setEnabled(hasMirrors || !isMcappx());
 
     updateDetailInfo();
 
@@ -214,7 +331,7 @@ void BedrockVersionDetailPage::onDownloadClicked()
         return;
 
     if (isMcappx()) {
-        if (!m_entry.hasDirectPackage || m_entry.packageUrl.isEmpty()) {
+        if (m_entry.packageMirrors.isEmpty()) {
             NotificationManager::showInfo(this, tr("该版本暂未提供可直接下载的安装包。"));
             return;
         }
@@ -232,6 +349,9 @@ void BedrockVersionDetailPage::onDownloadClicked()
 
 void BedrockVersionDetailPage::startDownload()
 {
+    if (m_entry.packageMirrors.isEmpty())
+        return;
+
     const QString dir = saveDir();
     QDir d(dir);
     if (!d.exists())
@@ -243,29 +363,181 @@ void BedrockVersionDetailPage::startDownload()
     fileName.replace(QChar(' '), QChar('_'));
     const QString savePath = dir + QLatin1Char('/') + fileName;
 
+    m_pendingPackagePath = savePath;
+
     if (QFile::exists(savePath)) {
+        // 开了自动安装就直接校验安装，不再问一次
+        if (autoInstallEnabled()) {
+            m_progressLabel->setText(tr("安装包已存在，正在校验并自动安装..."));
+            verifyDownloadedPackage(savePath);
+            return;
+        }
         const auto ret = AppMessageBox::question(this, tr("文件已存在"),
             tr("下载文件已存在:\n%1\n\n是否直接安装该文件？").arg(savePath),
             AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::Yes);
         if (ret == AppMessageBox::Yes)
-            installPackage(savePath);
+            verifyDownloadedPackage(savePath);
         return;
     }
 
+    // 用户手动指定了节点：直接用它，其余节点留作失败后的后备
+    const QString chosenNode = m_nodeCombo->currentData().toString();
+    if (!chosenNode.isEmpty()) {
+        m_attemptQueue.clear();
+        m_attemptQueue << chosenNode;
+        for (const QString &mirror : m_entry.packageMirrors) {
+            if (mirror != chosenNode)
+                m_attemptQueue << mirror;
+        }
+        beginDownloadAttempt();
+        return;
+    }
+
+    // 自动：先给各节点测个速，挑最快的那条
+    probeNodeSpeeds();
+}
+
+void BedrockVersionDetailPage::probeNodeSpeeds()
+{
+    const QStringList mirrors = m_entry.packageMirrors;
+    if (mirrors.isEmpty())
+        return;
+
+    m_progressBar->setVisible(true);
+    m_progressBar->setRange(0, 0); // 忙碌指示
+    m_progressLabel->setText(tr("正在测试各下载节点的速度..."));
+    m_downloadBtn->setEnabled(false);
+
+    struct NodeProbe {
+        QString url;
+        double mbps = 0.0;
+        bool usable = false;
+    };
+
+    QSharedPointer<QList<NodeProbe>> results = QSharedPointer<QList<NodeProbe>>::create();
+    for (const QString &mirror : mirrors) {
+        NodeProbe probe;
+        probe.url = mirror;
+        results->append(probe);
+    }
+    QSharedPointer<int> pending = QSharedPointer<int>::create(mirrors.size());
+
+    // 每个节点拉 1 MB 看实际速度：慢节点会超时被中断，但收到的字节仍然算数
+    for (const QString &mirror : mirrors) {
+        QNetworkRequest request{QUrl(mirror)};
+        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBox/1.0"));
+        request.setRawHeader("Range", "bytes=0-1048575");
+        request.setTransferTimeout(6000);
+        QNetworkReply *reply = m_probeNam->get(request);
+        auto *timer = new QElapsedTimer;
+        timer->start();
+
+        connect(reply, &QNetworkReply::finished, this,
+            [this, reply, results, pending, mirror, timer, mirrors]() {
+                const qint64 elapsedMs = qMax<qint64>(1, timer->elapsed());
+                delete timer;
+
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const qint64 bytes = reply->readAll().size();
+                reply->deleteLater();
+
+                const double mbps = (bytes / (1024.0 * 1024.0)) / (elapsedMs / 1000.0);
+                for (NodeProbe &probe : *results) {
+                    if (probe.url == mirror) {
+                        probe.mbps = mbps;
+                        probe.usable = (status == 200 || status == 206) && bytes > 0;
+                        break;
+                    }
+                }
+
+                if (--(*pending) > 0)
+                    return;
+
+                QList<NodeProbe> ordered;
+                for (const NodeProbe &probe : *results) {
+                    if (probe.usable)
+                        ordered.append(probe);
+                }
+                std::sort(ordered.begin(), ordered.end(),
+                          [](const NodeProbe &a, const NodeProbe &b) { return a.mbps > b.mbps; });
+
+                m_attemptQueue.clear();
+                for (const NodeProbe &probe : ordered)
+                    m_attemptQueue << probe.url;
+                for (const QString &mirror : mirrors) {
+                    if (!m_attemptQueue.contains(mirror))
+                        m_attemptQueue << mirror; // 测速失败的节点放最后，仍给一次机会
+                }
+
+                // 把测到的速度写进节点下拉，用户能直接看出哪条快
+                for (int i = 1; i < m_nodeCombo->count(); ++i) {
+                    const QString url = m_nodeCombo->itemData(i).toString();
+                    QString text = BedrockVersionService::mirrorLabel(url);
+                    for (const NodeProbe &probe : *results) {
+                        if (probe.url != url)
+                            continue;
+                        text += probe.usable
+                            ? tr(" · %1 MB/s").arg(probe.mbps, 0, 'f', 1)
+                            : tr(" · 不可用");
+                        break;
+                    }
+                    m_nodeCombo->setItemText(i, text);
+                }
+
+                m_progressBar->setRange(0, 100);
+                m_progressBar->setValue(0);
+                if (ordered.isEmpty()) {
+                    // 测速全部失败（可能只是测速这一下被限流）：仍然按默认顺序直接试
+                    m_attemptQueue.clear();
+                    for (const QString &mirror : mirrors)
+                        m_attemptQueue << mirror;
+                    m_progressLabel->setText(tr("节点测速没成功，直接按默认节点尝试下载..."));
+                    beginDownloadAttempt();
+                    return;
+                }
+
+                m_progressLabel->setText(tr("已选中最快节点 %1（%2 MB/s），开始下载...")
+                                             .arg(BedrockVersionService::mirrorLabel(ordered.first().url))
+                                             .arg(ordered.first().mbps, 0, 'f', 1));
+                beginDownloadAttempt();
+            });
+    }
+}
+
+void BedrockVersionDetailPage::beginDownloadAttempt()
+{
+    if (m_attemptQueue.isEmpty())
+        return;
+    const QString packageUrl = m_attemptQueue.first();
+    const QString savePath = m_pendingPackagePath;
+
     DownloadTaskManager *mgr = DownloadTaskManager::instance();
-    m_activeTaskId = mgr->addTask(fileName, dir, m_entry.version,
-                                   QStringList() << QStringLiteral("bedrock"));
-    mgr->updateTaskStatus(m_activeTaskId, DownloadTaskStatus::Downloading, tr("连接中..."));
+    if (m_activeTaskId.isEmpty()) {
+        m_activeTaskId = mgr->addTask(QFileInfo(savePath).fileName(),
+                                      QFileInfo(savePath).absolutePath(),
+                                      m_entry.version, QStringList() << QStringLiteral("bedrock"));
+    }
+    if (!m_activeTaskId.isEmpty())
+        mgr->updateTaskStatus(m_activeTaskId, DownloadTaskStatus::Downloading, tr("连接中..."));
 
     m_downloader = new MultiThreadDownloader(this);
+    m_downloadTimer.start();
     connect(m_downloader, &MultiThreadDownloader::downloadProgress, this,
-        [this](const QString &, qint64 received, qint64 total) {
+        [this, nodeLabel = BedrockVersionService::mirrorLabel(packageUrl)](const QString &,
+                                                                          qint64 received,
+                                                                          qint64 total) {
             if (total > 0) {
                 const int pct = static_cast<int>((received * 100) / total);
+                const double secs = m_downloadTimer.elapsed() / 1000.0;
+                const double mbps = secs > 0.5 ? (received / (1024.0 * 1024.0)) / secs : 0.0;
+                m_progressBar->setRange(0, 100);
                 m_progressBar->setVisible(true);
                 m_progressBar->setValue(pct);
-                m_progressLabel->setText(tr("正在下载... %1 / %2")
-                                             .arg(formatFileSize(received), formatFileSize(total)));
+                m_progressLabel->setText(tr("正在从 %1 下载... %2 / %3 · %4 MB/s")
+                                             .arg(nodeLabel,
+                                                  formatFileSize(received),
+                                                  formatFileSize(total))
+                                             .arg(mbps, 0, 'f', 2));
                 DownloadTaskManager::instance()->updateTaskProgressPercent(m_activeTaskId, pct);
                 DownloadTaskManager::instance()->updateTaskFileProgress(m_activeTaskId,
                                                                         QString(), received, total);
@@ -277,7 +549,9 @@ void BedrockVersionDetailPage::startDownload()
             mgr->updateTaskProgressPercent(m_activeTaskId, 100);
             mgr->updateTaskStatus(m_activeTaskId, DownloadTaskStatus::Completed, tr("下载完成"));
             m_activeTaskId.clear();
+            m_attemptQueue.clear();
 
+            m_progressBar->setRange(0, 100);
             m_progressBar->setVisible(true);
             m_progressBar->setValue(100);
             m_progressLabel->setText(tr("下载完成: %1").arg(path));
@@ -288,63 +562,180 @@ void BedrockVersionDetailPage::startDownload()
             m_openFolderBtn->setVisible(true);
             m_downloadBtn->setEnabled(true);
 
-            installPackage(path);
+            verifyDownloadedPackage(path);
         });
     connect(m_downloader, &MultiThreadDownloader::downloadFailed, this,
         [this](const QString &, const QString &error) {
-            DownloadTaskManager::instance()->updateTaskStatus(m_activeTaskId,
-                                                              DownloadTaskStatus::Failed, error);
-            m_activeTaskId.clear();
+            m_downloader->deleteLater();
+            m_downloader = nullptr;
+
+            // 这个节点不可用（403 / 连不上）：换下一个节点接着下
+            if (m_attemptQueue.size() > 1) {
+                const QString failedNode = BedrockVersionService::mirrorLabel(m_attemptQueue.takeFirst());
+                m_progressBar->setVisible(true);
+                m_progressBar->setValue(0);
+                m_progressLabel->setText(tr("节点 %1 不可用，正在换下一个节点重试...").arg(failedNode));
+                QTimer::singleShot(800, this, [this]() {
+                    if (!m_downloader)
+                        beginDownloadAttempt();
+                });
+                return;
+            }
+
+            if (!m_activeTaskId.isEmpty()) {
+                DownloadTaskManager::instance()->updateTaskStatus(m_activeTaskId,
+                                                                  DownloadTaskStatus::Failed, error);
+                m_activeTaskId.clear();
+            }
 
             m_progressBar->setVisible(true);
             m_progressBar->setValue(0);
             m_progressLabel->setText(tr("下载失败: %1").arg(error));
             NotificationManager::showErrorWithNetworkCheck(this, tr("基岩版安装包下载失败: %1").arg(error));
-
-            m_downloader->deleteLater();
-            m_downloader = nullptr;
             m_downloadBtn->setEnabled(true);
         });
 
+    m_progressBar->setRange(0, 100);
     m_progressBar->setVisible(true);
     m_progressBar->setValue(0);
-    m_progressLabel->setText(tr("准备下载..."));
+    m_progressLabel->setText(tr("正在从 %1 下载...")
+                                 .arg(BedrockVersionService::mirrorLabel(packageUrl)));
     m_downloadBtn->setEnabled(false);
 
-    const int threads = SettingsManager::instance()->getDownloadThreadCount();
-    m_downloader->startDownload(m_entry.packageUrl, savePath, threads,
+    // 商店 CDN 对并发连接不友好：连接太多反而频繁被掐断，4 路就够跑满带宽了
+    const int threads = qMin(SettingsManager::instance()->getDownloadThreadCount(), 4);
+    m_downloader->startDownload(packageUrl, savePath, threads,
                                 m_activeTaskId, QStringLiteral("BlockBox/1.0"));
 }
 
-void BedrockVersionDetailPage::installPackage(const QString &packagePath)
+void BedrockVersionDetailPage::verifyDownloadedPackage(const QString &packagePath)
 {
-    const auto ret = AppMessageBox::question(this, tr("安装基岩版"),
-        tr("是否立即将下载的基岩版安装到本机？\n\n%1\n\n（将通过 Add-AppxPackage 安装，"
-           "安装完成后即可在「基岩版」模式下启动游戏。）").arg(packagePath),
-        AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::Yes);
-    if (ret != AppMessageBox::Yes)
+    if (!QFile::exists(packagePath)) {
+        NotificationManager::showInfo(this, tr("安装包文件不存在，请重新下载。"));
         return;
+    }
 
-    m_progressLabel->setText(tr("正在安装，请稍候..."));
+    const QString expected = m_entry.packageMd5.trimmed().toLower();
+    if (expected.isEmpty()) {
+        // 没有校验值（非 mcappx 源）时直接安装
+        installPackage(packagePath, !autoInstallEnabled());
+        return;
+    }
+
+    m_progressLabel->setText(tr("正在校验安装包完整性（文件较大时需要十几秒）..."));
+    m_progressBar->setVisible(true);
+    m_progressBar->setRange(0, 0); // 忙碌指示
+    m_downloadBtn->setEnabled(false);
+
+    QProcess *process = new QProcess(this);
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+        [this, process, packagePath, expected](int exitCode, QProcess::ExitStatus) {
+            // certutil 的输出走系统本地编码，只从中提取 32 位十六进制即可
+            const QString output = QString::fromLocal8Bit(process->readAllStandardOutput())
+                                   + QString::fromLocal8Bit(process->readAllStandardError());
+            process->deleteLater();
+            m_progressBar->setRange(0, 100);
+            m_progressBar->setValue(100);
+            m_downloadBtn->setEnabled(true);
+
+            const QString actual = extractMd5FromCertUtil(output);
+            if (exitCode == 0 && !actual.isEmpty() && actual == expected) {
+                m_progressLabel->setText(tr("安装包校验通过。"));
+                installPackage(packagePath, !autoInstallEnabled());
+                return;
+            }
+
+            m_progressLabel->setText(tr("安装包校验失败: %1").arg(packagePath));
+            const auto ret = AppMessageBox::question(this, tr("安装包校验失败"),
+                tr("下载的安装包和官方校验值对不上，多半是下载过程中断了。\n\n"
+                   "是否删除这个文件并重新下载？"),
+                AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::Yes);
+            if (ret == AppMessageBox::Yes) {
+                QFile::remove(packagePath);
+                startDownload();
+            }
+        });
+
+    process->start(QStringLiteral("certutil.exe"),
+                   QStringList() << QStringLiteral("-hashfile") << packagePath
+                                 << QStringLiteral("MD5"));
+}
+
+bool BedrockVersionDetailPage::autoInstallEnabled() const
+{
+    return m_autoInstallCheck && m_autoInstallCheck->isChecked();
+}
+
+void BedrockVersionDetailPage::installPackage(const QString &packagePath, bool askConfirm)
+{
+    if (askConfirm) {
+        const auto ret = AppMessageBox::question(this, tr("安装基岩版"),
+            tr("是否立即将下载的基岩版安装到本机？\n\n%1\n\n（将通过 Add-AppxPackage 安装，"
+               "安装完成后即可在「基岩版」模式下启动游戏。）").arg(packagePath),
+            AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::Yes);
+        if (ret != AppMessageBox::Yes)
+            return;
+    } else {
+        NotificationManager::showSuccess(this, tr("安装包已就绪，开始自动安装。"), 5000);
+    }
+
+    m_progressLabel->setText(tr("正在安装，请稍候（大包可能需要几分钟）..."));
+    m_progressBar->setVisible(true);
+    m_progressBar->setRange(0, 0);
     m_downloadBtn->setEnabled(false);
 
     QProcess *process = new QProcess(this);
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
         [this, process, packagePath](int exitCode, QProcess::ExitStatus) {
-            const QString output = QString::fromUtf8(process->readAllStandardOutput()) +
-                                   QString::fromUtf8(process->readAllStandardError());
+            const QString output = QString::fromLocal8Bit(process->readAllStandardOutput()) +
+                                   QString::fromLocal8Bit(process->readAllStandardError());
             process->deleteLater();
             m_downloadBtn->setEnabled(true);
+            m_progressBar->setRange(0, 100);
 
             if (exitCode == 0) {
-                m_progressLabel->setText(tr("安装完成，可在「基岩版」模式下启动游戏。"));
+                m_progressBar->setValue(100);
+                m_progressLabel->setText(tr("安装完成，可以启动基岩版了。"));
                 NotificationManager::showSuccess(this, tr("基岩版安装成功！"), 7000);
+
+                // 装完立刻重新检测一次，基岩版模式不用重启启动器就能识别
+                BedrockLauncher::instance()->isInstalled();
+
+                // 安装只是第一步，顺手把「新游戏」建好，别让用户卡在实例管理里自己找
+                const QString instanceName = tr("基岩版 %1").arg(m_entry.version);
+                const auto createRet = AppMessageBox::question(this, tr("创建实例"),
+                    tr("基岩版已安装完成。\n\n是否立即创建一个「%1」实例，并进入实例管理启动游戏？")
+                        .arg(instanceName),
+                    AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::Yes);
+                if (createRet == AppMessageBox::Yes) {
+                    BedrockInstanceManager *mgr = BedrockInstanceManager::instance();
+                    mgr->ensureInitialized();
+                    const QVector<BedrockInstance> existing = mgr->instances();
+                    QString targetId;
+                    if (existing.size() == 1 && existing.first().name == tr("默认实例")) {
+                        // 首次安装：自动建的占位实例直接改名，避免堆两个空实例
+                        targetId = existing.first().id;
+                        mgr->renameInstance(targetId, instanceName);
+                    } else {
+                        targetId = mgr->createInstance(instanceName).id;
+                    }
+                    if (!targetId.isEmpty()) {
+                        QString activateErr;
+                        mgr->activateInstance(targetId, &activateErr);
+                    }
+                    emit instanceCreateRequested();
+                }
             } else {
+                m_progressBar->setValue(0);
                 const QString detail = output.trimmed().right(400);
+                const QString hint = describeAppxFailure(output);
                 m_progressLabel->setText(tr("安装失败（错误码 %1）。").arg(exitCode));
                 NotificationManager::showError(this,
-                    tr("基岩版安装失败:\n%1\n\n提示：若为预览版（Beta/Preview），"
-                       "需要已登录微软商店账号并开启开发人员模式。").arg(detail), 10000);
+                    hint.isEmpty()
+                        ? tr("基岩版安装失败:\n%1\n\n提示：若为预览版（Beta/Preview），"
+                             "需要已登录微软商店账号并开启开发人员模式。").arg(detail)
+                        : tr("基岩版安装失败:\n%1\n\n%2").arg(hint, detail),
+                    10000);
             }
         });
 

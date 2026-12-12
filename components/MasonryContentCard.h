@@ -15,6 +15,7 @@ class QLabel;
  * 对齐 BlockBoxPrototype 的 .content-card 设计：
  *   渐变 banner + 徽标（拿不到封面 → 封面区居中放大；封面就位 → 右下半压）
  *   + 名称/描述/chips + 操作按钮
+ * CurseForge 源没有宽幅封面（只有方形 logo），固定走「图标居中」样式。
  * 多个内容列表页共用（ModDownload / ContentDownload / Favorites 等）
  * ============================================================ */
 class MasonryContentCard

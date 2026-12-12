@@ -21,8 +21,14 @@ struct HorizonInstance
 {
     QString id;              ///< 目录名，同时是唯一 ID
     QString name;            ///< 显示名
+    QString iconPath;        ///< 自定义实例图标（可为空，空时卡片用 Rust 徽标）
     QString tag;             ///< 使用的版本 tag
+    QString previousTag;     ///< 升级前用的版本 tag（用于一键回滚，可为空）
     QString minecraftDir;    ///< 最近一次准备资源用的 26.3 目录
+    QString serverAddress;   ///< 启动后自动进入的服务器（host:port，可为空）
+    QString extraArgs;       ///< 透传给游戏本体的额外参数
+    bool autoBackup = false; ///< 启动前自动备份存档
+    bool closeAfterLaunch = false; ///< 游戏启动成功后自动关闭方块盒子
     QDateTime createdAt;
     QDateTime lastPlayed;
 };
@@ -41,11 +47,24 @@ public:
     /** 新建实例：建目录，tag 为空时取最近安装的版本 */
     HorizonInstance createInstance(const QString &name, const QString &tag);
     bool renameInstance(const QString &id, const QString &newName);
+    /** 设置实例图标（空路径表示恢复默认 Rust 徽标） */
+    bool setInstanceIcon(const QString &id, const QString &iconPath);
     /** 删除实例：目录与注册表一起清掉（调用方负责先确认） */
     bool removeInstance(const QString &id);
-    bool setInstanceTag(const QString &id, const QString &tag);
+    /**
+     * @brief 切换实例使用的版本
+     * @param rememberPrevious 是否把旧版本记为「上一版」（升级留回滚点）
+     */
+    bool setInstanceTag(const QString &id, const QString &tag, bool rememberPrevious = true);
     bool setInstanceMinecraftDir(const QString &id, const QString &dir);
+    /** 保存实例的启动选项（服务器地址 / 额外参数 / 自动备份 / 启动后关闭） */
+    bool setLaunchOptions(const QString &id, const QString &serverAddress,
+                          const QString &extraArgs, bool autoBackup, bool closeAfterLaunch);
     void markLaunched(const QString &id);
+
+    /** 当前激活实例（顶栏实例卡、首页启动入口共用） */
+    QString activeInstanceId() const { return m_activeInstanceId; }
+    void setActiveInstanceId(const QString &id);
 
     /** 最近使用的实例（没有实例时返回空） */
     HorizonInstance mostRecent() const;
@@ -62,6 +81,7 @@ private:
     int indexOf(const QString &id) const;
 
     QVector<HorizonInstance> m_instances;
+    QString m_activeInstanceId;
 };
 
 #endif // HORIZONINSTANCEMANAGER_H

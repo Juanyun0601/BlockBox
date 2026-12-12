@@ -226,7 +226,26 @@ QString DownloadTaskCard::taskId() const
 void DownloadTaskCard::updateFromTask(const DownloadTask &task)
 {
     m_currentTask = task;
-    m_instanceName = task.instanceName;
+    // 资源类任务（模组 / 资源包 / 光影包等）标题显示资源名，
+    // 与安装实例的任务区分开；目标实例放进悬停提示与右键复制信息里
+    m_instanceName = task.displayTitle();
+    if (task.type == TaskType::ContentDownload)
+    {
+        QString tip = task.contentLabel.isEmpty() ? taskTypeDisplayName(task.type)
+                                                  : task.contentLabel;
+        if (!task.instanceName.isEmpty())
+            tip += tr(" · 实例：%1").arg(task.instanceName);
+        m_instanceNameLabel->setToolTip(tip);
+    }
+    else if (task.type == TaskType::ModpackInstall)
+    {
+        m_instanceNameLabel->setToolTip(tr("安装整合包 · 会装成新实例「%1」")
+                                            .arg(task.displayTitle()));
+    }
+    else
+    {
+        m_instanceNameLabel->setToolTip(QString());
+    }
     refreshElidedText();
     setExpanded(m_expanded);
     updateDisplay();
@@ -303,6 +322,12 @@ void DownloadTaskCard::onContextMenu(const QPoint &pos)
     if (chosen == copyInfoAction)
     {
         QString info;
+        if (m_currentTask.type == TaskType::ContentDownload)
+        {
+            info += tr("类型: %1\n").arg(taskTypeDisplayName(m_currentTask.type));
+            if (!m_currentTask.contentLabel.isEmpty())
+                info += tr("资源: %1\n").arg(m_currentTask.contentLabel);
+        }
         info += tr("实例: %1\n").arg(m_currentTask.instanceName);
         info += tr("状态: ");
         switch (m_currentTask.status)
@@ -666,7 +691,9 @@ void DownloadTaskCard::updateDisplay()
         statusText = tr("等待中");
         break;
     case DownloadTaskStatus::Downloading:
-        statusText = tr("下载中");
+        // Rust 版安装是一整条流水线，不只是在下载：说「安装中」更贴近实情
+        statusText = (m_currentTask.type == TaskType::RustInstall) ? tr("安装中")
+                                                                  : tr("下载中");
         break;
     case DownloadTaskStatus::Paused:
         statusText = tr("已暂停");
@@ -761,8 +788,11 @@ void DownloadTaskCard::updateDisplay()
     }
 
     // 操作按钮：取消常驻于可取消状态；暂停/继续随状态切换（图标由 applyChrome 绘制）
-    const bool isPausable = m_currentTask.status == DownloadTaskStatus::Downloading;
-    const bool isResumable = m_currentTask.status == DownloadTaskStatus::Paused;
+    // 整合包安装是一串不可中断的阶段，卡片上不给「暂停」这颗点了没反应的按钮
+    const bool isPausable = m_currentTask.status == DownloadTaskStatus::Downloading
+                            && m_currentTask.type != TaskType::ModpackInstall;
+    const bool isResumable = m_currentTask.status == DownloadTaskStatus::Paused
+                             && m_currentTask.type != TaskType::ModpackInstall;
     m_pauseButton->setVisible(isPausable || isResumable);
     if (isResumable)
         m_pauseButton->setToolTip(tr("继续"));

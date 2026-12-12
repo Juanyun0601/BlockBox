@@ -798,6 +798,76 @@ void setQuickLaunchPayloadHandler(QuickLaunchPayloadHandler handler)
     }
 }
 
+// ---- 浏览器 / 微信回跳的 blockbox:// 链接 ----
+
+/// 软件运行中收到链接的回调（main.cpp 注册），Qt 主线程调用
+ExternalUrlHandler g_externalUrlHandler;
+
+/// JNI 回调：BlockBoxBridge.dispatchExternalUrl（Android UI 线程触发）。
+/// 和快捷启动载荷同一套规则：qApp 已就绪就转投 Qt 主线程，没就绪先存回 Java 侧。
+static void dispatchExternalUrl(JNIEnv *env, jobject /*thiz*/, jstring url)
+{
+    if (!url || !env)
+        return;
+
+    const QString link = QJniObject(url).toString();
+    if (link.isEmpty())
+        return;
+
+    if (!QCoreApplication::instance())
+    {
+        QJniObject::callStaticMethod<void>(
+            "com/blockbox/launcher/BlockBoxBridge",
+            "stashPendingExternalUrl",
+            "(Ljava/lang/String;)V",
+            QJniObject::fromString(link).object<jstring>());
+        return;
+    }
+
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [&handler = g_externalUrlHandler, link]() {
+            if (handler)
+                handler(link);
+        },
+        Qt::QueuedConnection);
+}
+
+QString takePendingExternalUrl()
+{
+    QJniEnvironment env;
+    QJniObject link = QJniObject::callStaticObjectMethod(
+        "com/blockbox/launcher/BlockBoxBridge",
+        "takePendingExternalUrl",
+        "()Ljava/lang/String;");
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return QString();
+    }
+    return link.isValid() ? link.toString() : QString();
+}
+
+void setExternalUrlHandler(ExternalUrlHandler handler)
+{
+    g_externalUrlHandler = std::move(handler);
+
+    static const JNINativeMethod methods[] = {
+        {"dispatchExternalUrl", "(Ljava/lang/String;)V",
+         reinterpret_cast<void *>(&dispatchExternalUrl)},
+    };
+
+    QJniEnvironment env;
+    if (!env.isValid())
+        return;
+    if (!env.registerNativeMethods("com/blockbox/launcher/BlockBoxBridge", methods, 1))
+    {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        qWarning() << "[AndroidBridge]" << "注册回跳链接回调失败（浏览器授权完打不开软件）";
+    }
+}
+
 } // namespace AndroidBridge
 
 #else // !Q_OS_ANDROID — 桌面空实现
@@ -827,6 +897,8 @@ bool requestHomeScreenShortcut(const QString &, const QString &, const QString &
 }
 QString takePendingQuickLaunchPayload() { return QString(); }
 void setQuickLaunchPayloadHandler(QuickLaunchPayloadHandler) {}
+QString takePendingExternalUrl() { return QString(); }
+void setExternalUrlHandler(ExternalUrlHandler) {}
 
 } // namespace AndroidBridge
 

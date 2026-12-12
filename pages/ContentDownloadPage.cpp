@@ -1,4 +1,10 @@
 #include "ContentDownloadPage.h"
+
+#include <QSignalBlocker>
+
+#include "utils/horizon/HorizonHealth.h"
+#include "utils/horizon/HorizonInstanceManager.h"
+#include "utils/horizon/HorizonPaths.h"
 #include "../layouts/FlowLayout.h"
 #include "../layouts/MasonryLayout.h"
 #include "../utils/McimHelper.h"
@@ -9,15 +15,19 @@
 #include "../layouts/MasonryLayout.h"
 #include "components/FavoriteFolderDialog.h"
 #include "components/NotificationManager.h"
+#include "components/SearchSuggestPopup.h"
 #include "components/ShareToFriendDialog.h"
 #include "utils/ForumAccountService.h"
+#include "utils/ForumContentService.h"
 #include "utils/SettingsManager.h"
 #include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
 #include "utils/FavoritesManager.h"
+#include "utils/CartManager.h"
 #include "utils/content/ContentListCache.h"
 #include "utils/mod/MCModAPI.h"
 #include "utils/mod/SearchQueryResolver.h"
+#include "utils/SearchSuggestSource.h"
 
 #include <QApplication>
 #include <QCursor>
@@ -30,6 +40,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QNetworkAccessManager>
@@ -146,6 +157,9 @@ void ContentDownloadPage::initUI()
 
     cardLayout->addLayout(searchLayout);
 
+    // 联想词：一边打字一边在搜索框下面给候选（最近搜索 / 当前列表 / 名称表）
+    setupSearchSuggestions();
+
     // 中文搜索提示：说明当前关键词被翻译成了哪个英文名
     m_searchHint = new QLabel(filterCard);
     m_searchHint->setObjectName("searchHintLabel");
@@ -175,6 +189,12 @@ void ContentDownloadPage::initUI()
         m_sourceCombo->addItem(tr("全部来源"), AllSources);
         m_sourceCombo->addItem(tr("CurseForge"), CurseForge);
         m_sourceCombo->addItem(tr("Modrinth"), Modrinth);
+        // 方块盒子论坛「资源分享」提供资源包 / 光影包 / 数据包（整合包与世界不在论坛发）
+        if (m_contentType == ContentType::ResourcePack
+            || m_contentType == ContentType::ShaderPack
+            || m_contentType == ContentType::DataPack) {
+            m_sourceCombo->addItem(tr("方块盒子"), BlockBox);
+        }
     }
     filterLayout->addWidget(srcLabel);
     filterLayout->addWidget(m_sourceCombo);
@@ -370,10 +390,79 @@ void ContentDownloadPage::setupConnections()
     connect(m_modrinthAPI, &ModrinthAPI::searchFailed, this, &ContentDownloadPage::onSearchFailed);
     connect(m_modrinthAPI, &ModrinthAPI::categoriesLoaded, this, &ContentDownloadPage::onCategoriesLoaded);
     connect(m_modrinthAPI, &ModrinthAPI::categoriesFailed, this, &ContentDownloadPage::onCategoriesFailed);
+    connect(HorizonModsService::instance(), &HorizonModsService::searchFinished, this,
+            &ContentDownloadPage::onRustSearchFinished);
 
     connect(m_mcmodAPI, &MCModAPI::nameResolved, this, &ContentDownloadPage::onChineseNameResolved);
     connect(m_queryResolver, &SearchQueryResolver::resolved,
             this, &ContentDownloadPage::onQueryResolved);
+}
+
+void ContentDownloadPage::setRustMode(bool rust)
+{
+    if (m_rustMode == rust)
+        return;
+    m_rustMode = rust;
+    if (!rust)
+        return;
+
+    // Rust 版：来源以 Horizon 官方注册表为主；资源包另外还能查 Modrinth，
+    // 部分类型可以切到方块盒子论坛的资源分享
+    const bool modrinthAvailable = (m_contentType == ContentType::ResourcePack);
+    // 论坛只有 模组 / 资源包 / 光影包 / 数据包，整合包没有对应资源帖
+    const bool forumAvailable = (m_contentType != ContentType::Modpack
+                                 && m_contentType != ContentType::World);
+    if (m_sourceCombo) {
+        QSignalBlocker blocker(m_sourceCombo);
+        m_sourceCombo->clear();
+        m_sourceCombo->addItem(QStringLiteral("Horizon"), int(Horizon));
+        if (modrinthAvailable)
+            m_sourceCombo->addItem(QStringLiteral("Modrinth"), int(Modrinth));
+        if (forumAvailable)
+            m_sourceCombo->addItem(tr("方块盒子"), int(BlockBox));
+        m_sourceCombo->setEnabled(m_sourceCombo->count() > 1);
+        m_sourceCombo->setCurrentIndex(0);
+    }
+    m_currentSource = Horizon;
+    if (m_sortCombo)
+        m_sortCombo->hide();
+    if (m_versionFilterCombo)
+        m_versionFilterCombo->hide();
+    if (m_loaderFilterCombo)
+        m_loaderFilterCombo->hide();
+    if (m_versionFilterLabel)
+        m_versionFilterLabel->hide();
+    if (m_loaderFilterLabel)
+        m_loaderFilterLabel->hide();
+    if (m_filterBtn)
+        m_filterBtn->hide();
+    if (m_paginationBar)
+        m_paginationBar->hide();
+
+    if (m_searchEdit) {
+        QStringList where;
+        where << tr("Horizon 注册表");
+        if (modrinthAvailable)
+            where << QStringLiteral("Modrinth");
+        if (forumAvailable)
+            where << tr("方块盒子");
+        m_searchEdit->setPlaceholderText(
+            tr("搜索%1（由 Horizon 或方块盒子负责下载）").arg(where.join(QStringLiteral(" / "))));
+    }
+}
+
+void ContentDownloadPage::setRustInstanceId(const QString &id)
+{
+    m_rustInstanceId = id;
+    if (!m_rustMode || !m_instanceCombo)
+        return;
+    for (int i = 0; i < m_instanceCombo->count(); ++i) {
+        if (m_instanceCombo->itemData(i).toString() == id) {
+            QSignalBlocker blocker(m_instanceCombo);
+            m_instanceCombo->setCurrentIndex(i);
+            break;
+        }
+    }
 }
 
 void ContentDownloadPage::setCurrentInstancePath(const QString &path)
@@ -386,6 +475,27 @@ void ContentDownloadPage::loadInstances()
     m_instanceCombo->blockSignals(true);
     m_instanceCombo->clear();
     m_instanceDataMap.clear();
+
+    if (m_rustMode) {
+        HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+        const QString active = m_rustInstanceId.isEmpty() ? manager->activeInstanceId()
+                                                         : m_rustInstanceId;
+        int select = 0;
+        for (const HorizonInstance &instance : manager->instances()) {
+            const QString label = instance.tag.isEmpty()
+                                      ? instance.name
+                                      : tr("%1（%2）").arg(instance.name, instance.tag);
+            m_instanceCombo->addItem(label, instance.id);
+            if (instance.id == active)
+                select = m_instanceCombo->count() - 1;
+        }
+        m_instanceCombo->setCurrentIndex(select);
+        if (m_instanceCombo->count() > 0)
+            m_rustInstanceId = m_instanceCombo->currentData().toString();
+        m_instanceCombo->blockSignals(false);
+        setFilterCombosVisible(false);
+        return;
+    }
 
     m_instanceCombo->addItem(tr("任意"), InstanceAny);
     m_instanceCombo->addItem(tr("自定义"), InstanceCustom);
@@ -574,7 +684,19 @@ QString ContentDownloadPage::selectedLoader() const
 
 void ContentDownloadPage::refreshCurrentSource()
 {
+    // Rust 版的来源由 searchRust / searchBlockBox 各自处理，不走分类接口
+    if (m_rustMode)
+        return;
+
     m_currentSource = m_sourceCombo->currentData().toInt();
+
+    if (m_currentSource == BlockBox) {
+        if (m_currentQuery.isEmpty() && m_allMods.isEmpty()) {
+            m_currentPage = 0;
+            performSearch(false);
+        }
+        return;
+    }
 
     if (m_categoriesCache.contains(m_currentSource)) {
         // 缓存命中：仅保留「列表为空时自动补一次加载」的原有副作用，
@@ -598,9 +720,79 @@ void ContentDownloadPage::refreshCurrentSource()
 void ContentDownloadPage::onSearchTriggered()
 {
     m_currentQuery = m_searchEdit->text().trimmed();
+    if (m_suggest)
+        m_suggest->dismiss();
+    if (!m_currentQuery.isEmpty())
+        rememberSearchKeyword(m_currentQuery);
     m_currentPage = 0;
     m_allMods.clear();
     performSearch(false);
+}
+
+QString ContentDownloadPage::recentKeywordsKey() const
+{
+    // 每种内容类型各自记一份：模组页的最近搜索不该跑到光影包页去
+    return QStringLiteral("content/searchRecent/") + categoryKeyForContent(m_contentType);
+}
+
+void ContentDownloadPage::rememberSearchKeyword(const QString &keyword)
+{
+    m_recentSearches = SearchSuggest::rememberKeyword(recentKeywordsKey(), keyword, 8);
+}
+
+void ContentDownloadPage::setupSearchSuggestions()
+{
+    if (!m_searchEdit || m_suggest)
+        return;
+
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchEdit);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setText(text);
+        m_searchEdit->setFocus();
+        onSearchTriggered();
+    });
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(90);
+    connect(m_suggestTimer, &QTimer::timeout, this, &ContentDownloadPage::refreshSearchSuggestions);
+    connect(m_searchEdit, &QLineEdit::textEdited, this, [this](const QString &) {
+        if (m_suggestTimer)
+            m_suggestTimer->start();
+    });
+
+    // 输入框按键要先过联想词：↑↓ 选、回车 / Esc 由弹窗决定是否消费
+    m_searchEdit->installEventFilter(this);
+}
+
+void ContentDownloadPage::refreshSearchSuggestions()
+{
+    if (!m_suggest || !m_searchEdit)
+        return;
+
+    const QString text = m_searchEdit->text().trimmed();
+    if (text.isEmpty() || !m_searchEdit->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    if (m_recentSearches.isEmpty())
+        m_recentSearches = SearchSuggest::recentKeywords(recentKeywordsKey(), 8);
+
+    QStringList loadedTitles;
+    loadedTitles.reserve(m_cardInfos.size());
+    for (const ModInfo &info : m_cardInfos) {
+        const QString title = info.chineseName.isEmpty() ? info.name : info.chineseName;
+        if (!title.isEmpty())
+            loadedTitles.append(title);
+    }
+
+    const QVector<SearchSuggestEntry> entries = SearchSuggest::buildContentEntries(
+        text, m_recentSearches, loadedTitles, m_queryResolver, 8);
+    m_suggest->showEntries(entries, text);
 }
 
 void ContentDownloadPage::setSearchText(const QString &text)
@@ -616,10 +808,31 @@ void ContentDownloadPage::onSourceChanged(int index)
     Q_UNUSED(index);
     m_currentSource = m_sourceCombo->currentData().toInt();
 
+    // Rust 版：Horizon 注册表 / Modrinth（仅资源包）与方块盒子两种，切源就重新搜一次
+    if (m_rustMode) {
+        m_currentPage = 0;
+        m_allMods.clear();
+        m_cardInfos.clear();
+        clearCards();
+        if (m_currentSource == BlockBox) {
+            m_isLoading = true;
+            showLoading(true);
+            m_paginationBar->hide();
+            searchBlockBox(m_currentQuery);
+        } else {
+            searchRust(m_currentQuery);
+        }
+        return;
+    }
+
     m_pendingCount = 0;
     m_isLoading = false;
 
     populateSortCombo(m_currentSource);
+
+    // 分类筛选弹窗只有 CurseForge / Modrinth 两栏，方块盒子源不显示
+    if (m_filterBtn)
+        m_filterBtn->setVisible(m_currentSource != BlockBox);
 
     if (m_currentSource != AllSources) {
         refreshCurrentSource();
@@ -634,6 +847,10 @@ void ContentDownloadPage::onSourceChanged(int index)
 void ContentDownloadPage::onInstanceChanged(int index)
 {
     QVariant data = m_instanceCombo->itemData(index);
+    if (m_rustMode) {
+        m_rustInstanceId = data.toString();
+        return;
+    }
     int typeVal = data.toInt();
 
     if (typeVal == InstanceCustom) {
@@ -673,7 +890,8 @@ void ContentDownloadPage::onLoaderFilterChanged(int)
 void ContentDownloadPage::onSortChanged(int index)
 {
     Q_UNUSED(index);
-    if (!m_currentQuery.isEmpty()) {
+    // 方块盒子源没有「初始热门列表」的说法，换排序就该重新拉一页
+    if (!m_currentQuery.isEmpty() || m_currentSource == BlockBox) {
         m_currentPage = 0;
         m_allMods.clear();
         performSearch(false);
@@ -762,6 +980,19 @@ void ContentDownloadPage::onLastPage()
 
 void ContentDownloadPage::loadInitialMods()
 {
+    if (m_rustMode) {
+        m_currentQuery.clear();
+        m_currentPage = 0;
+        m_allMods.clear();
+        m_cardInfos.clear();
+        clearCards();
+        m_currentSource = m_sourceCombo ? m_sourceCombo->currentData().toInt() : int(Horizon);
+        if (m_currentSource == BlockBox)
+            performSearch(false);
+        else
+            searchRust(QString());
+        return;
+    }
     applyMCIMSetting();
     m_currentQuery.clear();
     m_effectiveQuery.clear();
@@ -802,6 +1033,26 @@ void ContentDownloadPage::loadInitialMods()
 void ContentDownloadPage::performSearch(bool append)
 {
     if (m_isLoading) return;
+    if (m_rustMode) {
+        // Rust 版：Horizon 注册表 / Modrinth 走 Horizon 官方 CLI，方块盒子走论坛资源接口
+        m_currentSource = m_sourceCombo->currentData().toInt();
+        if (!append) {
+            clearCards();
+            m_allMods.clear();
+            m_cardInfos.clear();
+            m_totalHits = 0;
+            m_hasMore = false;
+        }
+        if (m_currentSource == BlockBox) {
+            m_isLoading = true;
+            showLoading(true);
+            m_paginationBar->hide();
+            searchBlockBox(m_currentQuery);
+        } else {
+            searchRust(m_currentQuery);
+        }
+        return;
+    }
     if (!append) {
         clearCards();
         m_allMods.clear();
@@ -817,6 +1068,13 @@ void ContentDownloadPage::performSearch(bool append)
 
     if (m_searchHint)
         m_searchHint->hide();
+
+    // 方块盒子论坛的资源本来就是中文，不需要先解析成英文名
+    if (m_currentSource == BlockBox)
+    {
+        issueSearchRequests(m_currentQuery);
+        return;
+    }
 
     // 中文关键词先解析成下载源能识别的英文名，解析完成后再发请求
     const quint64 token = ++m_queryToken;
@@ -855,6 +1113,11 @@ void ContentDownloadPage::issueSearchRequests(const QString &keyword)
     m_effectiveQuery = keyword;
 
     m_currentSource = m_sourceCombo->currentData().toInt();
+
+    if (m_currentSource == BlockBox) {
+        searchBlockBox(keyword);
+        return;
+    }
 
     // Modrinth 没有世界存档这种项目类型：这类分类只查 CurseForge，
     // 否则 Modrinth 会按 "mod" 返回一堆模组，被当成存档列出来
@@ -910,6 +1173,153 @@ void ContentDownloadPage::issueSearchRequests(const QString &keyword)
         m_modrinthAPI->searchMods(keyword, gameVersion, m_filterMrCategoryId,
                                    m_currentPage, 20, mrSort);
     }
+}
+
+void ContentDownloadPage::searchBlockBox(const QString &keyword)
+{
+    QString forumSort = m_sortCombo->currentData().toString();
+    if (forumSort == QLatin1String("popularity") || forumSort == QLatin1String("total_downloads"))
+        forumSort = QStringLiteral("downloads");
+    else if (forumSort == QLatin1String("last_updated"))
+        forumSort = QStringLiteral("updated");
+    else if (forumSort == QLatin1String("author") || forumSort == QLatin1String("name"))
+        forumSort = QStringLiteral("name");
+    else
+        forumSort = QStringLiteral("latest");
+
+    const QString kind = m_config.mrProjectType;   // datapack / resourcepack / shader / mod
+    const int page = m_currentPage + 1;
+    // Rust 版不显示分页控件：一次多拉一点，够一屏滚动
+    const int perPage = m_rustMode ? 60 : 20;
+    ForumContentService::instance()->searchForumResources(
+        keyword, kind, selectedGameVersion(), selectedLoader(),
+        forumSort, page, perPage,
+        [this](const QVector<ForumResourceInfo> &resources, const ForumPagination &pagination) {
+            ModSearchResult result;
+            for (const ForumResourceInfo &resource : resources) {
+                ModInfo info = forumResourceToModInfo(resource, false);
+                if (m_rustMode) {
+                    // 和 Horizon 自己的搜索结果保持同一套展示口径
+                    if (info.gameVersions.isEmpty())
+                        info.gameVersions << QStringLiteral("26.3");
+                    if (info.loaders.isEmpty())
+                        info.loaders << QStringLiteral("Horizon");
+                }
+                result.mods.append(info);
+            }
+            result.totalHits = pagination.total;
+            result.offset = (pagination.page - 1) * pagination.perPage;
+            result.hasMore = pagination.page < pagination.pages;
+            onSearchCompleted(result);
+        },
+        [this](const QString &message, int status) {
+            if (status == 403)
+                onSearchFailed(tr("方块盒子论坛还没通过登录或人机验证：%1").arg(message));
+            else
+                onSearchFailed(message);
+        });
+}
+
+void ContentDownloadPage::searchRust(const QString &keyword)
+{
+    HorizonModsService::Kind kind = HorizonModsService::Kind::Mod;
+    switch (m_contentType) {
+    case ContentType::Modpack:      kind = HorizonModsService::Kind::Modpack; break;
+    case ContentType::Mod:          kind = HorizonModsService::Kind::Mod; break;
+    case ContentType::ResourcePack: kind = HorizonModsService::Kind::ResourcePack; break;
+    case ContentType::ShaderPack:   kind = HorizonModsService::Kind::ShaderPack; break;
+    case ContentType::DataPack:     kind = HorizonModsService::Kind::DataPack; break;
+    case ContentType::World:        kind = HorizonModsService::Kind::Modpack; break;
+    }
+
+    // 来源：Horizon 官方注册表，或（仅资源包）Modrinth
+    const QString source = (m_currentSource == Modrinth) ? QStringLiteral("modrinth")
+                                                         : QStringLiteral("horizon");
+    m_rustSearchSource = source;
+
+    m_isLoading = true;
+    showLoading(true);
+    if (m_loadingOverlay)
+        m_loadingOverlay->clearError();
+    if (m_paginationBar)
+        m_paginationBar->hide();
+    if (m_searchHint)
+        m_searchHint->hide();
+
+    HorizonModsService::instance()->search(kind, keyword.trimmed(), source);
+}
+
+void ContentDownloadPage::onRustSearchFinished(bool ok, const QVector<HorizonModItem> &items,
+                                               const QString &message)
+{
+    if (!m_rustMode)
+        return;
+
+    m_isLoading = false;
+    showLoading(false);
+
+    if (!ok) {
+        m_allMods.clear();
+        m_cardInfos.clear();
+        clearCards();
+        if (m_loadingOverlay)
+            m_loadingOverlay->showError(message.isEmpty() ? tr("搜索失败。") : message);
+        return;
+    }
+
+    QList<ModInfo> mods;
+    mods.reserve(items.size());
+    for (const HorizonModItem &item : items) {
+        ModInfo info;
+        info.id = item.id;
+        info.name = item.title;
+        info.englishName = item.title;
+        info.description = item.summary;
+        info.author = item.author;
+        info.pageUrl = item.page;
+        // 记下这份结果出自哪个源：安装时要按同一个源去下
+        info.source = item.source.isEmpty()
+                          ? (m_rustSearchSource.isEmpty() ? QStringLiteral("horizon")
+                                                          : m_rustSearchSource)
+                          : item.source;
+        info.downloadCount = item.downloads;
+        info.contentKind = m_config.mrProjectType;
+        info.gameVersions << QStringLiteral("26.3");
+        info.loaders << QStringLiteral("Horizon");
+
+        const QString support = HorizonModsService::supportText(item);
+        if (!support.isEmpty() && support != tr("支持")) {
+            QString note = tr("【Horizon 官方：%1】").arg(support);
+            if (!item.reason.isEmpty())
+                note += item.reason;
+            info.description = note + QLatin1Char('\n') + info.description;
+        }
+
+        ModVersionFile versionFile;
+        versionFile.version = tr("Horizon 最新");
+        versionFile.projectId = item.id;
+        versionFile.fileName = item.slug.isEmpty() ? item.id : item.slug;
+        versionFile.fileName += m_contentType == ContentType::Modpack
+                                    ? QStringLiteral(".mrpack")
+                                    : QStringLiteral(".zip");
+        versionFile.gameVersions << QStringLiteral("26.3");
+        versionFile.loaders << QStringLiteral("Horizon");
+        info.versionFiles << versionFile;
+        info.latestVersion = versionFile.version;
+
+        mods.append(info);
+    }
+
+    m_allMods = mods;
+    m_cardInfos = mods;
+    m_totalHits = mods.size();
+    m_hasMore = false;
+    m_currentPage = 0;
+    m_paginationBar->hide();
+    rebuildCards();
+    updatePaginationControls();
+    if (m_loadingOverlay)
+        m_loadingOverlay->clearError();
 }
 
 void ContentDownloadPage::onSearchCompleted(const ModSearchResult &result)
@@ -1335,10 +1745,20 @@ void ContentDownloadPage::addListCard(const ModInfo &info)
     });
     btnLayout->addWidget(favBtn);
 
-    QPushButton *saveBtn = createBtn(":/Images/Icons/download.svg",
-                                     m_contentType == ContentType::Modpack
-                                         ? tr("一键安装最新版并新建实例")
-                                         : tr("一键下载最新版本及前置"));
+    if (!m_rustMode) {
+        QPushButton *cartBtn = createBtn(":/Images/Icons/shopping_cart.svg",
+                                         tr("加入购物车（可批量下载）"));
+        connect(cartBtn, &QPushButton::clicked, this, [this, info]() { toggleCartItem(info); });
+        btnLayout->addWidget(cartBtn);
+    }
+
+    QPushButton *saveBtn = createBtn(
+        ":/Images/Icons/download.svg",
+        m_rustMode
+            ? (m_contentType == ContentType::Modpack ? tr("下载并导入整合包")
+                                                     : tr("通过 Horizon 下载并安装"))
+            : (m_contentType == ContentType::Modpack ? tr("一键安装最新版并新建实例")
+                                                     : tr("一键下载最新版本及前置")));
     connect(saveBtn, &QPushButton::clicked, this, [this, info]() {
         emit cardDownloadRequested(info);
     });
@@ -1352,9 +1772,13 @@ void ContentDownloadPage::addListCard(const ModInfo &info)
     if (!info.iconUrl.isEmpty())
         loadCardIcon(iconLabel, info.iconUrl);
 
-    QString lookupKey = info.source + ":" + info.id;
-    m_chineseNameLookups.insert(lookupKey, card);
-    m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    // 方块盒子源的名称本来就是中文，不需要再去 MCMod 查中文名
+    if (info.source != QLatin1String("blockbox"))
+    {
+        QString lookupKey = info.source + ":" + info.id;
+        m_chineseNameLookups.insert(lookupKey, card);
+        m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    }
 }
 
 /* 瀑布流卡片操作配置（小卡片展开态与瀑布流共用） */
@@ -1427,9 +1851,18 @@ QList<MasonryContentCard::ActionSpec> ContentDownloadPage::buildMasonryActions(c
         ShareToFriendDialog::share(this, displayName, info.pageUrl, m_config.displayName);
     }});
 
+    if (!m_rustMode) {
+        actions.append({ QStringLiteral(":/Images/Icons/shopping_cart.svg"),
+                         tr("加入购物车（可批量下载）"), QColor(),
+                         [this, info]() { toggleCartItem(info); } });
+    }
+
     actions.append({ QStringLiteral(":/Images/Icons/download.svg"),
-                     m_contentType == ContentType::Modpack ? tr("一键安装最新版并新建实例")
-                                                           : tr("一键下载最新版本及前置"),
+                     m_rustMode
+                         ? (m_contentType == ContentType::Modpack ? tr("下载并导入整合包")
+                                                                  : tr("通过 Horizon 下载并安装"))
+                         : (m_contentType == ContentType::Modpack ? tr("一键安装最新版并新建实例")
+                                                                  : tr("一键下载最新版本及前置")),
                      QColor(),
                      [this, info]() { emit cardDownloadRequested(info); } });
 
@@ -1446,9 +1879,13 @@ void ContentDownloadPage::addMasonryCard(const ModInfo &info)
     card->installEventFilter(this);
     m_cardWidgets.append(card);
 
-    QString lookupKey = info.source + ":" + info.id;
-    m_chineseNameLookups.insert(lookupKey, card);
-    m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    // 方块盒子源的名称本来就是中文，不需要再去 MCMod 查中文名
+    if (info.source != QLatin1String("blockbox"))
+    {
+        QString lookupKey = info.source + ":" + info.id;
+        m_chineseNameLookups.insert(lookupKey, card);
+        m_mcmodAPI->lookupChineseName(lookupKey, info.name);
+    }
 }
 
 /* 视图切换：重建卡片（保留当前页数据） */
@@ -1582,6 +2019,13 @@ void ContentDownloadPage::loadCardIcon(QLabel *iconLabel, const QString &iconUrl
 
 bool ContentDownloadPage::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_searchEdit && event->type() == QEvent::KeyPress) {
+        // 联想词弹窗开着时，方向键 / 回车 / Esc 先归它处理
+        if (m_suggest && m_suggest->handleKeyPress(static_cast<QKeyEvent *>(event)))
+            return true;
+        return QWidget::eventFilter(watched, event);
+    }
+
     if (event->type() == QEvent::MouseButtonPress) {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
         if (mouseEvent->button() != Qt::LeftButton)
@@ -1723,8 +2167,31 @@ void ContentDownloadPage::applyLocalCardFilter()
         m_pageFilter.setShow(card, PageFilter::matches(PageFilter::collectText(card), m_pageFilterQuery));
 }
 
+void ContentDownloadPage::toggleCartItem(const ModInfo &info)
+{
+    switch (CartManager::instance()->toggleItem(info, m_contentType))
+    {
+    case CartManager::ToggleResult::Added:
+        NotificationManager::showSuccess(
+            this, tr("已加入购物车（共 %1 件）：到账户页打开购物车就能批量下载")
+                      .arg(CartManager::instance()->count()));
+        break;
+    case CartManager::ToggleResult::Removed:
+        NotificationManager::showInfo(this, tr("已从购物车移除"));
+        break;
+    case CartManager::ToggleResult::Invalid:
+        NotificationManager::showInfo(this, tr("当前资源信息不完整，无法加入购物车"));
+        break;
+    }
+}
+
 void ContentDownloadPage::updatePaginationControls()
 {
+    // Rust 版由 Horizon/方块盒子一次给一页，不显示分页控件
+    if (m_rustMode) {
+        m_paginationBar->hide();
+        return;
+    }
     bool hasCards = !m_cardWidgets.isEmpty();
     if (!hasCards) {
         m_paginationBar->hide();
@@ -1777,8 +2244,15 @@ void ContentDownloadPage::showLoading(bool show)
 
 void ContentDownloadPage::populateSortCombo(int source)
 {
-    Q_UNUSED(source);
     m_sortCombo->clear();
+    if (source == BlockBox)
+    {
+        m_sortCombo->addItem(tr("最近发布"), "relevance");
+        m_sortCombo->addItem(tr("下载量"), "total_downloads");
+        m_sortCombo->addItem(tr("最近更新"), "last_updated");
+        m_sortCombo->addItem(tr("名称"), "name");
+        return;
+    }
     m_sortCombo->addItem(tr("相关度"), "relevance");
     m_sortCombo->addItem(tr("热门/下载量"), "popularity");
     m_sortCombo->addItem(tr("名称"), "name");

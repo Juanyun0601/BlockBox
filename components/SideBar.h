@@ -54,6 +54,10 @@ public:
     /** 当前是否为基岩版模式 */
     bool isBedrockMode() const { return m_bedrockMode; }
 
+    /** Rust 版模式：资源子导航换成「版本 / 实例 / 账号 / 日志 / 存档」 */
+    void setRustMode(bool rust);
+    bool isRustMode() const { return m_rustMode; }
+
     /** 获取主导航数据 */
     const QVector<NavItem>& parentItems() const { return m_parentItems; }
 
@@ -111,6 +115,8 @@ private:
     int m_selectedParentIndex;
     /** 当前版本模式（true=基岩版） */
     bool m_bedrockMode = false;
+    /** Rust 版模式（资源子导航使用 Rust 专用入口） */
+    bool m_rustMode = false;
 
     QColor m_iconNormalColor;
     QColor m_iconSelectedColor;

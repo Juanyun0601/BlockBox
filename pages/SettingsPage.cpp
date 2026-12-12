@@ -7,10 +7,12 @@
 #include "SettingsPage.h"
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QPainter>
 #include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShowEvent>
 #include <QStyleOption>
 #include <QTextDocumentFragment>
 #include <QTimer>
@@ -26,8 +28,10 @@
 #include "components/OutlinedLabel.h"
 #include "settings/SettingsKeyBindPage.h"
 #include "settings/SettingsBedrockGamePage.h"
+#include "settings/SettingsRustPage.h"
 
 #include "platform.h"
+#include "utils/android/AndroidGraphicsLayer.h"
 
 namespace {
 
@@ -85,6 +89,8 @@ void SettingsPage::initRightContent()
     m_globalGameSettings->setObjectName("settingsGameContent");
     m_bedrockGameSettings = new QWidget(m_contentStack);
     m_bedrockGameSettings->setObjectName("settingsBedrockGameContent");
+    m_rustSettings = new QWidget(m_contentStack);
+    m_rustSettings->setObjectName("settingsRustContent");
     m_instanceSettings = new QWidget(m_contentStack);
     m_instanceSettings->setObjectName("settingsInstanceContent");
     m_javaManagerSettings = new QWidget(m_contentStack);
@@ -106,20 +112,11 @@ void SettingsPage::initRightContent()
         m_controlSettings = new QWidget(m_contentStack);
         m_controlSettings->setObjectName("settingsControlContent");
     }
-    initGeneralSettings();
-    initInterfaceSettings();
-    initGlobalGameSettings();
-    initBedrockGameSettings();
-    initInstanceSettings();
-    initJavaManagerSettings();
-    initAdvancedSettings();
-    initKeyBindSettings();
-    initSystemInfoSettings();
-    initAiAssistantSettings();
-    initAboutSettings();
-    initProjectionEditorSettings();
-    if (m_controlSettings)
-        initControlSettings();
+    // 图形层只有安卓的 Java 版用得到（鸿蒙走自己的运行依赖、桌面是原生 OpenGL）
+    if (AndroidGraphicsLayer::isSupported()) {
+        m_graphicsSettings = new QWidget(m_contentStack);
+        m_graphicsSettings->setObjectName("settingsGraphicsContent");
+    }
     m_contentStack->addWidget(m_generalSettings);
     m_contentStack->addWidget(m_interfaceSettings);
     m_contentStack->addWidget(m_globalGameSettings);
@@ -134,14 +131,22 @@ void SettingsPage::initRightContent()
     m_contentStack->addWidget(m_projectionEditorSettings);
     if (m_controlSettings)
         m_contentStack->addWidget(m_controlSettings);
+    if (m_graphicsSettings)
+        m_contentStack->addWidget(m_graphicsSettings);
     // 按当前版本模式重建顺序，保证页签索引与侧边栏一致
     rebuildEditionStack();
+    // 设置子页按需创建：只建当前要显示的这一页。以前这里把十几张设置页的
+    // 控件一次性全建出来（配合整份主题样式表，首次打开要卡一到两秒），
+    // 现在其余页面等切过去再建，首屏画完后还会在后台预热。
+    ensureSubPageBuilt(m_contentStack->currentWidget());
     // 手机端：内容堆叠整体套一层滚动区，子设置页装不下时上下滑动查看
     m_rightLayout->addWidget(scrollableOnMobile(m_contentStack));
 }
 
 void SettingsPage::onNavItemClicked(int index)
 {
+    // 切到还没建过的子页：先把它的控件建出来，再切过去
+    ensureSubPageBuilt(m_contentStack->widget(index));
     m_contentStack->setCurrentIndex(index);
     m_currentIndex = index;
     resetSettingsScroll();
@@ -149,6 +154,128 @@ void SettingsPage::onNavItemClicked(int index)
     if (auto *scroll = findChild<QScrollArea *>(QStringLiteral("settingsSubPageScroll")))
         if (auto *bar = scroll->verticalScrollBar())
             bar->setValue(0);
+}
+
+// ── 设置子页按需创建 ──────────────────────────────────────────────────────
+
+bool SettingsPage::isSubPageBuilt(const QWidget *page) const
+{
+    return page && m_builtSubPages.contains(const_cast<QWidget *>(page));
+}
+
+QList<QWidget *> SettingsPage::allSubPages() const
+{
+    QList<QWidget *> pages;
+    if (!m_contentStack)
+        return pages;
+    pages.reserve(m_contentStack->count());
+    for (int i = 0; i < m_contentStack->count(); ++i)
+        pages.append(m_contentStack->widget(i));
+    return pages;
+}
+
+void SettingsPage::ensureSubPageBuilt(QWidget *page)
+{
+    if (!page || m_builtSubPages.contains(page))
+        return;
+    m_builtSubPages.insert(page);
+
+    QElapsedTimer timer;
+    timer.start();
+    if (page == m_generalSettings) {
+        initGeneralSettings();
+    } else if (page == m_interfaceSettings) {
+        initInterfaceSettings();
+    } else if (page == m_globalGameSettings) {
+        initGlobalGameSettings();
+        // 基岩版模式下这几张 Java 专属卡片要隐藏：页面建好后按当前模式补一次
+        updateGameSettingsForEdition();
+    } else if (page == m_bedrockGameSettings) {
+        initBedrockGameSettings();
+    } else if (page == m_rustSettings) {
+        initRustSettings();
+    } else if (page == m_instanceSettings) {
+        initInstanceSettings();
+    } else if (page == m_javaManagerSettings) {
+        initJavaManagerSettings();
+    } else if (page == m_advancedSettings) {
+        initAdvancedSettings();
+    } else if (page == m_keyBindSettings) {
+        initKeyBindSettings();
+    } else if (page == m_systemInfoSettings) {
+        initSystemInfoSettings();
+    } else if (page == m_aiAssistantSettings) {
+        initAiAssistantSettings();
+        // MCP / 浏览器桥接状态在页面建好前就到了，这里回填
+        applyPendingServerStatuses();
+    } else if (page == m_aboutSettings) {
+        initAboutSettings();
+    } else if (page == m_projectionEditorSettings) {
+        initProjectionEditorSettings();
+    } else if (page == m_controlSettings) {
+        initControlSettings();
+    } else if (page == m_graphicsSettings) {
+        initGraphicsSettings();
+    } else {
+        m_builtSubPages.remove(page);
+        return;
+    }
+    qDebug() << "[SettingsPage]" << "设置子页已创建：" << page->objectName()
+             << timer.elapsed() << "ms";
+}
+
+void SettingsPage::ensureAllSubPagesBuilt()
+{
+    for (QWidget *page : allSubPages())
+        ensureSubPageBuilt(page);
+}
+
+void SettingsPage::startSubPageWarmUp()
+{
+    if (m_subPageWarmUpStarted)
+        return;
+    m_subPageWarmUpStarted = true;
+    // 先把当前这一页画出来，过一会儿再把其余子页一个个建好：
+    // 之后切页和顶栏搜索都不用现场等控件创建
+    QTimer::singleShot(600, this, &SettingsPage::buildNextSubPageInBackground);
+}
+
+QList<QWidget *> SettingsPage::subPageWarmUpOrder() const
+{
+    // 顺序按实测的单页创建开销从小到大排：便宜的先建，重的（界面设置 / AI 助手）
+    // 放到后台预热的最后，免得刚进设置页就撞上一段长卡顿
+    QWidget *const cheapFirst[] = {
+        m_systemInfoSettings, m_instanceSettings, m_javaManagerSettings,
+        m_projectionEditorSettings, m_controlSettings, m_graphicsSettings, m_keyBindSettings,
+        m_advancedSettings, m_globalGameSettings, m_generalSettings,
+        m_aboutSettings, m_bedrockGameSettings, m_rustSettings,
+        m_aiAssistantSettings, m_interfaceSettings,
+    };
+    const QList<QWidget *> inStack = allSubPages();
+    QList<QWidget *> ordered;
+    ordered.reserve(inStack.size());
+    for (QWidget *page : cheapFirst) {
+        if (page && inStack.contains(page))
+            ordered.append(page);
+    }
+    return ordered;
+}
+
+void SettingsPage::buildNextSubPageInBackground()
+{
+    for (QWidget *page : subPageWarmUpOrder()) {
+        if (m_builtSubPages.contains(page))
+            continue;
+        ensureSubPageBuilt(page);
+        QTimer::singleShot(40, this, &SettingsPage::buildNextSubPageInBackground);
+        return;
+    }
+}
+
+void SettingsPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    startSubPageWarmUp();
 }
 
 void SettingsPage::resetSettingsScroll()
@@ -179,6 +306,11 @@ void SettingsPage::onRestoreDefaults()
         HomeCarouselStore::clearCustom();
         refreshHomeCarouselRows();
         emit carouselImagesChanged();
+    } else if (page == m_rustSettings) {
+        qDebug() << "[SettingsPage]" << "恢复 Rust 版设置默认值";
+        SettingsManager::instance()->setProperty("horizon/autoCheckUpdates", true);
+        SettingsManager::instance()->setProperty("horizon/mirrorBase", QString());
+        SettingsManager::instance()->setProperty("horizon/minecraftDir", QString());
     } else if (page == m_advancedSettings) {
         qDebug() << "[SettingsPage]" << "恢复高级设置默认值";
         SettingsManager::instance()->setForumBaseUrl(QString());
@@ -215,6 +347,8 @@ void SettingsPage::onBackgroundModeChanged(int index)
 void SettingsPage::setCurrentSettingsTab(int index)
 {
     if (index >= 0 && index < m_contentStack->count()) {
+        // 懒创建：第一次切到某一页时才建它的控件
+        ensureSubPageBuilt(m_contentStack->widget(index));
         m_contentStack->setCurrentIndex(index);
         m_currentIndex = index;
         // 切到 AI 助手子页时刷新默认模型下拉（模型可能在别处增删）
@@ -238,7 +372,11 @@ int SettingsPage::tabIndex(SettingsTabId id) const
     switch (id) {
     case GeneralTab: page = m_generalSettings; break;
     case InterfaceTab: page = m_interfaceSettings; break;
-    case GameTab: page = m_bedrockMode ? m_bedrockGameSettings : m_globalGameSettings; break;
+    case GameTab:
+        page = m_rustMode ? nullptr
+                          : (m_bedrockMode ? m_bedrockGameSettings : m_globalGameSettings);
+        break;
+    case RustTab: page = m_rustSettings; break;
     case InstanceTab: page = m_instanceSettings; break;
     case JavaTab: page = m_javaManagerSettings; break;
     case AdvancedTab: page = m_advancedSettings; break;
@@ -248,6 +386,7 @@ int SettingsPage::tabIndex(SettingsTabId id) const
     case AboutTab: page = m_aboutSettings; break;
     case ProjectionEditorTab: page = m_projectionEditorSettings; break;
     case ControlTab: page = m_controlSettings; break;
+    case GraphicsTab: page = m_graphicsSettings; break;
     }
 
     return page ? m_contentStack->indexOf(page) : -1;
@@ -266,7 +405,9 @@ QString SettingsPage::tabTitle(int index) const
     if (page == m_interfaceSettings) return tr("设置>界面设置");
     if (page == m_globalGameSettings || page == m_bedrockGameSettings)
         return tr("设置>全局游戏设置");
+    if (page == m_rustSettings) return tr("设置>Rust 版");
     if (page == m_controlSettings) return tr("设置>操作设置");
+    if (page == m_graphicsSettings) return tr("设置>图形层");
     if (page == m_instanceSettings) return tr("设置>实例设置");
     if (page == m_javaManagerSettings) return tr("设置>Java管理");
     if (page == m_advancedSettings) return tr("设置>高级设置");
@@ -334,6 +475,10 @@ QString rowTitleOf(const QWidget *row)
 
 QVector<SettingsPage::SearchableRow> SettingsPage::searchableRows() const
 {
+    // 设置子页是懒创建的：顶栏搜索要扫全部设置项，这里先把剩下的子页建出来
+    // （只在用户真的打开搜索时才付这份开销，打开设置页本身不再等）
+    const_cast<SettingsPage *>(this)->ensureAllSubPagesBuilt();
+
     QVector<SearchableRow> rows;
     if (!m_contentStack)
         return rows;
@@ -394,6 +539,8 @@ int SettingsPage::openSettingRow(int stackIndex, const QString &rowText)
 {
     if (!m_contentStack)
         return -1;
+    // 目标设置项可能在还没建过的子页里：先保证所有子页都建好再扫描
+    ensureAllSubPagesBuilt();
     const QString needle = rowText.trimmed();
     if (needle.isEmpty())
         return -1;
@@ -487,8 +634,9 @@ SettingsPage::SettingsTabId SettingsPage::tabIdForIndex(int index) const
 {
     // 枚举顺序与内容堆栈无固定关系（Java / 基岩版模式不同），反查最稳
     static const SettingsTabId kIds[] = {
-        GeneralTab, InterfaceTab, GameTab, InstanceTab, JavaTab, AdvancedTab,
-        KeyBindTab, SystemInfoTab, AiAssistantTab, AboutTab, ProjectionEditorTab, ControlTab
+        GeneralTab, InterfaceTab, GameTab, RustTab, InstanceTab, JavaTab, AdvancedTab,
+        KeyBindTab, SystemInfoTab, AiAssistantTab, AboutTab, ProjectionEditorTab, ControlTab,
+        GraphicsTab
     };
     for (const SettingsTabId id : kIds) {
         if (tabIndex(id) == index)
@@ -502,11 +650,26 @@ void SettingsPage::setBedrockMode(bool bedrock)
     if (m_bedrockMode == bedrock)
         return;
     m_bedrockMode = bedrock;
+    if (bedrock)
+        m_rustMode = false;
     rebuildEditionStack();
     updateGameSettingsForEdition();
     // 基岩版模式切回后保证停留在有效页签
     if (m_currentIndex >= m_contentStack->count())
         m_contentStack->setCurrentIndex(m_contentStack->count() - 1);
+}
+
+void SettingsPage::setRustMode(bool rust)
+{
+    if (m_rustMode == rust)
+        return;
+    m_rustMode = rust;
+    if (rust)
+        m_bedrockMode = false;
+    rebuildEditionStack();
+    updateGameSettingsForEdition();
+    if (m_currentIndex >= m_contentStack->count())
+        m_contentStack->setCurrentIndex(qMax(0, m_contentStack->count() - 1));
 }
 
 void SettingsPage::rebuildEditionStack()
@@ -515,6 +678,8 @@ void SettingsPage::rebuildEditionStack()
     m_contentStack->removeWidget(m_interfaceSettings);
     m_contentStack->removeWidget(m_globalGameSettings);
     m_contentStack->removeWidget(m_bedrockGameSettings);
+    if (m_rustSettings)
+        m_contentStack->removeWidget(m_rustSettings);
     m_contentStack->removeWidget(m_instanceSettings);
     m_contentStack->removeWidget(m_javaManagerSettings);
     m_contentStack->removeWidget(m_advancedSettings);
@@ -525,10 +690,14 @@ void SettingsPage::rebuildEditionStack()
     m_contentStack->removeWidget(m_projectionEditorSettings);
     if (m_controlSettings)
         m_contentStack->removeWidget(m_controlSettings);
+    if (m_graphicsSettings)
+        m_contentStack->removeWidget(m_graphicsSettings);
 
     m_contentStack->addWidget(m_generalSettings);
     m_contentStack->addWidget(m_interfaceSettings);
-    if (m_bedrockMode) {
+    if (m_rustMode) {
+        m_contentStack->addWidget(m_rustSettings);
+    } else if (m_bedrockMode) {
         m_contentStack->addWidget(m_bedrockGameSettings);
     } else {
         m_contentStack->addWidget(m_globalGameSettings);
@@ -536,7 +705,7 @@ void SettingsPage::rebuildEditionStack()
     // 操作设置紧跟游戏设置，和侧边栏顺序保持一致
     if (m_controlSettings)
         m_contentStack->addWidget(m_controlSettings);
-    if (!m_bedrockMode) {
+    if (!m_bedrockMode && !m_rustMode) {
         m_contentStack->addWidget(m_instanceSettings);
         m_contentStack->addWidget(m_javaManagerSettings);
         m_contentStack->addWidget(m_advancedSettings);
@@ -546,8 +715,12 @@ void SettingsPage::rebuildEditionStack()
     m_contentStack->addWidget(m_aiAssistantSettings);
     m_contentStack->addWidget(m_aboutSettings);
     // 投影编辑器为 Java 版内置功能，仅 Java 版设置页保留该项
-    if (!m_bedrockMode)
+    if (!m_bedrockMode && !m_rustMode)
         m_contentStack->addWidget(m_projectionEditorSettings);
+    // 图形层放在最后：前面各子页的页签序号保持不变（顶栏搜索按序号定位）。
+    // 只在 Java 版显示，跟侧边栏的可见条件保持一致（否则「插件管理」的序号会错位）
+    if (m_graphicsSettings && !m_bedrockMode && !m_rustMode)
+        m_contentStack->addWidget(m_graphicsSettings);
 
     // 重建后 Java/基岩版子项顺序不同，旧 m_currentIndex 不再对应正确页签。
     // 复位到"常规设置"（0），并交由外层（onChildNavClicked）重新导航到目标子项。
@@ -571,6 +744,29 @@ void SettingsPage::initBedrockGameSettings()
         connect(bedrockGamePage, &SettingsBedrockGamePage::manageInstancesRequested,
                 w, [w]() {
             QMetaObject::invokeMethod(w, "showBedrockInstanceSelectPage", Qt::QueuedConnection);
+        });
+    }
+}
+
+void SettingsPage::initRustSettings()
+{
+    QVBoxLayout *layout = new QVBoxLayout(m_rustSettings);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    SettingsRustPage *page = new SettingsRustPage(m_rustSettings);
+    layout->addWidget(page);
+
+    QWidget *w = window();
+    if (w) {
+        connect(page, &SettingsRustPage::manageInstancesRequested, w, [w]() {
+            QMetaObject::invokeMethod(w, "showRustInstanceSelectPage", Qt::QueuedConnection);
+        });
+        connect(page, &SettingsRustPage::openBuildsRequested, w, [w]() {
+            QMetaObject::invokeMethod(w, "showRustBuildsPage", Qt::QueuedConnection);
+        });
+        connect(page, &SettingsRustPage::openAccountRequested, w, [w]() {
+            QMetaObject::invokeMethod(w, "showRustAccountPage", Qt::QueuedConnection);
         });
     }
 }

@@ -758,7 +758,7 @@ void TerracottaClient::createRoom(const QString &playerName)
                                       auto *self = TerracottaClient::instance();
                                       if (!okBool) {
                                           self->m_isFakeScanning = false;
-                                          self->setErrorMessage(self->tr("创建房间失败，请重试"));
+                                          self->setErrorMessage(QCoreApplication::translate("TerracottaClient", "创建房间失败，请重试"));
                                           self->setState(State::Waiting);
                                       }
                                   },

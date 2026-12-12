@@ -749,7 +749,8 @@ void SkinEditorPage::initStatusBar()
 {
   auto* bar = new QWidget(this);
   bar->setFixedHeight(24);
-  bar->setStyleSheet("background-color: #f0f0f0;");
+  // 底色与文字颜色统一交给 style.qss 的 #SkinEditorStatusBar（深色主题不再是一条浅灰带）
+  bar->setObjectName(QStringLiteral("SkinEditorStatusBar"));
 
   auto* layout = new QHBoxLayout(bar);
   layout->setContentsMargins(8, 0, 8, 0);

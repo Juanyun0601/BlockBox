@@ -67,6 +67,8 @@ private:
     int columnCount() const;
     void showEmptyHint(bool show);
     void loadCardIcon(QLabel *iconLabel, const QString &iconUrl);
+    /** 在线资源卡片上的购物车按钮：加入 / 移出购物车并提示 */
+    void toggleCartItem(const FavoriteItem &item);
     bool eventFilter(QObject *watched, QEvent *event) override;
 
     QString m_folderId;

@@ -25,6 +25,7 @@
 #include "utils/news/AnnouncementFeed.h"
 
 #include <algorithm>
+#include <QAction>
 #include <QAbstractAnimation>
 #include <QButtonGroup>
 #include <QClipboard>
@@ -79,6 +80,9 @@
 #include "utils/HardwareMonitor.h"
 #include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
+#include "utils/horizon/HorizonInstanceManager.h"
+#include "utils/horizon/HorizonPaths.h"
+#include "utils/horizon/HorizonSession.h"
 
 // 首页区块类型标识
 namespace HomeCardType {
@@ -355,7 +359,15 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
+    // 退出/销毁过程中不要再画：真机崩溃报告里出现过「进程正在收尾时
+    // 仍被要求重绘」导致的 SIGSEGV（QBrush 内部空指针），这里直接跳过。
+    if (qApp && qApp->closingDown()) {
+      return;
+    }
     QPainter p(this);
+    if (!p.isActive()) {
+      return;
+    }
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(QPen(homeCardBorderColor(), 1));
     p.setBrush(Qt::NoBrush);
@@ -463,6 +475,20 @@ HomePage::HomePage(QWidget *parent)
     // 经典模式头像跟随皮肤下载完成更新
     refreshClassicPage();
   });
+  // Rust 版：实例增删改 / 账号切换后同步首页卡片与启动面板
+  connect(HorizonInstanceManager::instance(), &HorizonInstanceManager::changed, this, [this]()
+  {
+    if (!m_rustMode)
+      return;
+    m_recentPlaysForceRebuild = true;
+    rebuildRecentPlaysContent();
+    refreshClassicPage();
+  });
+  connect(HorizonSession::instance(), &HorizonSession::accountChanged, this, [this]()
+  {
+    if (m_rustMode)
+      refreshClassicPage();
+  });
   // 主题切换：同步 3D 预览底色，轮播/面板描边取主题色重绘即可
   connect(ThemeManager::instance(), &ThemeManager::themeChanged, this, [this]()
   {
@@ -500,6 +526,17 @@ HomePage::HomePage(QWidget *parent)
   });
 }
 
+void HomePage::releaseSkinGlPreview()
+{
+    if (!m_skin3D) {
+        return;
+    }
+    // 先脱离父控件再延迟销毁：直接 delete 正在绘制的 GL 控件同样可能崩
+    m_skin3D->hide();
+    m_skin3D->setParent(nullptr);
+    m_skin3D->deleteLater();
+    m_skin3D = nullptr;
+}
 void HomePage::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
@@ -1424,6 +1461,9 @@ QWidget* HomePage::createSkinPanel()
   auto *modeRow = new QWidget();
   modeRow->setObjectName("homeSkinModeSwitch");
   modeRow->setFixedSize(84, 32);
+  m_skinModeRow = modeRow;
+  // Rust 版没有 Java 皮肤可切，底部切换条直接收起来
+  modeRow->setVisible(!m_rustMode);
   auto *modeLayout = new QHBoxLayout(modeRow);
   modeLayout->setContentsMargins(3, 3, 3, 3);
   modeLayout->setSpacing(2);
@@ -1466,6 +1506,16 @@ void HomePage::refreshSkinPanel()
 {
   if (!m_skin3D || !m_skinAddBtn)
     return;
+
+  // Rust 版没有 Java 皮肤可预览：固定用经典页（启动 + 实例入口）
+  if (m_rustMode)
+  {
+    m_skin3D->setVisible(false);
+    m_skinAddBtn->setVisible(false);
+    refreshClassicPage();
+    applySkinPanelMode();
+    return;
+  }
 
   const bool hasAccount = !SettingsManager::instance()->getAccounts().isEmpty();
   m_skin3D->setVisible(hasAccount);
@@ -1522,7 +1572,8 @@ void HomePage::setSkinPanelMode(const QString &mode)
 
 void HomePage::applySkinPanelMode()
 {
-  const bool classic = (m_skinPanelMode == "classic");
+  // Rust 版固定经典页：没有 Java 皮肤模型，启动卡片就是它唯一的入口
+  const bool classic = m_rustMode || (m_skinPanelMode == "classic");
   if (m_skinPageStack)
     m_skinPageStack->setCurrentIndex(classic ? 1 : 0);
   if (m_modeDefaultBtn)
@@ -1592,7 +1643,8 @@ QWidget* HomePage::createClassicSkinPage()
   connect(m_classicLaunchBtn, &QPushButton::clicked, this, &HomePage::launchRequested);
   vlay->addWidget(m_classicLaunchBtn, 0, Qt::AlignHCenter);
 
-  // 实例图标行：实例选择 / 实例设置 / 实例助手（芯片式图标按钮）
+  // 实例图标行：实例选择 / 实例设置（芯片式图标按钮）
+  // 实例助手入口不在这里：点「启动游戏」后，底部启动任务卡上就有该实例的助手入口
   auto *iconRow = new QHBoxLayout();
   iconRow->setSpacing(12);
   const auto makeIconBtn = [page](const QString &objectName, const QString &tip)
@@ -1607,14 +1659,11 @@ QWidget* HomePage::createClassicSkinPage()
   };
   m_classicSelectBtn = makeIconBtn("homeClassicIconBtn", tr("实例选择"));
   m_classicSettingsBtn = makeIconBtn("homeClassicIconBtn", tr("实例设置"));
-  m_classicAssistantBtn = makeIconBtn("homeClassicIconBtn", tr("实例助手"));
   connect(m_classicSelectBtn, &QPushButton::clicked, this, &HomePage::instanceSelectRequested);
   connect(m_classicSettingsBtn, &QPushButton::clicked, this, &HomePage::instanceSettingsRequested);
-  connect(m_classicAssistantBtn, &QPushButton::clicked, this, &HomePage::instanceAssistantRequested);
   iconRow->addStretch(1);
   iconRow->addWidget(m_classicSelectBtn);
   iconRow->addWidget(m_classicSettingsBtn);
-  iconRow->addWidget(m_classicAssistantBtn);
   iconRow->addStretch(1);
   vlay->addLayout(iconRow);
 
@@ -1632,7 +1681,7 @@ QWidget* HomePage::createClassicSkinPage()
 
 void HomePage::refreshClassicIcons()
 {
-  if (!m_classicSelectBtn || !m_classicSettingsBtn || !m_classicAssistantBtn)
+  if (!m_classicSelectBtn || !m_classicSettingsBtn)
     return;
   const QColor themeColor(ThemeManager::instance()->currentThemeColor());
   const auto setIcon = [](QPushButton *btn, const QString &path, const QColor &color)
@@ -1641,7 +1690,6 @@ void HomePage::refreshClassicIcons()
   };
   setIcon(m_classicSelectBtn, ":/Images/Icons/instance_select.svg", themeColor);
   setIcon(m_classicSettingsBtn, ":/Images/Icons/instance_settings.svg", themeColor);
-  setIcon(m_classicAssistantBtn, ":/Images/Icons/instance_assistant.svg", themeColor);
 }
 
 void HomePage::refreshModeSwitchIcons()
@@ -1672,20 +1720,33 @@ void HomePage::refreshClassicPage()
   if (!m_classicAvatar || !m_classicName || !m_classicInstanceName)
     return;
 
-  // 头像 + 账户名：取默认账户的皮肤头部正面（无账户时回退默认皮肤）
-  const AccountInfo acc = SettingsManager::instance()->getDefaultAccount();
-  const QImage skin = SkinDownloader::loadSkinForAccount(acc.username, acc.uuid);
-  const QImage head = SkinDownloader::cropHeadPortrait(skin, 64);
-  if (!head.isNull())
-    m_classicAvatar->setPixmap(roundedPixmap(QPixmap::fromImage(head), 14));
-  m_classicName->setText(acc.username.isEmpty() ? tr("未登录") : acc.username);
+  if (m_rustMode)
+  {
+    // Rust 版不共用 Java 账户：头像回退默认皮肤，名字显示 Rust 版账户
+    const QImage skin = SkinDownloader::defaultSkin();
+    const QImage head = SkinDownloader::cropHeadPortrait(skin, 64);
+    if (!head.isNull())
+      m_classicAvatar->setPixmap(roundedPixmap(QPixmap::fromImage(head), 14));
+    const QString rustAccount = HorizonSession::instance()->accountName();
+    m_classicName->setText(rustAccount.isEmpty() ? tr("Rust 版") : rustAccount);
+  }
+  else
+  {
+    // 头像 + 账户名：取默认账户的皮肤头部正面（无账户时回退默认皮肤）
+    const AccountInfo acc = SettingsManager::instance()->getDefaultAccount();
+    const QImage skin = SkinDownloader::loadSkinForAccount(acc.username, acc.uuid);
+    const QImage head = SkinDownloader::cropHeadPortrait(skin, 64);
+    if (!head.isNull())
+      m_classicAvatar->setPixmap(roundedPixmap(QPixmap::fromImage(head), 14));
+    m_classicName->setText(acc.username.isEmpty() ? tr("未登录") : acc.username);
+  }
 
   // 当前实例名：面板宽度固定，直接按内容宽度省略
   QFontMetrics fm(m_classicInstanceName->font());
   const int avail = kSkinPanelWidth - 40;
   if (m_homeInstanceName.isEmpty())
   {
-    m_classicInstanceName->setText(tr("未选择实例"));
+    m_classicInstanceName->setText(m_rustMode ? tr("未选择 Rust 实例") : tr("未选择实例"));
     m_classicInstanceName->setToolTip(QString());
   }
   else
@@ -1765,7 +1826,33 @@ QWidget* HomePage::createQuickLinksSection()
 void HomePage::setBedrockMode(bool bedrock)
 {
   m_bedrockMode = bedrock;
+  // 三个版本互斥：切到基岩版时关掉 Rust 版入口
+  if (bedrock)
+    m_rustMode = false;
   rebuildQuickLinksContent();
+}
+
+void HomePage::setRustMode(bool rust)
+{
+  if (m_rustMode == rust)
+    return;
+  m_rustMode = rust;
+  if (rust)
+  {
+    m_bedrockMode = false;
+    // 启动面板要显示 Rust 版当前登录的账号，进模式时顺手拉一次账号列表
+    HorizonSession::instance()->refreshAccount();
+  }
+  // 快捷入口、最近游玩与启动面板都换成 Rust 版数据
+  rebuildQuickLinksContent();
+  if (m_skinModeRow)
+    m_skinModeRow->setVisible(!rust);
+  refreshSkinPanel();
+  if (m_recentPlaysLayout)
+  {
+    m_recentPlaysForceRebuild = true;
+    rebuildRecentPlaysContent();
+  }
 }
 
 void HomePage::rebuildQuickLinksContent()
@@ -1792,6 +1879,30 @@ void HomePage::rebuildQuickLinksContent()
     QString label;
     void (HomePage::*signal)();
   };
+
+  if (m_rustMode)
+  {
+    // Rust 版模式：与侧边栏「资源」一一对应（新游戏 / 社区资源）
+    QList<QuickLinkEntry> entries = {
+      {"nav_install",       tr("安装新实例"), &HomePage::rustInstallVersionRequested},
+      {"nav_download",      tr("下载整合包"), &HomePage::rustModpackDownloadRequested},
+      {"nav_import",        tr("导入整合包"), &HomePage::rustModpackImportRequested},
+      {"nav_mods",          tr("模组"),       &HomePage::rustModsRequested},
+      {"nav_resourcepacks", tr("资源包"),     &HomePage::rustResourcepacksRequested},
+      {"nav_shaders",       tr("光影包"),     &HomePage::rustShadersRequested},
+      {"nav_datapacks",     tr("数据包"),     &HomePage::rustDatapacksRequested},
+    };
+
+    for (const auto &entry : entries)
+    {
+      QString iconPath = QString(":/Images/Icons/%1.svg").arg(entry.icon);
+      auto *card = createQuickLinkCard(iconPath, entry.label, nullptr);
+      QObject::connect(static_cast<QPushButton*>(card), &QPushButton::clicked,
+                       this, entry.signal);
+      m_quickLinksLayout->addWidget(card);
+    }
+    return;
+  }
 
   if (m_bedrockMode)
   {
@@ -1985,6 +2096,13 @@ void HomePage::rebuildRecentPlaysContent()
   if (m_recentPlaysResizing)
     return;
 
+  // Rust 版：最近游玩位置展示 Rust 实例（没有 Java 存档可列）
+  if (m_rustMode)
+  {
+    rebuildRustInstanceContent();
+    return;
+  }
+
   // 一行能摆几张就只显示几张，不换到第二行（与好友 / 热门帖同样的规则）
   const int columns = calculateRecentPlayColumnCount();
   const int count = m_recentPlays.isEmpty() ? 0 : qMin(m_recentPlays.size(), columns);
@@ -2044,9 +2162,227 @@ void HomePage::rebuildRecentPlaysContent()
     m_recentPlaysContainer->updateGeometry();
 }
 
-// 延迟一拍执行重建：合并连续 resize，并保证不在布局激活过程中改动布局
-void HomePage::scheduleRecentPlaysRebuild()
+namespace {
+/* Rust 实例卡片上「版本 · 状态」那行的状态文案（与实例列表口径一致） */
+QString rustInstanceStateText(const HorizonInstance &inst)
 {
+  if (inst.tag.isEmpty())
+    return QCoreApplication::translate("HomePage", "未绑定版本");
+  if (!HorizonPaths::isTagInstalled(inst.tag))
+    return QCoreApplication::translate("HomePage", "版本未安装");
+  if (!HorizonPaths::isTagPrepared(inst.tag))
+    return QCoreApplication::translate("HomePage", "待准备资源");
+  return QCoreApplication::translate("HomePage", "可启动");
+}
+} // namespace
+
+// Rust 版：把「最近游玩」换成 Rust 实例卡片（最近玩过的排在前面）
+void HomePage::rebuildRustInstanceContent()
+{
+  if (!m_recentPlaysLayout || m_recentPlaysResizing)
+    return;
+
+  QVector<HorizonInstance> list = HorizonInstanceManager::instance()->instances();
+  std::sort(list.begin(), list.end(), [](const HorizonInstance &a, const HorizonInstance &b)
+  {
+    if (a.lastPlayed.isValid() != b.lastPlayed.isValid())
+      return a.lastPlayed.isValid();
+    return a.lastPlayed > b.lastPlayed;
+  });
+
+  const int columns = qMax(1, calculateRecentPlayColumnCount());
+  const int cardW = calculateRecentPlayCardWidth();
+  const int count = list.isEmpty() ? 0 : qMin(int(list.size()), columns);
+
+  // 卡片会展示的字段拼成指纹：名字 / 版本 / 上次游玩 / 状态任一变化才重建
+  QStringList parts;
+  parts.reserve(list.size());
+  for (const HorizonInstance &inst : list)
+  {
+    parts << QStringLiteral("%1|%2|%3|%4|%5")
+                 .arg(inst.id, inst.name, inst.tag,
+                      inst.lastPlayed.toString(Qt::ISODate),
+                      rustInstanceStateText(inst));
+  }
+  const QString signature = parts.join(QLatin1Char('\n'));
+
+  // 宽度、张数和数据都没变化时直接返回。
+  // 「先清空再加卡」会让容器高度在「空」和「一排卡片」之间来回跳，
+  // 每次 Resize 又触发一次重建，就成了停不下来的抽搐（Java 版靠同样的判断避免）；
+  // 另外每次重建都要去查版本目录，跳过也能省掉这些磁盘 IO。
+  if (!m_recentPlaysForceRebuild
+      && cardW == m_recentPlaysBuiltWidth
+      && count == m_recentPlaysBuiltCount
+      && signature == m_rustBuiltSignature)
+  {
+    return;
+  }
+
+  m_recentPlaysResizing = true;
+
+  QLayoutItem *item;
+  while ((item = m_recentPlaysLayout->takeAt(0)) != nullptr)
+  {
+    if (item->widget())
+      item->widget()->deleteLater();
+    delete item;
+  }
+
+  if (list.isEmpty())
+  {
+    auto *empty = new QWidget(m_recentPlaysContainer);
+    auto *row = new QHBoxLayout(empty);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(10);
+    auto *label = new QLabel(tr("还没有 Rust 版实例，先安装版本再新建一个实例"), empty);
+    label->setObjectName("homeEmptyLabel");
+    row->addWidget(label);
+    auto *installBtn = new QPushButton(tr("安装新实例"), empty);
+    installBtn->setObjectName("recentPlayLaunchBtn");
+    installBtn->setCursor(Qt::PointingHandCursor);
+    connect(installBtn, &QPushButton::clicked, this, &HomePage::rustInstallVersionRequested);
+    row->addWidget(installBtn);
+    row->addStretch();
+    m_recentPlaysLayout->addWidget(empty);
+  }
+  else
+  {
+    for (int i = 0; i < count; ++i)
+      m_recentPlaysLayout->addWidget(buildRustInstanceCard(list[i], m_recentPlaysContainer, cardW));
+  }
+
+  m_recentPlaysBuiltWidth = cardW;
+  m_recentPlaysBuiltCount = count;
+  m_rustBuiltSignature = signature;
+  m_recentPlaysForceRebuild = false;
+  m_recentPlaysResizing = false;
+  if (m_recentPlaysContainer)
+    m_recentPlaysContainer->updateGeometry();
+}
+
+// Rust 实例卡片：外观与 Java 版最近游玩卡片一致（封面 + 名称 + 启动按钮）
+QWidget* HomePage::buildRustInstanceCard(const HorizonInstance &inst, QWidget *parent,
+                                         int cardWidth)
+{
+  const QColor accent(QStringLiteral("#EA580C"));
+  QColor c1 = accent;
+  QColor c2 = accent.darker(130);
+  MasonryContentCard::shapePairForTheme(c1, c2);
+
+  const int bannerH = 110;
+  auto *card = new QWidget(parent);
+  card->setObjectName("recentPlayCard");
+  card->setFixedWidth(cardWidth);
+  card->setToolTip(tr("Rust 版实例"));
+  MasonryContentCard::applyShadow(card);
+
+  auto *cardLayout = new QVBoxLayout(card);
+  cardLayout->setContentsMargins(1, 1, 1, 1);
+  cardLayout->setSpacing(0);
+
+  auto *banner = new QLabel(card);
+  banner->setObjectName("recentPlayBanner");
+  banner->setFixedHeight(bannerH);
+  banner->setPixmap(MasonryContentCard::makeBannerPixmap(c1, c2, cardWidth - 2, bannerH));
+
+  auto *logo = new QLabel(banner);
+  logo->setObjectName("contentCardLogo");
+  logo->setAlignment(Qt::AlignCenter);
+  const int badgeSize = MasonryContentCard::logoSizeFor(true, bannerH);
+  logo->setPixmap(MasonryContentCard::makeLogoPixmap(c1, c2, QStringLiteral("R"), badgeSize));
+  MasonryContentCard::placeLogo(logo, true, cardWidth - 2, bannerH);
+  logo->raise();
+
+  cardLayout->addWidget(banner);
+
+  auto *body = new QWidget(card);
+  auto *bv = new QVBoxLayout(body);
+  bv->setContentsMargins(12, 12, 12, 10);
+  bv->setSpacing(6);
+
+  auto *nameLabel = new QLabel(inst.name, body);
+  nameLabel->setObjectName("recentPlayName");
+  bv->addWidget(nameLabel);
+
+  // 版本 + 状态：和实例列表里的说法保持一致
+  const QString state = rustInstanceStateText(inst);
+
+  auto *metaLabel = new QLabel(
+      inst.tag.isEmpty() ? state : QStringLiteral("%1 · %2").arg(inst.tag, state), body);
+  metaLabel->setObjectName("recentPlayTime");
+  bv->addWidget(metaLabel);
+
+  auto *timeLabel = new QLabel(
+      tr("上次游玩 %1").arg(inst.lastPlayed.isValid()
+                                ? inst.lastPlayed.toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+                                : tr("从未游玩")),
+      body);
+  timeLabel->setObjectName("recentPlayTime");
+  bv->addWidget(timeLabel);
+  bv->addStretch();
+
+  auto *btnLayout = new QHBoxLayout();
+  btnLayout->setSpacing(6);
+  btnLayout->setContentsMargins(0, 4, 0, 0);
+
+  auto *playBtn = new QPushButton(body);
+  playBtn->setObjectName("recentPlayLaunchBtn");
+  playBtn->setToolTip(tr("启动这个实例"));
+  playBtn->setCursor(Qt::PointingHandCursor);
+  playBtn->setText(tr("启动"));
+  playBtn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/quick_launch.svg",
+                                               QColor(255, 255, 255), 14));
+  playBtn->setIconSize(QSize(14, 14));
+  const QString id = inst.id;
+  connect(playBtn, &QPushButton::clicked, this,
+          [this, id]() { emit rustInstanceLaunchRequested(id); });
+  btnLayout->addWidget(playBtn);
+
+  auto *moreBtn = new QPushButton(body);
+  moreBtn->setObjectName("recentPlayActionBtn");
+  moreBtn->setFixedSize(28, 28);
+  moreBtn->setToolTip(tr("更多操作"));
+  moreBtn->setCursor(Qt::PointingHandCursor);
+  moreBtn->setIcon(IconHelper::loadColoredIcon(
+      ":/Images/Icons/grid.svg", QColor(ThemeManager::instance()->currentThemeColor()), 16));
+  moreBtn->setIconSize(QSize(16, 16));
+  connect(moreBtn, &QPushButton::clicked, this, [this, id, moreBtn]()
+  {
+    QMenu menu(this);
+    QAction *launch = menu.addAction(tr("启动游戏"));
+    QAction *all = menu.addAction(tr("全部实例"));
+    menu.addSeparator();
+    QAction *health = menu.addAction(tr("启动前体检"));
+    QAction *logs = menu.addAction(tr("日志与诊断"));
+    QAction *saves = menu.addAction(tr("存档与内容"));
+    menu.addSeparator();
+    QAction *folder = menu.addAction(tr("打开实例文件夹"));
+    QAction *picked = menu.exec(moreBtn->mapToGlobal(QPoint(0, moreBtn->height())));
+    if (!picked)
+      return;
+    if (picked == launch)
+      emit rustInstanceLaunchRequested(id);
+    else if (picked == all)
+      emit rustInstancesRequested();
+    else if (picked == health)
+      emit rustInstanceHealthCheckRequested(id);
+    else if (picked == logs)
+      emit rustInstanceLogsRequested(id);
+    else if (picked == saves)
+      emit rustInstanceSavesRequested(id);
+    else if (picked == folder)
+      emit rustInstanceFolderRequested(id);
+  });
+  btnLayout->addWidget(moreBtn);
+  btnLayout->addStretch();
+
+  bv->addLayout(btnLayout);
+  cardLayout->addWidget(body);
+  return card;
+}
+
+// 延迟一拍执行重建：合并连续 resize，并保证不在布局激活过程中改动布局
+void HomePage::scheduleRecentPlaysRebuild(){
   if (m_recentPlaysRebuildPending)
     return;
   m_recentPlaysRebuildPending = true;
@@ -2091,7 +2427,15 @@ void HomePage::showEvent(QShowEvent *event)
   m_recentPlaysRefreshPending = true;
   QTimer::singleShot(0, this, [this]() {
     m_recentPlaysRefreshPending = false;
-    reloadRecentPlaysIfChanged();
+    if (m_rustMode)
+    {
+      m_recentPlaysForceRebuild = true;
+      rebuildRecentPlaysContent();
+    }
+    else
+    {
+      reloadRecentPlaysIfChanged();
+    }
   });
   // 皮肤可能在皮肤编辑器/账户页中被更改，回首页时同步一次预览
   refreshSkinPanel();
@@ -2336,6 +2680,13 @@ void HomePage::refresh()
 
 void HomePage::refreshRecentPlays()
 {
+  // Rust 版没有 Java 存档可扫，直接按实例列表重建卡片
+  if (m_rustMode)
+  {
+    m_recentPlaysForceRebuild = true;
+    rebuildRecentPlaysContent();
+    return;
+  }
   reloadRecentPlaysIfChanged();
   loadInstances();
   rebuildInstancesContent();
@@ -3209,9 +3560,9 @@ const int count = qMin(active.size(), 4);
     auto *top = new QHBoxLayout();
     top->setContentsMargins(0, 0, 0, 0);
     top->setSpacing(8);
-    auto *name = new QLabel(task.instanceName);
+    auto *name = new QLabel(task.displayTitle());
     name->setObjectName("homeDownloadName");
-    name->setToolTip(task.currentStep.isEmpty() ? task.instanceName : task.currentStep);
+    name->setToolTip(task.currentStep.isEmpty() ? task.displayTitle() : task.currentStep);
     top->addWidget(name, 1);
 
     // 环形进度代替朴素进度条
@@ -3486,4 +3837,5 @@ void HomePage::showPerformanceDetail(const QString &cardName)
     }
   }
 }
+
 

@@ -52,6 +52,8 @@ struct BedrockVersionEntry
 
     bool hasDirectPackage = false; ///< mcappx：是否存在可直接下载的安装包
     QString packageUrl;            ///< mcappx：安装包直链（.msixvc）
+    QStringList packageMirrors;    ///< mcappx：同一份安装包的各 CDN 节点（含 packageUrl，按默认优先顺序）
+    QString packageMd5;            ///< mcappx：安装包 MD5（用于下载后校验，可能为空）
     QString packageArch;           ///< mcappx：安装包架构（x64 / neutral ...）
 
     QVector<BedrockCloudLink> cloudLinks; ///< mcapks：网盘下载链接
@@ -76,6 +78,18 @@ public:
 
     /// 源显示名（用于错误提示）
     static QString sourceDisplayName(const QString &source);
+
+    /**
+     * @brief 同一份安装包在各 CDN 节点上的直链（多源）
+     *
+     * mcappx 数据库只给 assets1.xboxlive.cn 一条地址，但同一份文件在其余
+     * assetsN.xboxlive.(cn|com) 上都能取到；不同节点速度差很多（国内域实测
+     * 20 倍以上），下载前可逐个测速挑最快的。
+     */
+    static QStringList packageMirrors(const QString &packageUrl);
+
+    /// 节点显示名（域名，例如 assets2.xboxlive.cn）
+    static QString mirrorLabel(const QString &url);
 
 signals:
     /// 全部可用源拉取完成后发射（合并、去重、按版本号降序）
@@ -132,4 +146,8 @@ private:
     QString m_mcappxError;
     QString m_mcapksError;
     QString m_bbkError;
+
+    /// mcappx 列表拉取失败后的重试次数（网络抖动时自动重试一次）
+    int m_mcappxRetries = 0;
+    static constexpr int kMaxListRetries = 1;
 };

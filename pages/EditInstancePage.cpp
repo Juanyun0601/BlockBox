@@ -249,6 +249,10 @@ void EditInstancePage::refreshLoaderCards()
         {"liteloader",   tr("LiteLoader"),   "#1abc9c",  "",  ""},
         {"optifine",     tr("OptiFine"),     "#e67e22",  "",  ""},
         {"fabric-api",   tr("Fabric API"),   "#9b59b6",  "",  ""},
+        // 以下已经有安装器与版本页，只是以前没放进选择列表
+        {"cleanroom",    tr("Cleanroom"),    "#16a085",  "",  ""},
+        {"optifabric",   tr("OptiFabric"),   "#c0392b",  "",  ""},
+        {"legacyfabric", tr("Legacy Fabric"),"#7f8c8d",  "",  ""},
     };
 
     for (const LoaderDef &def : loaderDefs) {

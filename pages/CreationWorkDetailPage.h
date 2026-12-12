@@ -15,6 +15,7 @@
 #include "components/ForumKit.h"
 #include "utils/ForumContentService.h"
 
+class QComboBox;
 class QHBoxLayout;
 class QLabel;
 class QPushButton;
@@ -62,6 +63,8 @@ private:
     void renderVersions(const QVector<ForumPluginVersionInfo> &versions);
     void editWork();
     void deleteWork();
+    /** 改合集：把作品归档到某个合集、新建一个合集，或移出合集 */
+    void changeCollection();
     void uploadNewVersion();
     void setStatus(const QString &text, bool error = false);
 
@@ -79,6 +82,9 @@ private:
     ForumKit::ElidedLabel *m_titleLabel = nullptr;
     QHBoxLayout *m_badgeLayout = nullptr;
     QLabel *m_metaLabel = nullptr;
+    /** 所属合集：左边一行说明，右边「改合集」入口 */
+    QLabel *m_collectionLabel = nullptr;
+    QPushButton *m_collectionButton = nullptr;
 
     // 数据卡
     QLabel *m_statViews = nullptr;

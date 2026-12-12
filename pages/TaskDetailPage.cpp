@@ -11,6 +11,8 @@
 #include <QDesktopServices>
 #include <QFont>
 #include <QFrame>
+#include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QStyle>
 #include <QTextCursor>
@@ -21,6 +23,36 @@
 
 #include "utils/DownloadUtils.h"
 #include "utils/ThemeManager.h"
+
+namespace {
+
+/// 磁贴里放的短体积：358.8 MB 这种，比「358.80 MB / 780.00 MB」窄一半，
+/// 窄窗口下也不会被相邻磁贴切掉
+QString compactSize(qint64 bytes)
+{
+    constexpr double kKb = 1024.0;
+    constexpr double kMb = 1024.0 * 1024.0;
+    constexpr double kGb = 1024.0 * 1024.0 * 1024.0;
+    if (bytes <= 0)
+    {
+        return QStringLiteral("0 B");
+    }
+    if (bytes < kKb)
+    {
+        return QStringLiteral("%1 B").arg(bytes);
+    }
+    if (bytes < kMb)
+    {
+        return QStringLiteral("%1 KB").arg(bytes / kKb, 0, 'f', 0);
+    }
+    if (bytes < kGb)
+    {
+        return QStringLiteral("%1 MB").arg(bytes / kMb, 0, 'f', 1);
+    }
+    return QStringLiteral("%1 GB").arg(bytes / kGb, 0, 'f', 2);
+}
+
+} // namespace
 
 TaskDetailPage::TaskDetailPage(QWidget *parent)
     : QWidget(parent)
@@ -39,8 +71,12 @@ TaskDetailPage::TaskDetailPage(QWidget *parent)
     , m_statSize(nullptr)
     , m_statEta(nullptr)
     , m_statThreads(nullptr)
+    , m_heroLayout(nullptr)
+    , m_heroRight(nullptr)
+    , m_heroStacked(false)
     , m_ring(nullptr)
     , m_stageChip(nullptr)
+    , m_stageCardSub(nullptr)
     , m_stepper(nullptr)
     , m_bigPctLabel(nullptr)
     , m_bigBar(nullptr)
@@ -48,6 +84,8 @@ TaskDetailPage::TaskDetailPage(QWidget *parent)
     , m_footRight(nullptr)
     , m_speedChart(nullptr)
     , m_fileCountChip(nullptr)
+    , m_filesCardSub(nullptr)
+    , m_fileScroll(nullptr)
     , m_fileListContainer(nullptr)
     , m_fileListLayout(nullptr)
     , m_infoGrid(nullptr)
@@ -56,6 +94,8 @@ TaskDetailPage::TaskDetailPage(QWidget *parent)
     , m_pauseButton(nullptr)
     , m_cancelButton(nullptr)
     , m_restartButton(nullptr)
+    , m_actionTitle(nullptr)
+    , m_actionSub(nullptr)
 {
     initUI();
 
@@ -87,7 +127,8 @@ TaskDetailPage::~TaskDetailPage()
  * UI 构建
  * ============================================================ */
 QWidget *TaskDetailPage::createCard(QWidget *content, const QString &title,
-                                    const QString &subtitle, const QString &cardTitleObject)
+                                    const QString &subtitle, const QString &cardTitleObject,
+                                    QLabel **subLabelOut)
 {
     QWidget *card = new QWidget(this);
     card->setObjectName(QStringLiteral("tdCard"));
@@ -110,6 +151,10 @@ QWidget *TaskDetailPage::createCard(QWidget *content, const QString &title,
             QLabel *subLabel = new QLabel(subtitle, card);
             subLabel->setObjectName(QStringLiteral("tdCardSub"));
             headLayout->addWidget(subLabel);
+            if (subLabelOut)
+            {
+                *subLabelOut = subLabel;
+            }
         }
 
         headLayout->addStretch();
@@ -135,9 +180,10 @@ QLabel *TaskDetailPage::createStatTile(const QString &label, const QString &id)
     tileLayout->addWidget(labelWidget);
 
     QLabel *valueWidget = new QLabel(QStringLiteral("—"), tile);
-    valueWidget->setObjectName(QStringLiteral("tdStatValue"));
     valueWidget->setObjectName(id);
     valueWidget->setProperty("accent", true);
+    // 数值不换行：宁可磁贴按内容变宽，也不把「358.80 MB / 780.00 MB」切成两半
+    valueWidget->setWordWrap(false);
     tileLayout->addWidget(valueWidget);
 
     return valueWidget;
@@ -203,9 +249,9 @@ void TaskDetailPage::initUI()
     /* --- Hero 卡 --- */
     QWidget *heroCard = new QWidget(content);
     heroCard->setObjectName(QStringLiteral("tdHero"));
-    QHBoxLayout *heroLayout = new QHBoxLayout(heroCard);
-    heroLayout->setContentsMargins(28, 24, 28, 24);
-    heroLayout->setSpacing(28);
+    m_heroLayout = new QBoxLayout(QBoxLayout::LeftToRight, heroCard);
+    m_heroLayout->setContentsMargins(28, 24, 28, 24);
+    m_heroLayout->setSpacing(28);
 
     QVBoxLayout *heroLeft = new QVBoxLayout();
     heroLeft->setSpacing(8);
@@ -224,7 +270,7 @@ void TaskDetailPage::initUI()
     m_heroChipsLayout = new QHBoxLayout(m_heroChipsRow);
     m_heroChipsLayout->setContentsMargins(0, 10, 0, 0);
     m_heroChipsLayout->setSpacing(8);
-    for (const QString &text : {tr("实例：—"), tr("版本：—"), tr("加载器：—")})
+    for (const QString &text : {tr("实例：—"), tr("版本：—"), tr("加载器：—"), tr("资源：—")})
     {
         QLabel *chip = createChip(text);
         m_heroChips.append(chip);
@@ -232,28 +278,35 @@ void TaskDetailPage::initUI()
     }
     m_heroChipsLayout->addStretch();
     heroLeft->addWidget(m_heroChipsRow);
-    heroLayout->addLayout(heroLeft, 3);
+    m_heroLayout->addLayout(heroLeft, 3);
 
-    QVBoxLayout *heroRight = new QVBoxLayout();
+    QBoxLayout *heroRight = new QBoxLayout(QBoxLayout::TopToBottom);
+    m_heroRight = heroRight;
     heroRight->setSpacing(12);
     heroRight->setAlignment(Qt::AlignCenter);
-
     m_ring = new RingProgressWidget(heroCard);
     m_ring->setObjectName(QStringLiteral("tdRing"));
     heroRight->addWidget(m_ring, 0, Qt::AlignCenter);
 
-    QHBoxLayout *statsRow = new QHBoxLayout();
-    statsRow->setSpacing(10);
+    QWidget *statsWidget = new QWidget(heroCard);
+    QGridLayout *statsGrid = new QGridLayout(statsWidget);
+    statsGrid->setContentsMargins(0, 0, 0, 0);
+    statsGrid->setHorizontalSpacing(10);
+    statsGrid->setVerticalSpacing(10);
     m_statSpeed = createStatTile(tr("下载速度"), QStringLiteral("tdStatSpeed"));
     m_statSize  = createStatTile(tr("已下载"), QStringLiteral("tdStatSize"));
     m_statEta   = createStatTile(tr("预计剩余"), QStringLiteral("tdStatEta"));
     m_statThreads = createStatTile(tr("当前阶段"), QStringLiteral("tdStatStage"));
-    statsRow->addWidget(m_statSpeed->parentWidget());
-    statsRow->addWidget(m_statSize->parentWidget());
-    statsRow->addWidget(m_statEta->parentWidget());
-    statsRow->addWidget(m_statThreads->parentWidget());
-    heroRight->addLayout(statsRow);
-    heroLayout->addLayout(heroRight, 4);
+    const QList<QWidget *> statTiles = {m_statSpeed->parentWidget(), m_statSize->parentWidget(),
+                                        m_statEta->parentWidget(), m_statThreads->parentWidget()};
+    for (int i = 0; i < statTiles.size(); ++i)
+    {
+        statsGrid->addWidget(statTiles.at(i), 0, i);
+        // 四块指标平分整行：窄窗口堆叠时右侧不会留一大片空白
+        statsGrid->setColumnStretch(i, 1);
+    }
+    heroRight->addWidget(statsWidget, 1);
+    m_heroLayout->addLayout(heroRight, 4);
 
     contentLayout->addWidget(heroCard);
 
@@ -307,7 +360,9 @@ void TaskDetailPage::initUI()
 
     stepperLayout->addWidget(bigProgressWidget);
 
-    contentLayout->addWidget(createCard(stepperWidget, tr("整体进度"), tr("任务由多个阶段组成，当前自动进行中")));
+    contentLayout->addWidget(createCard(stepperWidget, tr("整体进度"),
+                                        tr("任务由多个阶段组成，当前自动进行中"),
+                                        QStringLiteral("tdCardTitle"), &m_stageCardSub));
 
     /* --- 双栏：文件清单 + 速度曲线 --- */
     QHBoxLayout *twoCol = new QHBoxLayout();
@@ -327,9 +382,19 @@ void TaskDetailPage::initUI()
     m_fileCountChip = new QLabel(tr("0 / 0 完成"), fileCardContent);
     m_fileCountChip->setObjectName(QStringLiteral("tdStageChip"));
     fileCardLayout->addWidget(m_fileCountChip, 0, Qt::AlignLeft);
-    fileCardLayout->addWidget(m_fileListContainer);
 
-    QWidget *filesCard = createCard(fileCardContent, tr("文件清单"), tr("每个文件独立线程下载"));
+    // 文件清单自己滚动：整合包动辄几百个模组，全部铺开会把整页顶到几千像素
+    m_fileScroll = new QScrollArea(fileCardContent);
+    m_fileScroll->setObjectName(QStringLiteral("tdFileScroll"));
+    m_fileScroll->setWidgetResizable(true);
+    m_fileScroll->setFrameShape(QFrame::NoFrame);
+    m_fileScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_fileScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_fileScroll->setWidget(m_fileListContainer);
+    fileCardLayout->addWidget(m_fileScroll, 1);
+
+    QWidget *filesCard = createCard(fileCardContent, tr("文件清单"), tr("每个文件独立线程下载"),
+                                    QStringLiteral("tdCardTitle"), &m_filesCardSub);
     filesCard->setMinimumWidth(360);
     twoCol->addWidget(filesCard, 3);
 
@@ -391,8 +456,7 @@ void TaskDetailPage::initUI()
     m_logView->setObjectName(QStringLiteral("tdLog"));
     m_logView->setReadOnly(true);
     m_logView->setFrameShape(QFrame::NoFrame);
-    m_logView->setMinimumHeight(160);
-    m_logView->setMaximumHeight(240);
+    m_logView->setFixedHeight(96);
     m_logView->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     m_logView->document()->setMaximumBlockCount(600);
     m_logView->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -406,12 +470,12 @@ void TaskDetailPage::initUI()
 
     QVBoxLayout *actionInfo = new QVBoxLayout();
     actionInfo->setSpacing(2);
-    QLabel *actionTitle = new QLabel(tr("需要暂停或取消这个任务？"), actionContent);
-    actionTitle->setObjectName(QStringLiteral("tdCardTitle"));
-    actionInfo->addWidget(actionTitle);
-    QLabel *actionSub = new QLabel(tr("暂停后可随时继续，取消将删除已下载的临时文件"), actionContent);
-    actionSub->setObjectName(QStringLiteral("tdCardSub"));
-    actionInfo->addWidget(actionSub);
+    m_actionTitle = new QLabel(tr("需要暂停或取消这个任务？"), actionContent);
+    m_actionTitle->setObjectName(QStringLiteral("tdCardTitle"));
+    actionInfo->addWidget(m_actionTitle);
+    m_actionSub = new QLabel(tr("暂停后可随时继续，取消将删除已下载的临时文件"), actionContent);
+    m_actionSub->setObjectName(QStringLiteral("tdCardSub"));
+    actionInfo->addWidget(m_actionSub);
     actionLayout->addLayout(actionInfo, 1);
 
     m_restartButton = new QPushButton(tr("打开目录"), actionContent);
@@ -462,7 +526,9 @@ void TaskDetailPage::setTaskId(const QString &taskId)
     m_animSpeed = 0.0;
     m_smoothEta = -1;
     m_logCount = 0;
+    m_lastLoggedStep.clear();
     m_logView->clear();
+    m_logView->setFixedHeight(96);
     m_speedChart->clearSamples();
 
     applyTaskTypeLayout();
@@ -471,6 +537,15 @@ void TaskDetailPage::setTaskId(const QString &taskId)
     if (m_currentTask.type == TaskType::InstanceInstall && !m_currentTask.instanceName.isEmpty())
     {
         appendLog(tr("目标实例：%1 · 版本 %2").arg(m_currentTask.instanceName, m_currentTask.mcVersion));
+    }
+    else if (m_currentTask.type == TaskType::ModpackInstall)
+    {
+        appendLog(tr("整合包：%1%2")
+                      .arg(m_currentTask.instanceName.isEmpty() ? m_typeLabel
+                                                                : m_currentTask.instanceName,
+                           m_currentTask.mcVersion.isEmpty()
+                               ? QString()
+                               : tr(" · 游戏版本 %1").arg(m_currentTask.mcVersion)));
     }
     else
     {
@@ -544,10 +619,69 @@ void TaskDetailPage::updateThemeColors()
 /* ============================================================
  * 显示更新
  * ============================================================ */
+QStringList TaskDetailPage::modpackStageNames() const
+{
+    // 和 ModpackImporter 的流水线一一对应；没有加载器的包少挂一个不会走的阶段
+    if (m_modpackHasLoader)
+    {
+        return {tr("下载整合包"), tr("安装游戏本体"), tr("安装加载器"),
+                tr("下载模组"), tr("解压覆盖"), tr("安装完成")};
+    }
+    return {tr("下载整合包"), tr("安装游戏本体"), tr("下载模组"),
+            tr("解压覆盖"), tr("安装完成")};
+}
+
+int TaskDetailPage::modpackStepForPercent(double percent) const
+{
+    // 整条任务的比例尺：压缩包下载 0~15%，之后安装段按 30/60/75/92 折算到 100%
+    const double bandDownloadPack = 15.0;
+    const double bandVersionEnd = bandDownloadPack + (100.0 - bandDownloadPack) * 0.30;
+    const double bandModsEnd = bandDownloadPack + (100.0 - bandDownloadPack) * 0.90;
+
+    if (percent < bandDownloadPack)
+    {
+        return 0;
+    }
+    if (percent < bandVersionEnd)
+    {
+        return 1;
+    }
+
+    if (m_modpackHasLoader)
+    {
+        // 加载器 30~60（45.6% ~ 66%），模组 60~90，解压 90~100
+        if (percent < bandDownloadPack + (100.0 - bandDownloadPack) * 0.60)
+        {
+            return 2;
+        }
+        if (percent < bandModsEnd)
+        {
+            return 3;
+        }
+        if (percent < 99.5)
+        {
+            return 4;
+        }
+        return 5;
+    }
+
+    if (percent < bandModsEnd)
+    {
+        return 2;
+    }
+    if (percent < 99.5)
+    {
+        return 3;
+    }
+    return 4;
+}
+
 void TaskDetailPage::applyTaskTypeLayout()
 {
     const TaskType type = m_currentTask.type;
     m_typeLabel = taskTypeDisplayName(type);
+    m_modpackHasLoader = !m_currentTask.loaders.isEmpty();
+    const bool isModpack = (type == TaskType::ModpackInstall);
 
     switch (type)
     {
@@ -561,8 +695,15 @@ void TaskDetailPage::applyTaskTypeLayout()
     case TaskType::ContentDownload:
         m_stageNames = {tr("下载文件"), tr("完成")};
         break;
+    case TaskType::ModpackInstall:
+        m_stageNames = modpackStageNames();
+        break;
     case TaskType::LanTransfer:
         m_stageNames = {tr("传输中"), tr("传输完成")};
+        break;
+    case TaskType::RustInstall:
+        m_stageNames = {tr("安装运行时"), tr("下载游戏版本"), tr("准备 26.3 资源"),
+                        tr("生成资源"), tr("完成")};
         break;
     default:
         m_stageNames = {tr("下载中"), tr("完成")};
@@ -570,13 +711,50 @@ void TaskDetailPage::applyTaskTypeLayout()
     }
     m_stepper->setStages(m_stageNames);
 
-    // 信息卡首行：实例类任务叫「目标实例」，其余叫「任务名称」
+    // 信息卡首行：实例类任务叫「目标实例」；整合包装完才有实例，叫「新实例」
     if (m_infoLabels.contains(tr("目标实例")))
     {
         const bool instanceLike = (type == TaskType::InstanceInstall
                                    || type == TaskType::LoaderInstall
                                    || type == TaskType::ContentDownload);
-        m_infoLabels[tr("目标实例")]->setText(instanceLike ? tr("目标实例") : tr("任务名称"));
+        m_infoLabels[tr("目标实例")]->setText(isModpack ? tr("新实例")
+                                            : (instanceLike ? tr("目标实例") : tr("任务名称")));
+    }
+
+    // Rust 版安装：行的名字换成本地习惯的说法（版本 tag 不是加载器）
+    if (type == TaskType::RustInstall)
+    {
+        if (m_infoLabels.contains(tr("目标实例")))
+            m_infoLabels[tr("目标实例")]->setText(tr("新实例"));
+        if (m_infoLabels.contains(tr("加载器")))
+            m_infoLabels[tr("加载器")]->setText(tr("Horizon 版本"));
+        if (m_infoLabels.contains(tr("游戏版本")))
+            m_infoLabels[tr("游戏版本")]->setText(tr("我的世界版本"));
+        if (m_infoLabels.contains(tr("下载来源")))
+            m_infoLabels[tr("下载来源")]->setText(tr("安装来源"));
+    }
+
+    // 卡片副标题 / 页头标题跟着任务类型走，整合包不再写「下载」
+    const bool installLike = isModpack || (type == TaskType::RustInstall);
+    m_pageTitleLabel->setText(installLike ? tr("安装详情") : tr("下载详情"));
+    if (m_stageCardSub)
+    {
+        m_stageCardSub->setText(isModpack
+                                    ? tr("下载压缩包、装本体与加载器、下模组，一次走完")
+                                    : (type == TaskType::RustInstall
+                                           ? tr("运行时、游戏版本、26.3 资源与实例，一次装完")
+                                           : tr("任务由多个阶段组成，当前自动进行中")));
+    }
+    if (m_filesCardSub)
+    {
+        m_filesCardSub->setText(isModpack ? tr("整合包里的模组与覆盖文件")
+                                          : tr("每个文件独立线程下载"));
+    }
+    if (m_actionTitle && m_actionSub)
+    {
+        m_actionTitle->setText(isModpack ? tr("想停掉这次安装？") : tr("需要暂停或取消这个任务？"));
+        m_actionSub->setText(isModpack ? tr("整合包安装不能中途暂停，取消会清掉已下载的压缩包")
+                                       : tr("暂停后可随时继续，取消将删除已下载的临时文件"));
     }
 }
 
@@ -592,7 +770,27 @@ void TaskDetailPage::updateDisplay()
 
     // 标题动词按任务类型区分
     const TaskType taskType = m_currentTask.type;
-    if (m_currentTask.instanceName.isEmpty())
+    const bool isModpack = (taskType == TaskType::ModpackInstall);
+
+    // 整合包的版本 / 加载器要等压缩包解析完才知道：元信息一到就重排阶段步条，
+    // 免得「安装加载器」这一步一直挂在那里却永远不走
+    if (isModpack && !m_modpackHasLoader && !m_currentTask.loaders.isEmpty())
+    {
+        applyTaskTypeLayout();
+    }
+
+    const bool isContentTask = (taskType == TaskType::ContentDownload
+                                && !m_currentTask.contentName.isEmpty());
+    if (isContentTask)
+    {
+        // 资源任务按「资源类别 + 资源名」起标题（下载模组 JEI），
+        // 与安装实例的「安装 xxx」区分开
+        m_heroTitleLabel->setText(tr("下载%1 %2")
+                                      .arg(m_currentTask.contentLabel,
+                                           m_currentTask.contentName)
+                                      .trimmed());
+    }
+    else if (m_currentTask.instanceName.isEmpty())
     {
         m_heroTitleLabel->setText(m_typeLabel);
     }
@@ -600,7 +798,8 @@ void TaskDetailPage::updateDisplay()
     {
         m_heroTitleLabel->setText(tr("传输 %1").arg(m_currentTask.instanceName));
     }
-    else if (taskType == TaskType::InstanceInstall || taskType == TaskType::LoaderInstall)
+    else if (taskType == TaskType::InstanceInstall || taskType == TaskType::LoaderInstall
+             || isModpack)
     {
         m_heroTitleLabel->setText(tr("安装 %1").arg(m_currentTask.instanceName));
     }
@@ -615,26 +814,47 @@ void TaskDetailPage::updateDisplay()
                                || taskType == TaskType::ContentDownload);
     QList<QPair<bool, QString>> chipSpecs;
     chipSpecs.append({true,
-        instanceLike ? tr("实例：%1").arg(m_currentTask.instanceName.isEmpty()
-                                             ? tr("未知实例") : m_currentTask.instanceName)
-                     : tr("任务：%1").arg(m_currentTask.instanceName.isEmpty()
-                                              ? m_typeLabel : m_currentTask.instanceName)});
+        isModpack ? tr("整合包：%1").arg(m_currentTask.instanceName.isEmpty()
+                                            ? m_typeLabel : m_currentTask.instanceName)
+                  : (instanceLike
+                         ? tr("实例：%1").arg(m_currentTask.instanceName.isEmpty()
+                                                  ? tr("未知实例") : m_currentTask.instanceName)
+                         : tr("任务：%1").arg(m_currentTask.instanceName.isEmpty()
+                                                  ? m_typeLabel : m_currentTask.instanceName))});
     chipSpecs.append({!m_currentTask.mcVersion.isEmpty(),
         tr("版本：%1").arg(m_currentTask.mcVersion)});
     chipSpecs.append({!m_currentTask.loaders.isEmpty(),
         tr("加载器：%1").arg(m_currentTask.loaders.join(QStringLiteral("、")))});
+    chipSpecs.append({taskType == TaskType::ContentDownload
+                          && !m_currentTask.contentLabel.isEmpty(),
+        tr("资源：%1").arg(m_currentTask.contentLabel)});
 
     for (int i = 0; i < m_heroChips.size() && i < chipSpecs.size(); ++i)
     {
-        m_heroChips[i]->setText(chipSpecs.at(i).second);
-        m_heroChips[i]->setVisible(chipSpecs.at(i).first);
+        // 整合包名可能很长：单枚胶囊限宽，超出用省略号收尾（完整文本进悬停提示），
+        // 这样一排胶囊的宽度是可预期的，不会把 Hero 右侧的指标挤出去
+        QLabel *chip = m_heroChips[i];
+        const QString fullText = chipSpecs.at(i).second;
+        const int maxWidth = (i == 0) ? 280 : 220;
+        chip->setText(chip->fontMetrics().elidedText(fullText, Qt::ElideRight, maxWidth));
+        chip->setToolTip(fullText);
+        chip->setVisible(chipSpecs.at(i).first);
     }
 
-    m_heroSubLabel->setText(tr("正在传输 %1 · 共 %2 个文件")
-                                .arg(m_currentTask.currentFile.isEmpty()
-                                         ? tr("游戏文件") : m_currentTask.currentFile)
-                                .arg(m_currentTask.fileQueue.isEmpty()
-                                         ? tr("—") : QString::number(m_currentTask.fileQueue.size())));
+    // 副标题：优先说「这一步在干什么」（安装阶段会一路换文案），
+    // 再补文件数量；没有步骤文案时才退回正在传输的文件名
+    QString subText = m_currentTask.currentStep;
+    if (subText.isEmpty())
+    {
+        subText = tr("正在传输 %1").arg(m_currentTask.currentFile.isEmpty()
+                                            ? tr("游戏文件") : m_currentTask.currentFile);
+    }
+    const int knownFiles = m_fileRows.size();
+    if (knownFiles > 0)
+    {
+        subText = tr("%1 · 共 %2 个文件").arg(subText).arg(knownFiles);
+    }
+    m_heroSubLabel->setText(subText);
 
     // 环形进度
     m_ring->setProgress(displayed);
@@ -655,6 +875,10 @@ void TaskDetailPage::updateDisplay()
     {
         stepIndex = qBound(0, static_cast<int>(m_currentTask.stage), stepCount - 1);
     }
+    else if (isModpack)
+    {
+        stepIndex = modpackStepForPercent(m_currentTask.progressDouble);
+    }
     else
     {
         // 用真实进度而非动画平滑值判定阶段，阶段切换即时；
@@ -662,6 +886,14 @@ void TaskDetailPage::updateDisplay()
         const double realPercent = m_currentTask.progressDouble;
         if (taskType == TaskType::LoaderInstall)
             stepIndex = realPercent >= 99.5 ? 2 : (realPercent >= 90.0 ? 1 : 0);
+        else if (taskType == TaskType::RustInstall)
+            // 与安装流水线的进度区间对齐：运行时 0-25 / 版本 25-60 /
+            // 26.3 资源 60-85 / 生成资源 85-97 / 完成
+            stepIndex = realPercent >= 99.5 ? 4
+                        : realPercent >= 85.0 ? 3
+                        : realPercent >= 60.0 ? 2
+                        : realPercent >= 25.0 ? 1
+                                              : 0;
         else
             stepIndex = realPercent >= 99.5 ? stepCount - 1 : 0;
     }
@@ -674,7 +906,8 @@ void TaskDetailPage::updateDisplay()
                              .arg(currentStageLabel(stepIndex)));
 
     // 指标
-    if (m_currentTask.downloadSpeed > 0 && m_currentTask.status == DownloadTaskStatus::Downloading)
+    const bool isDownloading = (m_currentTask.status == DownloadTaskStatus::Downloading);
+    if (m_currentTask.downloadSpeed > 0 && isDownloading)
     {
         const double mbps = m_currentTask.downloadSpeed / 1024.0 / 1024.0;
         m_animSpeed = mbps;
@@ -682,14 +915,14 @@ void TaskDetailPage::updateDisplay()
     }
     else if (!m_simulating || m_animSpeed <= 0.0)
     {
-        m_statSpeed->setText(QStringLiteral("0.0 MB/s"));
+        // 安装阶段没有字节流：显示破折号比「0.0 MB/s」诚实
+        m_statSpeed->setText(isDownloading ? QStringLiteral("0.0 MB/s") : tr("—"));
     }
 
     if (m_currentTask.bytesTotal > 0)
     {
-        m_statSize->setText(QStringLiteral("%1 / %2")
-                                .arg(DownloadUtils::formatSize(m_currentTask.bytesReceived),
-                                     DownloadUtils::formatSize(m_currentTask.bytesTotal)));
+        // 磁贴只放已下载量，总量交给下面的进度脚注，窄窗口也切不断数字
+        m_statSize->setText(compactSize(m_currentTask.bytesReceived));
         m_footLeft->setText(tr("已下载 %1 · 共 %2")
                                 .arg(DownloadUtils::formatSize(m_currentTask.bytesReceived),
                                      DownloadUtils::formatSize(m_currentTask.bytesTotal)));
@@ -697,9 +930,10 @@ void TaskDetailPage::updateDisplay()
     else
     {
         m_statSize->setText(tr("计算中…"));
+        m_footLeft->setText(tr("整体进度 %1%").arg(qRound(displayed)));
     }
 
-    if (m_currentTask.downloadSpeed > 0 && m_currentTask.status == DownloadTaskStatus::Downloading
+    if (m_currentTask.downloadSpeed > 0 && isDownloading
         && m_currentTask.bytesTotal > 0)
     {
         const qint64 remaining = m_currentTask.bytesTotal - m_currentTask.bytesReceived;
@@ -729,7 +963,7 @@ void TaskDetailPage::updateDisplay()
     else
     {
         m_smoothEta = -1;
-        m_statEta->setText(QStringLiteral("--:--:--"));
+        m_statEta->setText(tr("—"));
     }
 
     m_statThreads->setText(currentStageLabel(m_currentStepIndex));
@@ -745,7 +979,9 @@ void TaskDetailPage::updateDisplay()
         }
     };
     setInfo(tr("目标实例"), m_currentTask.instanceName.isEmpty() ? tr("未知实例") : m_currentTask.instanceName);
-    setInfo(tr("游戏版本"), m_currentTask.mcVersion.isEmpty() ? tr("—") : m_currentTask.mcVersion);
+    setInfo(tr("游戏版本"), m_currentTask.mcVersion.isEmpty()
+                                ? (isModpack ? tr("压缩包解析中…") : tr("—"))
+                                : m_currentTask.mcVersion);
     setInfo(tr("加载器"), m_currentTask.loaders.isEmpty() ? tr("无") : m_currentTask.loaders.join(QStringLiteral("、")));
     QString sourceLabel = tr("下载引擎");
     switch (m_currentTask.type)
@@ -755,6 +991,8 @@ void TaskDetailPage::updateDisplay()
     case TaskType::RuntimeDependency: sourceLabel = tr("依赖清单"); break;
     case TaskType::JavaDownload:      sourceLabel = tr("镜像源"); break;
     case TaskType::DirectDownload:    sourceLabel = tr("下载直链"); break;
+    case TaskType::ModpackInstall:    sourceLabel = tr("资源仓库"); break;
+    case TaskType::RustInstall:       sourceLabel = tr("Horizon 官方镜像"); break;
     default: break;
     }
     setInfo(tr("下载来源"), sourceLabel);
@@ -782,6 +1020,19 @@ void TaskDetailPage::updateDisplay()
         }
     }
     m_fileCountChip->setText(tr("%1 / %2 完成").arg(done).arg(total));
+    updateFileListHeight();
+
+    // 步骤文案变了就记一行日志：安装类任务平时不刷进度日志，日志会一直是空的
+    if (!m_currentTask.currentStep.isEmpty())
+    {
+        QString signature = m_currentTask.currentStep;
+        signature.remove(QRegularExpression(QStringLiteral("[0-9]+")));
+        if (signature != m_lastLoggedStep)
+        {
+            m_lastLoggedStep = signature;
+            appendLog(m_currentTask.currentStep);
+        }
+    }
 
     updateStatusPill();
     updateButtons();
@@ -790,6 +1041,7 @@ void TaskDetailPage::updateDisplay()
 void TaskDetailPage::updateStatusPill()
 {
     const DownloadTaskStatus status = m_currentTask.status;
+    const bool isModpack = (m_currentTask.type == TaskType::ModpackInstall);
     QString text;
     QString state;
     switch (status)
@@ -797,11 +1049,11 @@ void TaskDetailPage::updateStatusPill()
     case DownloadTaskStatus::Queued:
         text = tr("排队中"); state = QStringLiteral("queued"); break;
     case DownloadTaskStatus::Downloading:
-        text = tr("下载中"); state = QStringLiteral("running"); break;
+        text = isModpack ? tr("安装中") : tr("下载中"); state = QStringLiteral("running"); break;
     case DownloadTaskStatus::Paused:
         text = tr("已暂停"); state = QStringLiteral("paused"); break;
     case DownloadTaskStatus::Completed:
-        text = tr("已完成"); state = QStringLiteral("done"); break;
+        text = isModpack ? tr("安装完成") : tr("已完成"); state = QStringLiteral("done"); break;
     case DownloadTaskStatus::Failed:
         text = tr("失败：%1").arg(m_currentTask.statusMessage); state = QStringLiteral("failed"); break;
     case DownloadTaskStatus::Cancelled:
@@ -821,6 +1073,17 @@ void TaskDetailPage::updateButtons()
 
     m_cancelButton->setEnabled(isCancellable);
     m_cancelButton->setText(isCancellable ? tr("取消任务") : tr("已结束"));
+
+    // 目录要等实例真正落盘才有得开（整合包装完才知道落在哪）
+    m_restartButton->setEnabled(!m_currentTask.instancePath.isEmpty());
+
+    // 整合包安装是导入器一串阶段，中途没有可暂停的传输，别给一个点了没反应的按钮
+    if (m_currentTask.type == TaskType::ModpackInstall)
+    {
+        m_pauseButton->setVisible(false);
+        return;
+    }
+    m_pauseButton->setVisible(true);
 
     if (isResumable)
     {
@@ -890,6 +1153,55 @@ void TaskDetailPage::resetFileList()
         delete item;
     }
     m_fileRows.clear();
+    updateFileListHeight();
+}
+
+void TaskDetailPage::updateHeroLayout()
+{
+    if (!m_heroLayout)
+    {
+        return;
+    }
+
+    // 窄窗口（侧边栏展开或小屏）左右分栏塞不下：改成上下堆叠，
+    // 标题 / 胶囊占满一整行，环形进度与四个指标排成一行放在下面，
+    // 不会再出现右侧磁贴被切掉半个数字的情况
+    const bool stacked = (width() < 1160);
+    if (stacked == m_heroStacked)
+    {
+        return;
+    }
+    m_heroStacked = stacked;
+
+    m_heroLayout->setDirection(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    m_heroLayout->setStretch(0, stacked ? 0 : 3);
+    m_heroLayout->setStretch(1, stacked ? 0 : 4);
+    // 堆叠时环形进度和指标并排，别把 Hero 拉成一长条
+    m_heroRight->setDirection(stacked ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    m_heroRight->setAlignment(stacked ? Qt::Alignment() : Qt::AlignCenter);
+}
+
+void TaskDetailPage::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateHeroLayout();
+}
+
+void TaskDetailPage::updateFileListHeight()
+{
+    if (!m_fileScroll)
+    {
+        return;
+    }
+
+    // 行数少时按内容高，超过上限就固定高度内部滚动
+    m_fileListLayout->activate();
+    const int contentHeight = m_fileListContainer->sizeHint().height();
+    const int capped = qBound(64, contentHeight + 4, 288);
+    if (m_fileScroll->height() != capped)
+    {
+        m_fileScroll->setFixedHeight(capped);
+    }
 }
 
 void TaskDetailPage::upsertFileRow(const QString &fileName, qint64 received, qint64 total)
@@ -963,6 +1275,13 @@ void TaskDetailPage::upsertFileRow(const QString &fileName, qint64 received, qin
 
     row.bar->style()->unpolish(row.bar);
     row.bar->style()->polish(row.bar);
+
+    // 正在下的那个文件可能排在几百行里：滚一滚让它留在视野里
+    if (m_fileScroll && total > 0 && received > 0 && received < total)
+    {
+        m_fileScroll->ensureWidgetVisible(row.row, 0, 24);
+    }
+    updateFileListHeight();
 }
 
 /* ============================================================
@@ -994,6 +1313,11 @@ void TaskDetailPage::appendLog(const QString &text, const QString &color)
 
     m_logView->verticalScrollBar()->setValue(m_logView->verticalScrollBar()->maximum());
     ++m_logCount;
+
+    // 日志区跟着行数长高，最多长到上限：刚开始几条时不留一大块黑底空面板
+    const int lineHeight = qMax(14, m_logView->fontMetrics().lineSpacing());
+    const int wanted = qBound(96, m_logCount * lineHeight + 30, 220);
+    m_logView->setFixedHeight(wanted);
 }
 
 /* ============================================================

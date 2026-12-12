@@ -15,11 +15,6 @@
 
 #include "HorizonPaths.h"
 
-namespace {
-const char *kCatalogUrl = "https://dl.playhorizon.dev/catalog.json";
-const char *kMirrorBase = "https://dl.playhorizon.dev";
-} // namespace
-
 HorizonCatalog *HorizonCatalog::s_instance = nullptr;
 
 HorizonCatalog *HorizonCatalog::instance()
@@ -37,12 +32,12 @@ HorizonCatalog::HorizonCatalog(QObject *parent)
 
 QString HorizonCatalog::mirrorBase()
 {
-    return QString::fromLatin1(kMirrorBase);
+    return HorizonPaths::mirrorBase();
 }
 
 QString HorizonCatalog::catalogUrl()
 {
-    return QString::fromLatin1(kCatalogUrl);
+    return HorizonPaths::catalogUrl();
 }
 
 QString HorizonCatalog::fileUrl(const HorizonCatalogFile &file)
@@ -74,8 +69,26 @@ void HorizonCatalog::fetch(bool force)
 
     m_fetching = true;
     m_error.clear();
+    m_pendingUrls = HorizonPaths::catalogUrls();
+    m_urlIndex = 0;
+    startNextRequest();
+}
 
-    QNetworkRequest request{QUrl(catalogUrl())};
+void HorizonCatalog::startNextRequest()
+{
+    if (m_reply) {
+        m_reply->deleteLater();
+        m_reply = nullptr;
+    }
+    if (m_urlIndex >= m_pendingUrls.size()) {
+        m_fetching = false;
+        if (m_error.isEmpty())
+            m_error = tr("Horizon 版本清单读取失败。");
+        emit fetchFailed(m_error);
+        return;
+    }
+
+    QNetworkRequest request{QUrl(m_pendingUrls.at(m_urlIndex))};
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBox/1.0"));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -87,7 +100,6 @@ void HorizonCatalog::fetch(bool force)
 
 void HorizonCatalog::onReplyFinished()
 {
-    m_fetching = false;
     if (!m_reply)
         return;
 
@@ -97,19 +109,23 @@ void HorizonCatalog::onReplyFinished()
 
     if (reply->error() != QNetworkReply::NoError) {
         m_error = tr("读取 Horizon 版本清单失败：%1").arg(reply->errorString());
-        emit fetchFailed(m_error);
+        ++m_urlIndex;
+        startNextRequest();
         return;
     }
 
     parse(reply->readAll());
-    if (!m_fetched) {
-        if (m_error.isEmpty())
-            m_error = tr("Horizon 版本清单内容无法识别。");
-        emit fetchFailed(m_error);
+    if (m_fetched) {
+        m_fetching = false;
+        emit fetchedChanged();
         return;
     }
 
-    emit fetchedChanged();
+    // 镜像内容不是有效目录时同样换下一个来源
+    if (m_error.isEmpty())
+        m_error = tr("Horizon 版本清单内容无法识别。");
+    ++m_urlIndex;
+    startNextRequest();
 }
 
 void HorizonCatalog::parse(const QByteArray &data)

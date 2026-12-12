@@ -874,6 +874,35 @@ void InstanceSelectPage::onViewModeChanged(ContentViewSwitch::ViewMode mode)
         rebuildMasonryCards();
 }
 
+QString InstanceSelectPage::instancePathAtGlobalPos(const QPoint &globalPos) const
+{
+    if (!isVisible() || !rect().contains(mapFromGlobal(globalPos)))
+        return QString();
+
+    // 瀑布流：卡片是容器里的普通控件，靠 instancePath 属性和可见区域命中
+    if (m_viewStack && m_viewStack->currentIndex() == 1) {
+        if (!m_masonryContainer || !m_masonryContainer->isVisible())
+            return QString();
+        const QList<QWidget *> cards = m_masonryContainer->findChildren<QWidget *>();
+        for (QWidget *card : cards) {
+            const QVariant pathVar = card->property("instancePath");
+            if (!pathVar.isValid() || !card->isVisible())
+                continue;
+            if (card->visibleRegion().contains(card->mapFromGlobal(globalPos)))
+                return pathVar.toString();
+        }
+        return QString();
+    }
+
+    // 列表式：直接问列表控件这一行是哪台实例
+    if (m_instanceListWidget && m_instanceListWidget->isVisible()) {
+        const QPoint listPos = m_instanceListWidget->viewport()->mapFromGlobal(globalPos);
+        if (QListWidgetItem *item = m_instanceListWidget->itemAt(listPos))
+            return item->data(Qt::UserRole).toString();
+    }
+    return QString();
+}
+
 /* 瀑布流卡片点击 → 启动；右键 → 分类/操作菜单 */
 bool InstanceSelectPage::eventFilter(QObject *watched, QEvent *event)
 {

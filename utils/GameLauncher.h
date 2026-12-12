@@ -26,12 +26,19 @@ class HarmonyGameSurface;
 #include <QDateTime>
 #include <QPair>
 #include <QVector>
+#include <atomic>
 #include <functional>
 
 class ErrorAnalyzer;
 class JavaScanWorker;
 class QThread;
 struct JavaBinaryInfo;
+
+namespace bb {
+namespace harmony {
+class JvmHost;   // 进程内 JVM（安卓 / 鸿蒙共用实现）
+}  // namespace harmony
+}  // namespace bb
 
 /**
  * @brief 文件补全优先级（参考 HMCL/Prism Launcher 的任务优先级设计）
@@ -260,6 +267,16 @@ private:
     int m_windowWaitElapsedMs = 0;         // 已等待游戏窗口/启动确认的累计毫秒数（每次启动重置）
     bool m_gameStartedSuccessfully = false; // 标记游戏窗口是否已成功出现（用于区分启动期崩溃）
     bool m_userCancelled = false;          // 标记本次进程结束是否由用户手动取消触发（区分"用户取消"与"游戏自然退出"）
+
+#ifdef Q_OS_ANDROID
+    // 触屏摇杆当前输出到游戏的方向键状态：只在变化时按键，避免重复按下
+    bool m_touchMoveForward = false;
+    bool m_touchMoveBack = false;
+    bool m_touchMoveLeft = false;
+    bool m_touchMoveRight = false;
+    // 安卓进程内 JVM 句柄（游戏线程里创建，界面上的「停止游戏」用它请求退出）
+    std::atomic<bb::harmony::JvmHost *> m_androidJvm{nullptr};
+#endif
 
     // 缓存: 避免启动流程中重复读取/合并 JSON
     QJsonObject m_cachedMergedJson;

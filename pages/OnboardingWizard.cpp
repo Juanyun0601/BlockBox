@@ -6,20 +6,21 @@
  *
  * 步骤：
  *   0. 语言设置（多语言页面，选定语言前展示多语提示）
- *   1. 下载源选择【仅选择繁體中文时出现，由用户决定官方源 / BMCL 镜像源】
- *   2. 引导方式（手动填写 / 从现有启动器导入 / 跳过）
- *   3. 分支 A：导入启动器
+ *   1. 使用协议（阅读并勾选同意后才能继续；不同意无法进下一步，也不能跳过引导）
+ *   2. 下载源选择【仅选择繁體中文时出现，由用户决定官方源 / BMCL 镜像源】
+ *   3. 引导方式（手动填写 / 从现有启动器导入 / 跳过）
+ *   4. 分支 A：导入启动器
  *      桌面：PCL / PCL CE、HMCL、MultiMC、BaKa XL
  *      安卓：FCL、Zalith Launcher 2（ZL2）、PojavLauncher、本机其他游戏目录
  *      分支 B：账户管理（微软 / 离线 / 正版）
- *   4. Java 运行时管理（轻量扫描 + 官方下载入口）【仅手动填写】
- *   5. 实例文件夹管理（添加 / 默认）【仅手动填写】
- *   6. 样式设置（主题 / 背景 / 强调色）
- *   7. 登录方块盒子账户（左栏扫码 + 右栏登录卡：登录 / 注册 / 找回密码，
+ *   5. Java 运行时管理（轻量扫描 + 官方下载入口）【仅手动填写】
+ *   6. 实例文件夹管理（添加 / 默认）【仅手动填写】
+ *   7. 样式设置（主题 / 背景 / 强调色）
+ *   8. 登录方块盒子账户（左栏扫码 + 右栏登录卡：登录 / 注册 / 找回密码，
  *      与论坛账户页登录卡同款样式，可跳过）
  * 完成页：汇总本次引导完成的配置
- * 说明：从现有启动器导入时自动带回 Java 与实例文件夹，故跳过第 4、5 步。
- *   导入流程：语言 → [下载源] → 引导方式 → 导入启动器 → 样式设置 → 登录账户 → 完成。
+ * 说明：从现有启动器导入时自动带回 Java 与实例文件夹，故跳过第 5、6 步。
+ *   导入流程：语言 → 使用协议 → [下载源] → 引导方式 → 导入启动器 → 样式设置 → 登录账户 → 完成。
  *   安卓这套启动器的账户存在各自的应用私有目录里，系统不允许别的应用读取，
  *   所以安卓端导入只带游戏目录与版本，账户需要在方块盒子里重新登录。
  * 下载源联动：选择非中文（English / Español）时自动切到官方源；选择繁體中文时
@@ -38,9 +39,13 @@
 #include "layouts/FlowLayout.h"
 
 #include "utils/RuntimeDependencyManager.h"
+#include "utils/MobileGraphicsSettings.h"
+#include "utils/android/AndroidGraphicsLayer.h"
 
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QColorDialog>
+#include <QComboBox>
 #include <QDebug>
 #include <QDir>
 #include <QEvent>
@@ -59,6 +64,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStyle>
@@ -364,6 +370,7 @@ void OnboardingWizard::initUI()
     m_stack->setObjectName(QStringLiteral("obwStack"));
 
     buildStep0();
+    buildStepAgreement();
     buildStepDlSource();
     buildStep1();
     buildStep2Import();
@@ -373,8 +380,11 @@ void OnboardingWizard::initUI()
     buildStep5();
     buildStepLogin();
     buildDonePage();
+    // 图形层页固定放在最后（stack 11）：它只在这一步才用到，放末尾不影响已有页序
+    buildStepGraphics();
 
-    // stack 页面顺序固定：0 语言 1 下载源 2 引导 3 导入 4 账户 5 Java 6 文件夹 7 样式 8 登录 9 完成
+    // stack 页面顺序固定：0 语言 1 使用协议 2 下载源 3 引导 4 导入 5 账户 6 Java
+    // 7 文件夹 8 样式 9 登录 10 完成 11 图形层（仅安卓）
     m_pages.clear();
     for (int i = 0; i < m_stack->count(); ++i)
         m_pages.append(m_stack->widget(i));
@@ -417,14 +427,17 @@ void OnboardingWizard::buildStepper(QWidget *parent)
 
     QHBoxLayout *lay = new QHBoxLayout(m_stepperWidget);
     lay->setContentsMargins(32, 20, 32, 12);
-    lay->setSpacing(10);
+    // 9 个节点后整条会更长：间距与连接线略收一点，1200 宽的最小窗口里也放得下
+    lay->setSpacing(8);
 
     const QStringList labels = {
         tr("\u8BED\u8A00\u8BBE\u7F6E"),      // 语言设置
+        tr("\u4F7F\u7528\u534F\u8BAE"),      // 使用协议
         tr("\u4E0B\u8F7D\u6E90"),            // 下载源（仅繁體中文显示）
         tr("\u5F15\u5BFC\u65B9\u5F0F"),      // 引导方式
         tr("\u8D26\u6237\u00B7\u5BFC\u5165"), // 账户·导入
         tr("Java \u7BA1\u7406"),             // Java 管理
+        tr("\u56FE\u5F62\u5C42"),            // 图形层（仅安卓显示，紧跟 Java）
         tr("\u5B9E\u4F8B\u6587\u4EF6\u5939"), // 实例文件夹
         tr("\u6837\u5F0F\u8BBE\u7F6E"),      // 样式设置
         tr("\u767B\u5F55\u8D26\u6237"),      // 登录账户
@@ -437,11 +450,11 @@ void OnboardingWizard::buildStepper(QWidget *parent)
 
     // 两侧等分拉伸，使步骤组在宽卡片内居中（隐藏部分步骤后仍保持居中）
     lay->addStretch(1);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < labels.size(); ++i) {
         if (i > 0) {
             QFrame *line = new QFrame(m_stepperWidget);
             line->setObjectName(QStringLiteral("obwStepLine"));
-            line->setFixedSize(52, 3);
+            line->setFixedSize(44, 3);
             lay->addWidget(line, 0, Qt::AlignVCenter);
             m_stepLines.append(line);
         }
@@ -669,7 +682,92 @@ void OnboardingWizard::buildStep0()
 }
 
 /* ============================================================
- * Step1 下载源选择（仅選擇繁體中文时出现）
+ * Step1 使用协议（阅读并勾选同意后才能继续）
+ * ============================================================ */
+void OnboardingWizard::buildStepAgreement()
+{
+    QWidget *page = new QWidget(m_stack);
+    page->setObjectName(QStringLiteral("obwPageAgreement"));
+    QVBoxLayout *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(32, 20, 32, 16);
+    lay->setSpacing(10);
+
+    OutlinedLabel *title = new OutlinedLabel(tr("使用协议与隐私政策"), page);
+    title->setObjectName(QStringLiteral("obwPageTitle"));
+    lay->addWidget(title);
+
+    QLabel *desc = new QLabel(
+        tr("开始使用方块盒子前，请阅读并同意以下条款。未勾选同意将无法进入下一步。"), page);
+    desc->setObjectName(QStringLiteral("obwPageDesc"));
+    desc->setWordWrap(true);
+    lay->addWidget(desc);
+    lay->addSpacing(8);
+
+    // 两份文档的入口：点「查看全文」在弹窗里读完整条款
+    auto makeDocRow = [this, page](const QString &name, const QString &summary,
+                                   UserAgreementDialog::Document document) {
+        QFrame *row = new QFrame(page);
+        row->setObjectName(QStringLiteral("obwAgreementDocRow"));
+        QHBoxLayout *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(16, 12, 14, 12);
+        rowLayout->setSpacing(12);
+
+        QVBoxLayout *textLayout = new QVBoxLayout();
+        textLayout->setContentsMargins(0, 0, 0, 0);
+        textLayout->setSpacing(3);
+
+        QLabel *nameLabel = new QLabel(name, row);
+        nameLabel->setObjectName(QStringLiteral("obwAgreementDocName"));
+        textLayout->addWidget(nameLabel);
+
+        QLabel *summaryLabel = new QLabel(summary, row);
+        summaryLabel->setObjectName(QStringLiteral("obwAgreementDocSummary"));
+        summaryLabel->setWordWrap(true);
+        textLayout->addWidget(summaryLabel);
+        rowLayout->addLayout(textLayout, 1);
+
+        QPushButton *viewButton = new QPushButton(tr("查看全文"), row);
+        viewButton->setObjectName(QStringLiteral("obwAgreementDocLink"));
+        viewButton->setCursor(Qt::PointingHandCursor);
+        viewButton->setFlat(true);
+        connect(viewButton, &QPushButton::clicked, this, [this, document]() {
+            UserAgreementDialog::showDocument(document, this);
+        });
+        rowLayout->addWidget(viewButton, 0, Qt::AlignVCenter);
+        return row;
+    };
+
+    lay->addWidget(makeDocRow(tr("《方块盒子使用协议》"),
+                              tr("软件许可、账号使用、社区内容与免责说明。"),
+                              UserAgreementDialog::TermsOfUse));
+    lay->addWidget(makeDocRow(tr("《方块盒子隐私政策》"),
+                              tr("我们收集哪些信息、如何使用与保护，以及你可以行使的权利。"),
+                              UserAgreementDialog::PrivacyPolicy));
+    lay->addSpacing(10);
+
+    m_agreementCheck = new QCheckBox(
+        tr("我已阅读并同意《方块盒子使用协议》和《方块盒子隐私政策》"), page);
+    m_agreementCheck->setObjectName(QStringLiteral("obwAgreementCheck"));
+    m_agreementCheck->setCursor(Qt::PointingHandCursor);
+    connect(m_agreementCheck, &QCheckBox::toggled,
+            this, &OnboardingWizard::onAgreementToggled);
+    // 之前同意过的（例如从设置里再次打开引导）：直接勾上，点「下一步」即可通过
+    m_agreementCheck->setChecked(
+        UserAgreementDialog::isCurrentAccepted(UserAgreementDialog::FirstLaunch));
+    lay->addWidget(m_agreementCheck);
+
+    QLabel *note = new QLabel(
+        tr("不同意协议将无法通过这一步，也就无法进入方块盒子。"), page);
+    note->setObjectName(QStringLiteral("obwAgreementNote"));
+    note->setWordWrap(true);
+    lay->addWidget(note);
+    lay->addStretch(1);
+
+    m_stack->addWidget(page);
+}
+
+/* ============================================================
+ * Step2 下载源选择（仅選擇繁體中文时出现）
  * ============================================================ */
 void OnboardingWizard::buildStepDlSource()
 {
@@ -765,7 +863,7 @@ void OnboardingWizard::buildStepDlSource()
 }
 
 /* ============================================================
- * Step2 引导方式
+ * Step3 引导方式
  * ============================================================ */
 void OnboardingWizard::buildStep1()
 {
@@ -901,7 +999,7 @@ void OnboardingWizard::buildStep1()
 }
 
 /* ============================================================
- * Step2 分支 A：导入启动器
+ * Step4 分支 A：导入启动器
  * ============================================================ */
 void OnboardingWizard::buildStep2Import()
 {
@@ -1224,7 +1322,7 @@ void OnboardingWizard::applyLauncherDetect(int idx, const LauncherDetect &det)
 }
 
 /* ============================================================
- * Step2 分支 B：账户管理
+ * Step4 分支 B：账户管理
  * ============================================================ */
 void OnboardingWizard::buildStep2Manual()
 {
@@ -1384,7 +1482,7 @@ void OnboardingWizard::buildStep2Manual()
 }
 
 /* ============================================================
- * Step3 Java 管理
+ * Step5 Java 管理
  * ============================================================ */
 void OnboardingWizard::buildStep3()
 {
@@ -1518,7 +1616,7 @@ void OnboardingWizard::buildStep3()
 }
 
 /* ============================================================
- * Step4 实例文件夹
+ * Step6 实例文件夹
  * ============================================================ */
 void OnboardingWizard::buildStep4()
 {
@@ -1626,7 +1724,7 @@ void OnboardingWizard::buildStep4()
 }
 
 /* ============================================================
- * Step5 样式设置
+ * Step7 样式设置
  * ============================================================ */
 void OnboardingWizard::buildStep5()
 {
@@ -2135,6 +2233,246 @@ void OnboardingWizard::buildStep5()
     lay->addLayout(cols, 1);
 
     m_stack->addWidget(page);
+}
+
+/* ============================================================
+ * 安卓专属步骤：安装图形层
+ * 手机只有 OpenGL ES，电脑版 Minecraft 要靠图形层（窗口层 libglfw.so + GL 翻译层
+ * + LWJGL 原生库）把画面翻译过来。这一页让用户第一次就知道这回事，
+ * 并当场检测 / 安装：有更新包就从依赖清单装，没有就把内置的那一套加载校验一遍。
+ * ============================================================ */
+void OnboardingWizard::buildStepGraphics()
+{
+    if (!AndroidGraphicsLayer::isSupported()) {
+        return;   // 桌面 / 鸿蒙没有这一步
+    }
+
+    QWidget *page = new QWidget(m_stack);
+    page->setObjectName(QStringLiteral("obwPageGraphics"));
+    QVBoxLayout *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(32, 20, 32, 16);
+    lay->setSpacing(10);
+
+    OutlinedLabel *title = new OutlinedLabel(tr("\u5B89\u88C5\u56FE\u5F62\u5C42"), page);
+    title->setObjectName(QStringLiteral("obwPageTitle"));
+    lay->addWidget(title);
+
+    QLabel *desc = new QLabel(
+        tr("手机只有 OpenGL ES，电脑版《我的世界》要跑起来，得先把画面翻译成手机能画的样子。"
+           "这一层叫图形层，安装包里已经带了一份，这里确认一下它在这台设备上能用。"),
+        page);
+    desc->setObjectName(QStringLiteral("obwPageDesc"));
+    desc->setWordWrap(true);
+    lay->addWidget(desc);
+    lay->addSpacing(8);
+
+    // ── 状态卡 ──
+    QFrame *statusBlock = new QFrame(page);
+    statusBlock->setObjectName(QStringLiteral("obwStyleBlock"));
+    QVBoxLayout *sLay = new QVBoxLayout(statusBlock);
+    sLay->setContentsMargins(18, 14, 18, 14);
+    sLay->setSpacing(8);
+
+    QLabel *statusTitle = new QLabel(tr("\u56FE\u5F62\u5C42\u72B6\u6001"), statusBlock);
+    statusTitle->setObjectName(QStringLiteral("obwStyleBlockTitle"));
+    sLay->addWidget(statusTitle);
+
+    m_obGfxStatus = new QLabel(tr("\u6B63\u5728\u68C0\u6D4B\u2026"), statusBlock);
+    m_obGfxStatus->setObjectName(QStringLiteral("obwJavaVer"));
+    m_obGfxStatus->setWordWrap(true);
+    sLay->addWidget(m_obGfxStatus);
+
+    m_obGfxDetail = new QLabel(QString(), statusBlock);
+    m_obGfxDetail->setObjectName(QStringLiteral("obwJavaPath"));
+    m_obGfxDetail->setWordWrap(true);
+    m_obGfxDetail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    sLay->addWidget(m_obGfxDetail);
+
+    m_obGfxProgress = new QLabel(QString(), statusBlock);
+    m_obGfxProgress->setObjectName(QStringLiteral("obwJavaPath"));
+    m_obGfxProgress->setWordWrap(true);
+    sLay->addWidget(m_obGfxProgress);
+
+    // ── 渲染层 ──
+    QHBoxLayout *renderRow = new QHBoxLayout();
+    renderRow->setSpacing(10);
+    QLabel *renderLabel = new QLabel(tr("\u6E32\u67D3\u5C42"), statusBlock);
+    renderLabel->setObjectName(QStringLiteral("obwStyleBlockTitle"));
+    renderRow->addWidget(renderLabel);
+    m_obGfxRendererCombo = new QComboBox(statusBlock);
+    m_obGfxRendererCombo->addItem(tr("\u81EA\u52A8\uFF08\u63A8\u8350\uFF09"),
+                                  static_cast<int>(MobileGraphicsSettings::Renderer::Auto));
+    m_obGfxRendererCombo->addItem(tr("GL4ES\uFF08\u8001\u7248\u672C\uFF09"),
+                                  static_cast<int>(MobileGraphicsSettings::Renderer::Gl4es));
+    m_obGfxRendererCombo->addItem(tr("MobileGlues\uFF08\u65B0\u7248 / \u5149\u5F71\uFF09"),
+                                  static_cast<int>(MobileGraphicsSettings::Renderer::MobileGlues));
+    m_obGfxRendererCombo->setCurrentIndex(
+        m_obGfxRendererCombo->findData(static_cast<int>(MobileGraphicsSettings::renderer())));
+    renderRow->addWidget(m_obGfxRendererCombo, 1);
+    sLay->addLayout(renderRow);
+
+    QLabel *renderHint = new QLabel(
+        tr("不确定就选自动：1.17 以后的版本用 MobileGlues，更早的版本用 GL4ES。"), statusBlock);
+    renderHint->setObjectName(QStringLiteral("obwJavaPath"));
+    renderHint->setWordWrap(true);
+    sLay->addWidget(renderHint);
+
+    // ── 按钮 ──
+    QHBoxLayout *actions = new QHBoxLayout();
+    actions->setSpacing(10);
+    m_obGfxPrimaryBtn = new QPushButton(tr("\u5B89\u88C5 / \u51C6\u5907\u56FE\u5F62\u5C42"), statusBlock);
+    m_obGfxPrimaryBtn->setObjectName(QStringLiteral("obwBtnPrimary"));
+    m_obGfxPrimaryBtn->setCursor(Qt::PointingHandCursor);
+    QPushButton *redetectBtn = new QPushButton(tr("\u91CD\u65B0\u68C0\u6D4B"), statusBlock);
+    redetectBtn->setObjectName(QStringLiteral("obwBtnSecondary"));
+    redetectBtn->setCursor(Qt::PointingHandCursor);
+    actions->addWidget(m_obGfxPrimaryBtn);
+    actions->addWidget(redetectBtn);
+    actions->addStretch();
+    sLay->addLayout(actions);
+
+    lay->addWidget(statusBlock);
+    lay->addStretch();
+
+    connect(m_obGfxRendererCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (!m_obGfxRendererCombo)
+            return;
+        MobileGraphicsSettings::setRenderer(static_cast<MobileGraphicsSettings::Renderer>(
+            m_obGfxRendererCombo->currentData().toInt()));
+        refreshOnboardingGraphics();
+    });
+    connect(redetectBtn, &QPushButton::clicked, this, [this]() {
+        if (m_obGfxProgress)
+            m_obGfxProgress->clear();
+        refreshOnboardingGraphics();
+    });
+    connect(m_obGfxPrimaryBtn, &QPushButton::clicked, this,
+            &OnboardingWizard::installOnboardingGraphics);
+
+    m_stack->addWidget(page);
+    m_graphicsPage = page;
+
+    // 图形层包的下载进度 / 结果：只接一次，且只认图形层那几项，
+    // 免得用户在这一页时被 Java 运行环境的安装进度串台
+    if (RuntimeDependencyManager *deps = RuntimeDependencyManager::instance()) {
+        connect(deps, &RuntimeDependencyManager::installProgress, this,
+                [this, deps](const QString &id, int percent, const QString &stage) {
+            if (deps->dependencyById(id).kind.compare(QStringLiteral("graphics"),
+                                                      Qt::CaseInsensitive) != 0)
+                return;
+            if (m_obGfxProgress) {
+                m_obGfxProgress->setText(stage +
+                    (percent > 0 ? QStringLiteral(" (%1%)").arg(percent) : QString()));
+            }
+        });
+        connect(deps, &RuntimeDependencyManager::installFinished, this,
+                [this, deps](const QString &id, bool success, const QString &message) {
+            if (deps->dependencyById(id).kind.compare(QStringLiteral("graphics"),
+                                                      Qt::CaseInsensitive) != 0)
+                return;
+            m_obGfxBusy = false;
+            if (m_obGfxProgress) {
+                m_obGfxProgress->setText(success
+                    ? tr("\u56FE\u5F62\u5C42\u5B89\u88C5\u5B8C\u6210")
+                    : message);
+            }
+            MobileGraphicsSettings::setOnboardingAcknowledged(true);
+            refreshOnboardingGraphics();
+        });
+    }
+
+    refreshOnboardingGraphics();
+}
+
+void OnboardingWizard::refreshOnboardingGraphics()
+{
+    if (!m_graphicsPage || !m_obGfxStatus) {
+        return;
+    }
+
+    const AndroidGraphicsLayer::Layer layer = AndroidGraphicsLayer::resolve();
+    if (layer.ready) {
+        m_obGfxStatus->setText(tr("\u5DF2\u5C31\u7EEA\uFF1A%1").arg(layer.rendererName));
+    } else {
+        m_obGfxStatus->setText(tr("\u4E0D\u53EF\u7528\uFF1A%1").arg(layer.detail));
+    }
+    m_obGfxDetail->setText(layer.dir.isEmpty()
+        ? tr("没有找到图形层所需的库，重新安装方块盒子通常能修好。")
+        : tr("\u4F4D\u7F6E\uFF1A%1").arg(layer.dir));
+
+    // 依赖清单里有图形层更新包时，优先引导下载安装；否则就地加载校验内置那份
+    RuntimeDependencyManager *deps = RuntimeDependencyManager::instance();
+    bool downloadable = false;
+    QString pendingText;
+    if (deps) {
+        for (const RuntimeDependency &dependency : deps->dependencies()) {
+            if (dependency.kind.compare(QStringLiteral("graphics"), Qt::CaseInsensitive) != 0)
+                continue;
+            if (dependency.isDownloadable() && dependency.isPending()) {
+                downloadable = true;
+                pendingText = tr("\u53EF\u5B89\u88C5\u56FE\u5F62\u5C42\u66F4\u65B0\u5305 %1")
+                                  .arg(dependency.version);
+            }
+            break;
+        }
+    }
+    if (m_obGfxPrimaryBtn) {
+        m_obGfxPrimaryBtn->setEnabled(!m_obGfxBusy);
+        m_obGfxPrimaryBtn->setText(downloadable ? tr("\u4E0B\u8F7D\u5E76\u5B89\u88C5\u56FE\u5F62\u5C42")
+                                                : (layer.ready
+                                                       ? tr("\u91CD\u65B0\u52A0\u8F7D\u56FE\u5F62\u5C42")
+                                                       : tr("\u5C1D\u8BD5\u4FEE\u590D\u56FE\u5F62\u5C42")));
+    }
+    if (m_obGfxProgress && !m_obGfxBusy) {
+        m_obGfxProgress->setText(downloadable ? pendingText
+                                              : (layer.ready
+                                                     ? tr("\u5DF2\u88C5\u597D\uFF0C\u53EF\u4EE5\u76F4\u63A5\u4E0B\u4E00\u6B65\u3002")
+                                                     : QString()));
+    }
+}
+
+void OnboardingWizard::installOnboardingGraphics()
+{
+    if (m_obGfxBusy || !m_graphicsPage) {
+        return;
+    }
+    m_obGfxBusy = true;
+    if (m_obGfxPrimaryBtn)
+        m_obGfxPrimaryBtn->setEnabled(false);
+    if (m_obGfxProgress)
+        m_obGfxProgress->setText(tr("\u6B63\u5728\u68C0\u67E5\u56FE\u5F62\u5C42\u2026"));
+
+    RuntimeDependencyManager *deps = RuntimeDependencyManager::instance();
+    QString installId;
+    if (deps) {
+        for (const RuntimeDependency &dependency : deps->dependencies()) {
+            if (dependency.kind.compare(QStringLiteral("graphics"), Qt::CaseInsensitive) == 0
+                && dependency.isDownloadable() && dependency.isPending()) {
+                installId = dependency.id;
+                break;
+            }
+        }
+    }
+
+    if (!installId.isEmpty() && deps) {
+        // 有更新包：走依赖通道下载，进度由任务栏与这里的状态行一起显示
+        // （信号在 buildStepGraphics 里只接一次，这里只负责发起）
+        deps->install(installId);
+        return;
+    }
+
+    // 没有可下载的更新包：就地把内置图形层加载一遍，确认这台设备真能用
+    AndroidGraphicsLayer::Layer layer = AndroidGraphicsLayer::resolve();
+    QString error;
+    const bool ok = AndroidGraphicsLayer::prepare(layer, &error);
+    m_obGfxBusy = false;
+    if (m_obGfxProgress) {
+        m_obGfxProgress->setText(ok
+            ? tr("\u5DF2\u7528 %1 \u52A0\u8F7D\u6210\u529F\uFF0C\u53EF\u4EE5\u8FDB\u6E38\u620F\u4E86").arg(layer.rendererName)
+            : tr("\u52A0\u8F7D\u5931\u8D25\uFF1A%1").arg(error));
+    }
+    MobileGraphicsSettings::setOnboardingAcknowledged(true);
+    refreshOnboardingGraphics();
 }
 
 /* ============================================================
@@ -3428,59 +3766,74 @@ void OnboardingWizard::buildDonePage()
 /* ============================================================
  * 步骤导航与状态
  * ============================================================ */
+int OnboardingWizard::guideStep() const
+{
+    // 语言(0) → 使用协议(1) → [下载源] → 引导方式
+    return m_hasDlSourceStep ? 3 : 2;
+}
+
 int OnboardingWizard::stackIndexForStep(int logicalStep) const
 {
-    // 语言恒为 stack 0
+    // 语言恒为 stack 0，使用协议紧跟在语言之后（stack 1）
     if (logicalStep == 0)
         return 0;
-    // 下载源步骤仅在选择繁體中文时出现，位于 stack 1
-    if (m_hasDlSourceStep && logicalStep == 1)
+    if (logicalStep == 1)
         return 1;
+    // 下载源步骤仅在选择繁體中文时出现，位于 stack 2
+    if (m_hasDlSourceStep && logicalStep == 2)
+        return 2;
 
-    // 引导方式（繁體中文时逻辑步骤为 2，否则为 1）
-    const int guide = m_hasDlSourceStep ? 2 : 1;
+    const int guide = guideStep();
     if (logicalStep == guide)
-        return 2;   // stack 2 引导
+        return 3;   // stack 3 引导
 
     if (m_method == MethodImport) {
-        // 导入 → 样式 → 登录 → 完成
+        // 导入 → [图形层] → 样式 → 登录 → 完成
         if (logicalStep == guide + 1)
-            return 3;   // stack 3 导入
-        if (logicalStep == guide + 2)
-            return 7;   // stack 7 样式
-        if (logicalStep == guide + 3)
-            return 8;   // stack 8 登录
-        if (logicalStep == guide + 4)
-            return 9;   // stack 9 完成
+            return 4;   // stack 4 导入
+        if (hasGraphicsStep() && logicalStep == guide + 2)
+            return 11;  // stack 11 图形层
+        const int tail = hasGraphicsStep() ? 3 : 2;
+        if (logicalStep == guide + tail)
+            return 8;   // stack 8 样式
+        if (logicalStep == guide + tail + 1)
+            return 9;   // stack 9 登录
+        if (logicalStep == guide + tail + 2)
+            return 10;  // stack 10 完成
     } else {
-        // 账户 → Java → 文件夹 → 样式 → 登录 → 完成
+        // 账户 → Java → [图形层] → 文件夹 → 样式 → 登录 → 完成
         if (logicalStep == guide + 1)
-            return 4;   // stack 4 账户
+            return 5;   // stack 5 账户
         if (logicalStep == guide + 2)
-            return 5;   // stack 5 Java
-        if (logicalStep == guide + 3)
-            return 6;   // stack 6 文件夹
-        if (logicalStep == guide + 4)
-            return 7;   // stack 7 样式
-        if (logicalStep == guide + 5)
-            return 8;   // stack 8 登录
-        if (logicalStep == guide + 6)
-            return 9;   // stack 9 完成
+            return 6;   // stack 6 Java
+        if (hasGraphicsStep() && logicalStep == guide + 3)
+            return 11;  // stack 11 图形层
+        const int tail = hasGraphicsStep() ? 4 : 3;
+        if (logicalStep == guide + tail)
+            return 7;   // stack 7 文件夹
+        if (logicalStep == guide + tail + 1)
+            return 8;   // stack 8 样式
+        if (logicalStep == guide + tail + 2)
+            return 9;   // stack 9 登录
+        if (logicalStep == guide + tail + 3)
+            return 10;  // stack 10 完成
     }
     return 0;
 }
 
 int OnboardingWizard::doneStep() const
 {
-    // 选择繁體中文时多一步「下载源选择」，各流程完成步骤 +1
+    // 语言与使用协议各占一步；选择繁體中文时再多一步「下载源选择」，
+    // 安卓再多一步「安装图形层」
+    const int extra = (hasGraphicsStep() ? 1 : 0) + (m_hasDlSourceStep ? 1 : 0);
     if (m_method == MethodImport)
-        return m_hasDlSourceStep ? 6 : 5;
-    return m_hasDlSourceStep ? 8 : 7;
+        return 6 + extra;
+    return 8 + extra;
 }
 
 int OnboardingWizard::stepperProgress() const
 {
-    // 完成页（导入=5 / 手动=7）时全部可见步骤标记完成
+    // 完成页（导入=6/7 / 手动=8/9）时全部可见步骤标记完成
     return qMin(m_currentStep, doneStep());
 }
 
@@ -3496,11 +3849,14 @@ void OnboardingWizard::showStep(int logicalStep)
         syncLoginStep();
     else if (before == m_loginPage && m_stack->currentWidget() != m_loginPage)
         stopLoginQr();
+    // 走到图形层这一步：重新检测一次（可能刚在设置里换了渲染层 / 装过更新包）
+    if (m_graphicsPage && m_stack->currentWidget() == m_graphicsPage)
+        refreshOnboardingGraphics();
     syncStepper();
     updateFooterState();
     // 进入导入页后再量一次宽度（此时页面已经真正完成布局）
-    if (m_launcherCardsLayout && m_pages.size() > 3
-        && m_stack->currentWidget() == m_pages.at(3)) {
+    if (m_launcherCardsLayout && m_pages.size() > 4
+        && m_stack->currentWidget() == m_pages.at(4)) {
         QTimer::singleShot(0, this, [this]() { updateLauncherCardWidths(); });
     }
 }
@@ -3510,22 +3866,28 @@ void OnboardingWizard::syncStepper()
     const bool isImport = (m_method == MethodImport);
     const int progress = stepperProgress();
 
-    // 账户/导入节点（node 3）标签按引导方式动态显示：手动 → 账户管理；导入 → 导入启动器
-    if (m_stepLabels.size() >= 4) {
-        m_stepLabels.at(3)->setText(isImport
+    // 账户/导入节点（node 4）标签按引导方式动态显示：手动 → 账户管理；导入 → 导入启动器
+    if (m_stepLabels.size() >= 5) {
+        m_stepLabels.at(4)->setText(isImport
                                         ? tr("\u5BFC\u5165\u542F\u52A8\u5668")
                                         : tr("\u8D26\u6237\u7BA1\u7406"));
     }
 
-    // 可见节点：0 语言 / 1 下载源（仅繁體中文）/ 2 引导方式 / 3 账户·导入 / 4 Java / 5 文件夹 / 6 样式 / 7 登录
-    // 导入方式隐藏 Java(4) 与文件夹(5)，非繁体隐藏下载源(1)
+    // 可见节点：0 语言 / 1 使用协议 / 2 下载源（仅繁體中文）/ 3 引导方式 /
+    //           4 账户·导入 / 5 Java / 6 图形层（仅安卓）/ 7 文件夹 / 8 样式 / 9 登录
+    // 导入方式隐藏 Java(5) 与文件夹(7)，非繁体隐藏下载源(2)，非安卓隐藏图形层(6)
     QList<int> order;
     if (isImport) {
-        order = m_hasDlSourceStep ? (QList<int>{0, 1, 2, 3, 6, 7})
-                                  : (QList<int>{0, 2, 3, 6, 7});
+        order = m_hasDlSourceStep ? QList<int>{0, 1, 2, 3, 4} : QList<int>{0, 1, 3, 4};
+        if (hasGraphicsStep())
+            order << 6;
+        order << 8 << 9;
     } else {
-        order = m_hasDlSourceStep ? (QList<int>{0, 1, 2, 3, 4, 5, 6, 7})
-                                  : (QList<int>{0, 2, 3, 4, 5, 6, 7});
+        order = m_hasDlSourceStep ? QList<int>{0, 1, 2, 3, 4} : QList<int>{0, 1, 3, 4};
+        order << 5;
+        if (hasGraphicsStep())
+            order << 6;
+        order << 7 << 8 << 9;
     }
     QSet<int> visible;
     for (int idx : order)
@@ -3533,6 +3895,13 @@ void OnboardingWizard::syncStepper()
 
     for (int i = 0; i < m_stepNodes.size(); ++i)
         m_stepNodes.at(i)->setVisible(visible.contains(i));
+
+    // 手机上一屏放不下太多节点时只留序号圆点（文字会把整条撑出屏幕）
+    const bool compactStepper = order.size() > 8 && AndroidGraphicsLayer::isSupported();
+    for (int i = 0; i < m_stepLabels.size(); ++i)
+        m_stepLabels.at(i)->setVisible(!compactStepper);
+    for (int i = 0; i < m_stepLines.size(); ++i)
+        m_stepLines.at(i)->setFixedWidth(compactStepper ? 22 : 44);
 
     // 连接线：相邻可见节点之间显示"起点节点之后"的那条线段
     // （导入方式跳过 Java/文件夹时，导入→样式之间仍保留一条连线，对齐 HTML 原型）
@@ -3593,19 +3962,63 @@ void OnboardingWizard::updateFooterState()
     }
     m_prevBtn->setVisible(m_currentStep != 0);
     m_nextBtn->setVisible(true);
+    m_nextBtn->setEnabled(true);
+
+    // 「跳过引导」会直接跳到完成页：还没同意协议时（语言步或协议步）不给这个入口，
+    // 否则可以绕开协议页。已经同意过的用户重新打开引导时不受影响。
+    const bool agreed = UserAgreementDialog::isCurrentAccepted(
+        UserAgreementDialog::FirstLaunch);
+    if (m_currentStep == 1)
+        m_skipBtn->setVisible(false);
+    else if (m_currentStep == 0)
+        m_skipBtn->setVisible(agreed);
+    else
+        m_skipBtn->setVisible(true);
+
     // 最后一个配置步骤（完成页前一步）：手动为登录，导入为登录（跳过 Java/文件夹）
     const int lastConfig = doneStep() - 1;
     if (m_currentStep == 0) {
         m_nextBtn->setText(tr("\u4E0B\u4E00\u6B65"));
         m_footerHint->setText(tr("\u9009\u62E9\u8BED\u8A00\u540E\u5F00\u59CB\u5F15\u5BFC"));
+    } else if (m_currentStep == 1) {
+        // 使用协议：勾选同意后才能继续，不同意就停在这一步
+        const bool checked = (m_agreementCheck && m_agreementCheck->isChecked());
+        m_nextBtn->setEnabled(checked);
+        m_nextBtn->setText(tr("\u4E0B\u4E00\u6B65"));
+        m_footerHint->setText(checked
+                                  ? tr("\u5DF2\u540C\u610F\u534F\u8BAE\uFF0C\u70B9\u51FB\u300C\u4E0B\u4E00\u6B65\u300D\u7EE7\u7EED")
+                                  : tr("\u8BF7\u5148\u9605\u8BFB\u5E76\u52FE\u9009\u540C\u610F\u300A\u65B9\u5757\u76D2\u5B50\u4F7F\u7528\u534F\u8BAE\u300B\u548C\u300A\u9690\u79C1\u653F\u7B56\u300B"));
     } else if (m_currentStep == lastConfig) {
         // 登录步骤：登录 / 跳过都往完成页走
         m_nextBtn->setText(tr("\u5B8C\u6210"));
         m_footerHint->setText(tr("\u767B\u5F55\u6216\u8DF3\u8FC7\u767B\u5F55\uFF0C\u90FD\u53EF\u4EE5\u70B9\u300C\u5B8C\u6210\u300D\u8FDB\u5165\u65B9\u5757\u76D2\u5B50"));
+    } else if (hasGraphicsStep()
+               && m_currentStep == (m_method == MethodImport ? guideStep() + 2 : guideStep() + 3)) {
+        // 安装图形层：没就绪也不拦人（设置里还能补），但要说清楚后果
+        m_nextBtn->setText(tr("\u4E0B\u4E00\u6B65"));
+        const AndroidGraphicsLayer::Layer layer = AndroidGraphicsLayer::resolve();
+        m_footerHint->setText(layer.ready
+            ? tr("\u56FE\u5F62\u5C42\u5DF2\u5C31\u7EEA\uFF0C\u53EF\u4EE5\u7EE7\u7EED\u4E0B\u4E00\u6B65")
+            : tr("\u56FE\u5F62\u5C42\u8FD8\u6CA1\u5C31\u7EEA\uFF0C\u73B0\u5728\u542F\u52A8\u6E38\u620F\u4F1A\u63D0\u793A\u7F3A\u5C11\u4EC0\u4E48"));
     } else {
         m_nextBtn->setText(tr("\u4E0B\u4E00\u6B65"));
         m_footerHint->setText(tr("\u70B9\u51FB\u300C\u4E0B\u4E00\u6B65\u300D\u7EE7\u7EED"));
     }
+}
+
+void OnboardingWizard::onAgreementToggled(bool checked)
+{
+    // 勾选即记下同意状态：之后重新进入引导不会再来一次，条款版本升级后会重新询问
+    if (checked)
+        UserAgreementDialog::markCurrentAccepted(UserAgreementDialog::FirstLaunch);
+
+    // 页面构建阶段底部按钮还没建出来，只记录状态即可
+    if (!m_nextBtn || m_currentStep != 1)
+        return;
+    m_nextBtn->setEnabled(checked);
+    m_footerHint->setText(checked
+                              ? tr("\u5DF2\u540C\u610F\u534F\u8BAE\uFF0C\u70B9\u51FB\u300C\u4E0B\u4E00\u6B65\u300D\u7EE7\u7EED")
+                              : tr("\u8BF7\u5148\u9605\u8BFB\u5E76\u52FE\u9009\u540C\u610F\u300A\u65B9\u5757\u76D2\u5B50\u4F7F\u7528\u534F\u8BAE\u300B\u548C\u300A\u9690\u79C1\u653F\u7B56\u300B"));
 }
 
 void OnboardingWizard::onPickLanguage(int index)
@@ -3694,14 +4107,14 @@ void OnboardingWizard::onMethodPicked(int method)
         goDone();
         return;
     }
-    syncStepper(); // 立即刷新步骤条第 2 步标签（账户管理 / 导入启动器）
+    syncStepper(); // 立即刷新步骤条第 4 步标签（账户管理 / 导入启动器）
     updateFooterState();
 }
 
 void OnboardingWizard::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    // 将 Step1 卡片右上角对勾徽章钉在卡片右上角内侧
+    // 将引导方式卡片右上角对勾徽章钉在卡片右上角内侧
     for (int i = 0; i < 3; ++i) {
         if (m_methodCards[i] && i < m_methodChecks.size()) {
             QLabel *check = m_methodChecks.at(i);
@@ -3717,6 +4130,14 @@ void OnboardingWizard::onNextClicked()
 {
     if (m_currentStep >= doneStep())
         return;
+    // 使用协议步：没勾选同意就停在这里，不能进下一步
+    if (m_currentStep == 1
+        && !(m_agreementCheck && m_agreementCheck->isChecked())) {
+        updateFooterState();
+        m_footerHint->setText(
+            tr("\u8BF7\u5148\u9605\u8BFB\u5E76\u52FE\u9009\u540C\u610F\u300A\u65B9\u5757\u76D2\u5B50\u4F7F\u7528\u534F\u8BAE\u300B\u548C\u300A\u9690\u79C1\u653F\u7B56\u300B"));
+        return;
+    }
     // 完成页前一步点击「完成」/「开始使用」，其余按流程线性前进
     if (m_currentStep == doneStep() - 1) {
         goDone();
@@ -3729,16 +4150,16 @@ void OnboardingWizard::onPrevClicked()
 {
     if (m_currentStep <= 0)
         return;
-    // 引导方式的逻辑步骤（繁體中文多一步下载源）
-    const int guideStep = m_hasDlSourceStep ? 2 : 1;
+    // 引导方式的逻辑步骤（使用协议之后，繁體中文还多一步下载源）
+    const int guide = guideStep();
     if (m_currentStep == 1) {
-        showStep(0);  // 下载源 / 引导方式 → 语言
+        showStep(0);  // 使用协议 / 下载源 / 引导方式 → 语言
         return;
     }
     // 手动流程：账户 / Java → 引导方式（便于重新选择引导方式）
     if (m_method == MethodManual
-        && (m_currentStep == guideStep + 1 || m_currentStep == guideStep + 2)) {
-        showStep(guideStep);
+        && (m_currentStep == guide + 1 || m_currentStep == guide + 2)) {
+        showStep(guide);
         return;
     }
     showStep(m_currentStep - 1);
@@ -3751,6 +4172,11 @@ void OnboardingWizard::onSkipClicked()
 
 void OnboardingWizard::goDone()
 {
+    // 兜底：没同意使用协议就进不了完成页（例如外部调用直接跳完成）
+    if (!UserAgreementDialog::isCurrentAccepted(UserAgreementDialog::FirstLaunch)) {
+        showStep(1);
+        return;
+    }
     m_currentStep = doneStep();
     // 从登录步骤跳过来就不再等那张码（作废 + 停轮询）
     stopLoginQr();
@@ -3788,6 +4214,13 @@ void OnboardingWizard::goDone()
         }
         const int javaN = SettingsManager::instance()->getJavaInstallations().size();
         chips << tr("Java\uFF1A%1 \u4E2A\u8FD0\u884C\u65F6").arg(javaN);
+        // 安卓的图形层：把最终用的那套渲染层也写进汇总，用户回头能对上
+        if (AndroidGraphicsLayer::isSupported()) {
+            const AndroidGraphicsLayer::Layer layer = AndroidGraphicsLayer::resolve();
+            chips << (layer.ready
+                          ? tr("\u56FE\u5F62\u5C42\uFF1A%1").arg(layer.rendererName)
+                          : tr("\u56FE\u5F62\u5C42\uFF1A\u672A\u5C31\u7EEA"));
+        }
         const int folderN = SettingsManager::instance()->getInstanceFolders().size();
         chips << tr("\u5B9E\u4F8B\u6587\u4EF6\u5939\uFF1A%1 \u4E2A").arg(folderN);
         chips << (ThemeManager::instance()->currentTheme() == ThemeManager::DarkTheme
@@ -3825,11 +4258,19 @@ void OnboardingWizard::resetToFirstStep()
     m_method = MethodManual;
     m_imported.clear();
     m_skipBtn->setVisible(true);
+    // 协议勾选按已记录的同意状态重新摆一次（上次可能在协议页手动取消过勾选）
+    if (m_agreementCheck) {
+        QSignalBlocker blocker(m_agreementCheck);
+        m_agreementCheck->setChecked(
+            UserAgreementDialog::isCurrentAccepted(UserAgreementDialog::FirstLaunch));
+    }
     showStep(0);
     // 上一次引导之后用户可能又改过账户 / Java / 实例文件夹，这里重新读一遍配置
     refreshAccountList();
     refreshJavaList();
     refreshFolderList();
+    // 图形层可能在设置里换过渲染层 / 装了更新包：重新检测一次
+    refreshOnboardingGraphics();
     // 主题色也可能在设置里改过：重新点亮强调色色板，避免停在上次引导时的选中项
     syncAccentSelection();
 }
@@ -3842,7 +4283,7 @@ void OnboardingWizard::setReturnToSettingsAvailable(bool available)
 }
 
 /* ============================================================
- * Step2 导入启动器
+ * Step4 导入启动器
  * ============================================================ */
 void OnboardingWizard::onLauncherScan(const QString &key)
 {
@@ -4079,7 +4520,7 @@ QString OnboardingWizard::importedFolderName(const QString &key, const QString &
 }
 
 /* ============================================================
- * Step2 账户管理
+ * Step4 账户管理
  * ============================================================ */
 void OnboardingWizard::refreshAccountList()
 {
@@ -4236,7 +4677,7 @@ void OnboardingWizard::onAddOfflineAccount()
 }
 
 /* ============================================================
- * Step3 Java
+ * Step5 Java
  * ============================================================ */
 void OnboardingWizard::refreshJavaList()
 {
@@ -4360,7 +4801,7 @@ void OnboardingWizard::onScanJava()
 }
 
 /* ============================================================
- * Step3 Java 下载（向导内直接下载并安装）
+ * Step5 Java 下载（向导内直接下载并安装）
  * ============================================================ */
 void OnboardingWizard::startJavaDownload(int majorVersion, const QString &mirrorId)
 {
@@ -4620,7 +5061,7 @@ void OnboardingWizard::registerDownloadedJava(const QString &javaPath)
 }
 
 /* ============================================================
- * Step4 实例文件夹
+ * Step6 实例文件夹
  * ============================================================ */
 void OnboardingWizard::refreshFolderList()
 {
@@ -4725,7 +5166,7 @@ void OnboardingWizard::onAddFolder()
 }
 
 /* ============================================================
- * Step5 样式
+ * Step7 样式
  * ============================================================ */
 void OnboardingWizard::onPickTheme(bool dark)
 {

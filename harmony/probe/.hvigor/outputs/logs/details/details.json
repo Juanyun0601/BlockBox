@@ -49,8 +49,7 @@
         "PACKAGE_JSON": [],
         "MODULE_TYPE": "entry",
         "INCREMENTAL_TASKS": {
-          "BUILD_NATIVE_WITH_CMAKE": true,
-          "COMPILE_ARKTS": true
+          "BUILD_NATIVE_WITH_CMAKE": true
         },
         "IS_INCREMENTAL_MODULE": true
       }
@@ -71,26 +70,25 @@
     "OPTIMIZATION_STRATEGY": "memory",
     "TASK_TIME": {
       "923fe53966c6cd9343e11af776cd4b05be315ea4b200b02e4d5dfb0f929b73bf": {
-        "CreateModuleInfo": 2199200,
-        "ConfigureCmake": 34879100,
-        "PreCheckSyscap": 333500,
-        "GeneratePkgContextInfo": 12925200,
-        "ProcessIntegratedHsp": 894900,
-        "BuildNativeWithCmake": 45652100,
-        "SyscapTransform": 13248400,
-        "ProcessStartupConfig": 1468500,
-        "BuildJS": 6894900,
-        "BuildNativeWithNinja": 4103029400,
-        "ProcessLibs": 65092100,
-        "DoNativeStrip": 326376400,
-        "CacheNativeLibs": 13291300,
-        "CompileArkTS": 7966648500,
-        "ProcessCompiledResources": 730400,
-        "PackageHap": 1077672000,
-        "PackingCheck": 4992300,
-        "SignHap": 2236000,
-        "CollectDebugSymbol": 1906600,
-        "assembleHap": 172700
+        "CreateModuleInfo": 1886500,
+        "ConfigureCmake": 36120300,
+        "PreCheckSyscap": 394000,
+        "GeneratePkgContextInfo": 12813100,
+        "ProcessIntegratedHsp": 1153100,
+        "BuildNativeWithCmake": 45189200,
+        "SyscapTransform": 13923100,
+        "ProcessStartupConfig": 1618700,
+        "BuildJS": 5297000,
+        "BuildNativeWithNinja": 4290946300,
+        "ProcessLibs": 71855400,
+        "DoNativeStrip": 269631800,
+        "CacheNativeLibs": 12012200,
+        "ProcessCompiledResources": 823000,
+        "PackageHap": 1116174400,
+        "PackingCheck": 6027500,
+        "SignHap": 3059900,
+        "CollectDebugSymbol": 2005100,
+        "assembleHap": 510100
       }
     },
     "CUSTOM_TASK_TIME": {},
@@ -103,8 +101,8 @@
       "ENABLE_CPP_FUNCTION_LEVEL_INCREMENTAL": false
     },
     "CONFIG_PROPERTIES": {},
-    "BUILD_ID": "202611281143332280",
-    "PID": 20968,
-    "TOTAL_TIME": 12900710200
+    "BUILD_ID": "202612052348224210",
+    "PID": 6092,
+    "TOTAL_TIME": 9849410300
   }
 }

@@ -205,7 +205,7 @@ public:
 
     /** @brief 拉取最近一批评论（房间已下架时回调 404） */
     void fetchComments(int roomId, CommentListHandler onOk, FailHandler onFail = nullptr);
-    /** @brief 发表评论（需要登录并通过入站答题，最长 300 字） */
+    /** @brief 发表评论（需要登录，最长 300 字） */
     void postComment(int roomId, const QString &content, CommentHandler onOk,
                      FailHandler onFail = nullptr);
     /** @brief 删除评论：评论者本人、房主和管理员可以删 */

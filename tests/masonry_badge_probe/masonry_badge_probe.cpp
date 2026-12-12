@@ -3,6 +3,8 @@
  * @brief  瀑布流卡片徽标视觉探针：
  *         无封面 → 图标/首字母在封面区正中放大（四周留空、每卡不同色）；
  *         封面异步回填成功 → 徽标收回右下角半压。
+ *         CurseForge 源只有方形 logo（没有宽幅封面）→ 固定走图标居中样式，
+ *         绝不把 logo 铺成 banner。
  *
  * 输出：
  *   D:/BlockBox/_out/masonry_badge_before.png  （封面回填前：全部居中）
@@ -89,9 +91,10 @@ void dumpLogos(QWidget *root, const char *tag)
             && qAbs(lg.x() - (bw - lg.width()) / 2) <= 2
             && qAbs(lg.y() - (bh - lg.height()) / 2) <= 2;
         const bool corner = lg.width() <= 52 && lg.x() >= bw - 52 - 14 - 1;
-        std::fprintf(stderr, "[%s] banner=%dx%d logo=(%d,%d) %dx%d %s\n", tag, bw, bh,
+        std::fprintf(stderr, "[%s] banner=%dx%d logo=(%d,%d) %dx%d %s gradient=%s\n", tag, bw, bh,
                      lg.x(), lg.y(), lg.width(), lg.height(),
-                     centered ? "CENTERED" : (corner ? "corner" : "OTHER"));
+                     centered ? "CENTERED" : (corner ? "corner" : "OTHER"),
+                     banner->property("gradientBanner").toBool() ? "yes" : "covered");
     }
 }
 
@@ -150,9 +153,25 @@ int main(int argc, char **argv)
         coverSrc.save(coverPath);
     }
 
+    // CurseForge 项目 logo（方形，非透明底）：CF 的 coverUrl 就是这张图
+    const QString cfLogoPath = QStringLiteral("D:/BlockBox/_out/cf_logo_src.png");
+    {
+        QPixmap logo(256, 256);
+        logo.fill(QColor("#3d6b35"));
+        QPainter p(&logo);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#8bc34a"));
+        p.drawEllipse(QPoint(128, 128), 74, 74);
+        p.setBrush(QColor("#5b4636"));
+        p.drawRect(96, 150, 64, 46);
+        p.end();
+        logo.save(cfLogoPath);
+    }
+
     QWidget win;
     win.setWindowTitle(QStringLiteral("masonry badge probe"));
-    win.resize(1180, 460);
+    win.resize(1440, 460);
     auto *layout = new QHBoxLayout(&win);
     layout->setContentsMargins(24, 24, 24, 24);
     layout->setSpacing(20);
@@ -174,11 +193,23 @@ int main(int argc, char **argv)
     c.coverUrl = QStringLiteral("file:///D:/BlockBox/_out/masonry_cover_src.png");
     layout->addWidget(MasonryContentCard::build(c, &win));
 
-    // D：CurseForge 不加载真实图标 → 字母徽标居中
+    // D：CurseForge 源（iconUrl + coverUrl 都指向方形 logo）→ 图标居中，logo 不铺成 banner
     ModInfo d = makeCard(QStringLiteral("probe_cf"), QStringLiteral("CF 卡片"),
-                         QStringLiteral("CurseForge 图标风格不统一，保持渐变字母"));
+                         QStringLiteral("CurseForge 源走图标居中：渐变底 + 方形 logo 居中"));
     d.source = QStringLiteral("curseforge");
-    layout->addWidget(MasonryContentCard::build(d, &win));
+    d.iconUrl = QStringLiteral("file:///D:/BlockBox/_out/cf_logo_src.png");
+    d.coverUrl = QStringLiteral("file:///D:/BlockBox/_out/cf_logo_src.png");
+    QWidget *cfCard = MasonryContentCard::build(d, &win);
+    cfCard->setProperty("probeCase", QStringLiteral("curseforge"));
+    layout->addWidget(cfCard);
+
+    // E：对照（旧样式）—— 同一张方形 logo 不走 CurseForge 规则时会被当成封面铺开，
+    // 只剩中间一条、徽标贴回右下角；留作「图标居中」的视觉参照
+    ModInfo e = makeCard(QStringLiteral("probe_square_as_cover"), QStringLiteral("旧样式对照"),
+                         QStringLiteral("方形 logo 被当成封面铺开：只剩中间一条"));
+    e.iconUrl = QStringLiteral("file:///D:/BlockBox/_out/cf_logo_src.png");
+    e.coverUrl = QStringLiteral("file:///D:/BlockBox/_out/cf_logo_src.png");
+    layout->addWidget(MasonryContentCard::build(e, &win));
 
     layout->addStretch();
     win.show();
@@ -188,9 +219,33 @@ int main(int argc, char **argv)
     dumpLogos(&win, "before");
     saveShot(win, "before", QStringLiteral("D:/BlockBox/_out/masonry_badge_before.png"));
 
-    QTimer::singleShot(1200, &win, [&]() {
+    QTimer::singleShot(1500, &win, [&]() {
         dumpLogos(&win, "after ");
         saveShot(win, "after", QStringLiteral("D:/BlockBox/_out/masonry_badge_after.png"));
+
+        // CurseForge 卡的硬性要求：徽标仍在正中、banner 保持渐变底（logo 没被拉成封面）
+        int failed = 0;
+        auto expect = [&failed](bool ok, const QString &what) {
+            std::fprintf(stderr, "[%s] %s\n", ok ? "PASS" : "FAIL", qUtf8Printable(what));
+            if (!ok)
+                ++failed;
+        };
+        auto *banner = cfCard->findChild<QLabel *>(QStringLiteral("contentCardBanner"));
+        auto *cfLogo = banner ? banner->findChild<QLabel *>(QStringLiteral("contentCardLogo"))
+                              : nullptr;
+        expect(banner && cfLogo, QStringLiteral("CF 卡有封面区与徽标"));
+        if (banner && cfLogo) {
+            const QRect lg = cfLogo->geometry();
+            expect(lg.width() > 60
+                       && qAbs(lg.x() - (banner->width() - lg.width()) / 2) <= 2
+                       && qAbs(lg.y() - (banner->height() - lg.height()) / 2) <= 2,
+                   QStringLiteral("CF 徽标居中（图标居中样式）"));
+            expect(banner->property("gradientBanner").toBool(),
+                   QStringLiteral("CF 封面区仍是渐变底（logo 未被当成封面铺开）"));
+            expect(!cfLogo->pixmap().isNull() && cfLogo->pixmap().width() == lg.width(),
+                   QStringLiteral("CF 徽标已换成真实图标"));
+        }
+        std::fprintf(stderr, "%s\n", failed == 0 ? "ALL PASS" : "SOME FAILED");
         app.quit();
     });
 

@@ -11,19 +11,27 @@
 #ifndef RUSTEDITIONPAGE_H
 #define RUSTEDITIONPAGE_H
 
+#include <QList>
 #include <QWidget>
 
 class QComboBox;
+class QFrame;
 class QLabel;
+class QLineEdit;
+class QListWidget;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
+class QStackedWidget;
+class QVBoxLayout;
 
 class HorizonCatalog;
 class HorizonGameInstaller;
+class HorizonInstallFlow;
 class HorizonInstanceManager;
 class HorizonRuntimeService;
 class HorizonSession;
+class RustInstanceSettingsPage;
 
 class RustEditionPage : public QWidget
 {
@@ -32,14 +40,60 @@ class RustEditionPage : public QWidget
 public:
     explicit RustEditionPage(QWidget *parent = nullptr);
 
+    /** 页面内的分区：侧边栏的每个 Rust 子项对应一个独立分区 */
+    enum class Section {
+        Overview = 0, ///< 首页：当前实例与快捷入口
+        Builds,       ///< 运行时、游戏版本与准备资源
+        Account,      ///< 微软账号登录
+        Logs,         ///< 运行日志与诊断
+        Content,      ///< 存档、备份、资源包与模组
+        Settings      ///< 当前实例的实例设置（对齐 Java 版实例设置页）
+    };
+
+    /** 切换分区（主窗口按侧边栏子项调用） */
+    void showSection(Section section);
+    Section currentSection() const { return m_section; }
+
     /** 当前设备是否在官方支持范围内（安卓 / 鸿蒙不支持） */
     static bool isSupportedOnThisPlatform();
 
     /** 每次切到本页时刷新状态 */
     void refresh();
 
+    /** 当前选中的 Rust 实例 ID */
+    QString activeInstanceId() const;
+
+    /** 切换当前实例（通知管理器持久化，顶栏同步显示） */
+    void setActiveInstance(const QString &id);
+
+    /** 从顶栏 / 实例列表进来的统一启动入口（会先做启动前体检） */
+    void launchInstance(const QString &id);
+    void launchActiveInstance();
+
+    /** 对指定实例做一次启动前体检并把结果展示出来 */
+    void runHealthCheck(const QString &id = QString());
+
 signals:
     void backToJavaRequested();
+    /** 想去实例列表 / 版本页（主窗口负责切页） */
+    void instanceListRequested();
+    void instanceChanged(const QString &id);
+    /** 分区切换（主窗口据此更新顶栏标题） */
+    void sectionChanged(int section);
+    /** 实例设置了「启动后自动关闭启动器」：主窗口负责退出 */
+    void closeLauncherRequested();
+
+    // ── 启动任务（任务栏 / 任务列表里那条「启动游戏」）──
+    // Rust 版启动也挂一条任务，和 Java 版一样从「启动中」走到「游戏运行中」，
+    // 页面只负责报告状态，卡片与条目由主窗口画。
+    void launchTaskStarted(const QString &instanceId, const QString &instanceName);
+    void launchTaskRunning(const QString &instanceId, const QString &instanceName);
+    /** 启动失败或运行中异常退出：卡片留着给玩家看清原因 */
+    void launchTaskFailed(const QString &instanceId, const QString &instanceName,
+                          const QString &message);
+    /** 正常退出 / 玩家手动停止：卡片按终态收起，任务列表里那条清掉 */
+    void launchTaskStopped(const QString &instanceId, const QString &instanceName,
+                           const QString &message);
 
 private slots:
     void onRuntimeStateChanged();
@@ -61,14 +115,48 @@ private slots:
     void onGameStopped(const QString &instanceId, int exitCode, bool stoppedByUser,
                        const QString &summary);
 
+    void onInstanceManagerChanged();
+
+    // ── 安装新实例：一条流水线（运行时 → 版本 → 26.3 资源 → 实例）──
+    void onFlowStepChanged(int step);
+    void onFlowProgress(int percent, const QString &stage, const QString &detail);
+    void onFlowFinished(bool ok, const QString &message, const QString &instanceId);
+
 private:
     void buildUi();
+    void buildOverviewSection();
+    void buildBuildsSection();
+    void buildAccountSection();
+    void buildLogsSection();
+    void buildContentSection();
+    void buildSettingsSection();
+    /** 安卓端：本机跑 Rust 版靠社区移植版（Starling），单独一套界面 */
+    void buildAndroidOverviewSection();
+    void buildAndroidBuildsSection();
+    /** 安卓上桌面才有的分区（账号 / 日志 / 存档 / 实例设置）改成说明页 */
+    void buildAndroidNotice(Section section, const QString &title, const QString &subtitle,
+                            const QString &body);
+    /** 刷新安卓端移植版的安装状态、版本与进度 */
+    void refreshAndroidUi();
+    void startAndroidInstall();
+    void launchAndroidApp();
+    /** 当前是否安卓运行时（Rust 版在安卓上走移植版分支） */
+    static bool isAndroidMode();
+    /** 把当前实例同步给实例设置页（切到设置分区 / 实例变化时） */
+    void syncSettingsPage();
+    /** 实例设置页该显示哪个实例：激活实例优先，其次下拉框选中项 */
+    QString settingsTargetInstanceId() const;
+    /** 建一个带标题、副标题与滚动条的独立分区，返回内容布局 */
+    QVBoxLayout *createSectionContent(const QString &title, const QString &subtitle,
+                                      QWidget *page);
     QWidget *createCard(const QString &title, const QString &subtitle, QWidget *parent);
     QWidget *createInfoRow(const QString &title, const QString &detail, QWidget *parent) const;
 
     void refreshRuntimeUi();
     void refreshBuildCombo();
     void refreshInstanceCombo();
+    void refreshActiveInstance();
+    void refreshUpdateHint();
     void refreshAccountUi();
     void updateBuildDetail();
     void updateInstanceDetail();
@@ -85,6 +173,22 @@ private:
     void removeSelectedBuild();
     void prepareSelectedBuild();
     void pickMinecraftDir();
+    /** 安装新实例：校验表单 → 建任务 → 跑流水线 */
+    void startInstallFlow();
+    void cancelInstallFlow();
+    /** 默认实例名：Rust 版实例 N（N 取当前实例数 + 1） */
+    QString defaultInstanceName() const;
+    /**
+     * @brief 26.3 的游戏目录：设置里选的 > 本机已装 26.3 的启动器目录
+     *
+     * 用户平时就玩 Java 版 26.3，本机基本都已经有一份；
+     * 能认出来就不用为「26.3 资源」再下一遍近 1 GB 的文件。
+     */
+    QString detectedMinecraftDir() const;
+    /** 步骤条 / 按钮 / 进度按流水线状态重画 */
+    void refreshFlowUi();
+    /** 游戏版本下拉（目前只有 26.3，等官方支持更多再扩展） */
+    void refreshGameVersionCombo();
     void createInstance();
     void renameInstance();
     void deleteInstance();
@@ -93,12 +197,48 @@ private:
     void startSignIn();
     void launchGame();
     void openSignInPage();
+    /** 启动任务收尾：清掉当前跟踪的实例（卡片那边已经收到终态信号） */
+    void resetLaunchTask();
+
+    // 实例维护
+    void updateActiveInstance();    void rollbackActiveInstance();
+    void checkForUpdates();
+    void backupActiveWorlds();
+    void backupSelectedWorld();
+    void restoreActiveWorld();
+    void deleteActiveBackup();
+    void refreshWorldList();
+    QString selectedWorldName() const;
+    void installContent(int kind);
+    void openContentFolder(int kind);
+    void showLogs();
+    void showCrashReports();
+    void copyDiagnostics();
+    void loadLogTail();
 
     HorizonRuntimeService *m_runtime = nullptr;
     HorizonCatalog *m_catalog = nullptr;
     HorizonGameInstaller *m_installer = nullptr;
     HorizonInstanceManager *m_instances = nullptr;
     HorizonSession *m_session = nullptr;
+    /** 安装新实例的流水线（运行时 → 版本 → 26.3 资源 → 实例） */
+    HorizonInstallFlow *m_flow = nullptr;
+
+    // ── 安装新实例页（新样式表单）──
+    QLineEdit *m_instanceNameEdit = nullptr;
+    QComboBox *m_mcVersionCombo = nullptr;
+    QPushButton *m_installFlowBtn = nullptr;
+    QProgressBar *m_flowProgressBar = nullptr;
+    QLabel *m_flowStatus = nullptr;
+    QLabel *m_flowDetail = nullptr;
+    QList<QLabel *> m_flowStepLabels;
+    /** 这次安装挂在哪个任务上（任务栏 / 任务详情页共用） */
+    QString m_installTaskId;
+
+    QStackedWidget *m_sectionStack = nullptr;
+    Section m_section = Section::Overview;
+    /** 实例设置分区（与 Java 版实例设置页同一套控件结构） */
+    RustInstanceSettingsPage *m_instanceSettingsPage = nullptr;
 
     // 状态徽标
     QLabel *m_runtimeBadge = nullptr;
@@ -127,9 +267,23 @@ private:
 
     // 账号
     QLabel *m_accountStatus = nullptr;
+    QLabel *m_launchIdentity = nullptr;   ///< 本次启动用的角色（离线 / 第三方 / 微软正版）
     QPushButton *m_signInBtn = nullptr;
     QLabel *m_signInCode = nullptr;
     QPushButton *m_openSignInBtn = nullptr;
+
+    // 当前实例卡（启动 / 体检 / 更新 / 回滚 / 实例列表）
+    QLabel *m_activeName = nullptr;
+    QLabel *m_activeMeta = nullptr;
+    QLabel *m_activeState = nullptr;
+    QLabel *m_updateHint = nullptr;
+    QPushButton *m_launchActiveBtn = nullptr;
+    QPushButton *m_stopActiveBtn = nullptr;
+    QPushButton *m_healthBtn = nullptr;
+    QPushButton *m_updateBtn = nullptr;
+    QPushButton *m_rollbackBtn = nullptr;
+    QPushButton *m_checkUpdateBtn = nullptr;
+    QPushButton *m_instanceListBtn = nullptr;
 
     // 实例
     QComboBox *m_instanceCombo = nullptr;
@@ -146,6 +300,34 @@ private:
     QLabel *m_launchStatus = nullptr;
 
     QPlainTextEdit *m_logView = nullptr;
+    QListWidget *m_worldList = nullptr;
+    QLabel *m_worldSummary = nullptr;
+
+    // ── 安卓端：社区移植版（Starling / 原 Horizon Android）──
+    QLabel *m_androidState = nullptr;      ///< 已安装 / 未安装 徽标
+    QLabel *m_androidVersion = nullptr;    ///< 手机上的版本号
+    QLabel *m_androidLatest = nullptr;     ///< 上游最新版本
+    QLabel *m_androidHint = nullptr;       ///< 失败原因 / 提示
+    QPushButton *m_androidInstallBtn = nullptr;
+    QPushButton *m_androidLaunchBtn = nullptr;
+    QPushButton *m_androidRefreshBtn = nullptr;
+    QPushButton *m_androidPageBtn = nullptr;
+    QProgressBar *m_androidProgress = nullptr;
+    QLabel *m_androidProgressLabel = nullptr;
+    QLabel *m_androidBuildStatus = nullptr;    ///< 「版本与更新」分区的状态
+    QLabel *m_androidBuildMeta = nullptr;      ///< 架构 / 大小 / 日期
+    QPushButton *m_androidBuildActionBtn = nullptr;
+
+    /** 正在等安装完成后再切换的版本 tag（一键升级用） */
+    QString m_pendingUpdateTag;
+    /** 用户手动点了「检查更新」：忽略「自动检查更新」关闭的设置 */
+    bool m_manualUpdateCheck = false;
+
+    // ── 启动任务：任务栏 / 任务列表里那条「启动游戏」对应的实例 ──
+    /** 实例 ID（空 = 当前没有进行中的启动任务） */
+    QString m_launchTaskInstanceId;
+    /** 实例名（卡片标题、任务列表条目用） */
+    QString m_launchTaskInstanceName;
 };
 
 #endif // RUSTEDITIONPAGE_H

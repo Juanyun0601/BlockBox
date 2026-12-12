@@ -21,7 +21,6 @@
 
 #include "components/AppMessageBox.h"
 #include "components/ForumKit.h"
-#include "components/QuizDialog.h"
 #include "utils/StyleKit.h"
 
 namespace {
@@ -260,7 +259,7 @@ FeedbackDetailPage::FeedbackDetailPage(QWidget *parent)
 {
     buildUi();
 
-    // 登录 / 换账号 / 答题通过后：输入区跟着重建，评论区也刷新一遍
+    // 登录 / 换账号后：输入区跟着重建，评论区也刷新一遍
     //（mine 标记和「删除」按钮都跟登录状态有关）
     connect(ForumAccountService::instance(), &ForumAccountService::userChanged, this, [this]() {
         rebuildCommentComposer();
@@ -607,8 +606,7 @@ void FeedbackDetailPage::rebuildCommentComposer()
 
     auto *account = ForumAccountService::instance();
     const bool loggedIn = account->isLoggedIn();
-    const bool quizPassed = account->hasPassedQuiz();
-    const QString state = QStringLiteral("%1|%2").arg(loggedIn ? 1 : 0).arg(quizPassed ? 1 : 0);
+    const QString state = QStringLiteral("%1").arg(loggedIn ? 1 : 0);
     if (state == m_composerState)
     {
         // 状态没变：别重建输入框，只把字数 / 按钮同步一下
@@ -648,12 +646,6 @@ void FeedbackDetailPage::rebuildCommentComposer()
     {
         addHint(tr("登录论坛账号后，就能在这条反馈下面留言：补充信息、确认复现、聊聊解决办法。"));
         addAction(tr("登录 / 注册"), [this]() { emit loginRequested(); });
-        return;
-    }
-    if (!quizPassed)
-    {
-        addHint(tr("评论前需要先通过入站答题，成绩会记在你的账号上，网页论坛同样生效。"));
-        addAction(tr("去答题"), [this]() { openQuizDialog(); });
         return;
     }
 
@@ -747,11 +739,6 @@ void FeedbackDetailPage::submitComment()
         emit loginRequested();
         return;
     }
-    if (!account->hasPassedQuiz())
-    {
-        openQuizDialog();
-        return;
-    }
 
     const QString content = m_edit->toPlainText().trimmed();
     if (content.isEmpty())
@@ -835,12 +822,3 @@ void FeedbackDetailPage::setCommentStatus(const QString &text, bool error)
     }
 }
 
-void FeedbackDetailPage::openQuizDialog()
-{
-    QWidget *host = window();
-    QuizDialog dialog(host);
-    connect(&dialog, &QuizDialog::loginRequested, this, &FeedbackDetailPage::loginRequested);
-    dialog.exec();
-    // 通过后 userChanged 会带动输入区重建；这里再兜一次
-    rebuildCommentComposer();
-}

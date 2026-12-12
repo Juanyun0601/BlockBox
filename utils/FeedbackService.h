@@ -156,7 +156,7 @@ public:
 
     /** @brief 拉取最近一批评论（旧的在上面、新的接在下面） */
     void fetchComments(int feedbackId, CommentListHandler onOk, FailHandler onFail = nullptr);
-    /** @brief 发表评论（需要登录并通过入站答题，最长 300 字） */
+    /** @brief 发表评论（需要登录，最长 300 字） */
     void postComment(int feedbackId, const QString &content, CommentHandler onOk,
                      FailHandler onFail = nullptr);
     /** @brief 删除评论：评论者本人、反馈提交者和管理员可以删 */

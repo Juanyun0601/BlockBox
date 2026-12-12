@@ -4,8 +4,9 @@
  * @author BlockBox Team
  * @date   2026-11-20
  *
- * 首次启动方块盒子、登录 / 注册论坛账号前都会经过这里；两个入口各记一份
- * 同意状态，条款版本升级后重新询问。关于页也提供全文入口，方便随时回看。
+ * 登录 / 注册论坛账号前会经过这里；应用本体协议改为在新手引导的「使用协议」
+ * 步骤里确认（见 OnboardingWizard），不再于启动时弹窗。两处各记一份同意状态，
+ * 条款版本升级后重新询问。关于页也提供全文入口，方便随时回看。
  */
 #include "UserAgreementDialog.h"
 
@@ -46,14 +47,16 @@ int UserAgreementDialog::currentAgreementVersion()
 
 UserAgreementDialog::Decision UserAgreementDialog::decide(Scope scope, QWidget *parent)
 {
-    SettingsManager *settings = SettingsManager::instance();
-    const QString key = agreementVersionKey(scope);
-    if (settings->getProperty(key, 0).toInt() >= currentAgreementVersion())
+    if (isCurrentAccepted(scope))
         return Accepted;
 
     UserAgreementDialog dialog(scope, parent);
-    if (dialog.exec() == QDialog::Accepted) {
-        settings->setProperty(key, currentAgreementVersion());
+    const int execResult = dialog.exec();
+    // 以 done() 记下的 result 为准：个别平台（安卓覆盖层模式）的 exec() 可能只
+    // 回一个默认值，用户明明点了「同意并继续」，这里却仍被判成没同意，
+    // 于是登录 / 注册时反复提示要同意协议。
+    if (execResult == QDialog::Accepted || dialog.result() == QDialog::Accepted) {
+        markCurrentAccepted(scope);
         return Accepted;
     }
 
@@ -65,6 +68,20 @@ UserAgreementDialog::Decision UserAgreementDialog::decide(Scope scope, QWidget *
 bool UserAgreementDialog::ensureAccepted(Scope scope, QWidget *parent)
 {
     return decide(scope, parent) == Accepted;
+}
+
+bool UserAgreementDialog::isCurrentAccepted(Scope scope)
+{
+    return SettingsManager::instance()
+               ->getProperty(agreementVersionKey(scope), 0)
+               .toInt()
+           >= currentAgreementVersion();
+}
+
+void UserAgreementDialog::markCurrentAccepted(Scope scope)
+{
+    SettingsManager::instance()->setProperty(agreementVersionKey(scope),
+                                             currentAgreementVersion());
 }
 
 void UserAgreementDialog::showDocument(Document document, QWidget *parent)

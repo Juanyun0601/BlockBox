@@ -18,8 +18,10 @@
 #include <QList>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSet>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QString>
 #include <QTextEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -31,6 +33,7 @@
 class CustomCheckBox;
 class FlowLayout;
 class QProgressBar;
+class SettingsRustPage;
 
 class SettingsPage : public QWidget
 {
@@ -82,6 +85,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void changeEvent(QEvent *event) override;
     bool eventFilter(QObject *obj, QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 public:
     /** 设置子页标识：主窗口按页面定位页签，避免硬编码索引随版本模式错位 */
@@ -91,13 +95,15 @@ public:
         GameTab,
         InstanceTab,
         JavaTab,
+        RustTab,      ///< Rust 版专属设置页（Rust 模式下占据「游戏设置」位置）
         AdvancedTab,
         KeyBindTab,
         SystemInfoTab,
         AiAssistantTab,
         AboutTab,
         ProjectionEditorTab,
-        ControlTab
+        ControlTab,
+        GraphicsTab   ///< 安卓专属：图形层（渲染层 / 画面优化 / 图形层包）
     };
 
     void retranslateUi();
@@ -123,6 +129,8 @@ public:
     Q_INVOKABLE void applyPageFilter(const QString &query);
     /** 基岩版模式：隐藏 Java 版相关设置页与设置行 */
     void setBedrockMode(bool bedrock);
+    /** Rust 版模式：用 Rust 版设置页替换实例 / Java / 高级设置 */
+    void setRustMode(bool rust);
 
     /** 顶栏搜索能命中的一条设置项（由本页遍历自己的卡片 / 设置行产出） */
     struct SearchableRow
@@ -176,6 +184,7 @@ private:
     void initInterfaceSettings();
     void initGlobalGameSettings();
     void initBedrockGameSettings();
+    void initRustSettings();
     void initInstanceSettings();
     void initJavaManagerSettings();
     void initAdvancedSettings();
@@ -194,6 +203,29 @@ private:
     void initProjectionEditorSettings();
     /** 移动端「操作设置」：触屏方案、手柄与视角参数 */
     void initControlSettings();
+    /** 安卓「图形层」：渲染层选择、画面优化、图形层包安装与自检 */
+    void initGraphicsSettings();
+    /** 重新检测图形层并刷新「图形层」页上的状态文字 */
+    void refreshGraphicsLayerStatus();
+
+    // ── 设置子页按需创建 ──────────────────────────────────────────────
+    // 第一次打开设置页只建当前要显示的那一页，其余等切过去（或首屏画完后
+    // 在后台预热）再建，避免十几张设置页的控件一次性全建出来卡上一两秒。
+    /** 该设置子页的控件是否已经建好 */
+    bool isSubPageBuilt(const QWidget *page) const;
+    /** 建好某个设置子页的控件；已经建过的直接返回 */
+    void ensureSubPageBuilt(QWidget *page);
+    /** 把内容堆栈里所有设置子页都建好（顶栏搜索要扫描全部设置项时用） */
+    void ensureAllSubPagesBuilt();
+    /** 内容堆栈里当前的全部设置子页（随 Java / 基岩版模式变化） */
+    QList<QWidget *> allSubPages() const;
+    /** 首屏画完后在后台把其余设置子页逐个建好 */
+    void startSubPageWarmUp();
+    void buildNextSubPageInBackground();
+    /** 后台预热的建页顺序：按实测单页开销从小到大，重的放后面 */
+    QList<QWidget *> subPageWarmUpOrder() const;
+    /** 把暂存的 MCP / 浏览器桥接状态回填到 AI 助手页 */
+    void applyPendingServerStatuses();
     /** 将存储的投影编辑器设置同步到设置页控件（初始化 / 恢复默认后调用） */
     void refreshProjectionEditorSettingsControls();
     /** 刷新 AI 助手设置页「默认模型」下拉：列出已配置/已添加的真实模型 */
@@ -250,6 +282,7 @@ private:
     QWidget *m_interfaceSettings;
     QWidget *m_globalGameSettings;
     QWidget *m_bedrockGameSettings;
+    QWidget *m_rustSettings = nullptr;
     QWidget *m_instanceSettings;
     QWidget *m_javaManagerSettings;
     QWidget *m_advancedSettings;
@@ -259,6 +292,24 @@ private:
     QWidget *m_aboutSettings;
     QWidget *m_projectionEditorSettings = nullptr;
     QWidget *m_controlSettings = nullptr;
+    /** 安卓专属：图形层设置页（非安卓不创建） */
+    QWidget *m_graphicsSettings = nullptr;
+
+    // ── 图形层设置页控件 ──
+    QLabel      *m_gfxStatusLabel = nullptr;      ///< 当前状态（已就绪 / 缺什么）
+    QLabel      *m_gfxDetailLabel = nullptr;      ///< 图形层所在目录
+    QLabel      *m_gfxInstallLabel = nullptr;     ///< 图形层包状态（已装版本 / 尚未发布）
+    QLabel      *m_gfxRendererHint = nullptr;     ///< 渲染层下的一行提示
+    QComboBox   *m_gfxRendererCombo = nullptr;
+    QComboBox   *m_gfxTextureCombo = nullptr;
+    QComboBox   *m_gfxMipmapCombo = nullptr;
+    CustomCheckBox *m_gfxGles3Check = nullptr;
+    CustomCheckBox *m_gfxNormalizeCheck = nullptr;
+    CustomCheckBox *m_gfxAutoPrepareCheck = nullptr;
+    QPushButton *m_gfxPrepareBtn = nullptr;
+    QPushButton *m_gfxCheckBtn = nullptr;
+    QPushButton *m_gfxInstallBtn = nullptr;
+    QPushButton *m_gfxUninstallBtn = nullptr;
 
     // AI 助手设置页：默认模型下拉（列出真实已配置模型）
     QComboBox       *m_aiDefaultModelCombo = nullptr;
@@ -287,6 +338,22 @@ private:
     QLineEdit       *m_projSourceInstanceEdit = nullptr;
     
     int m_currentIndex;
+
+    /// 已经建好控件的设置子页（懒创建标记）
+    QSet<QWidget *> m_builtSubPages;
+    /// 后台预热是否已经启动（只在首次显示设置页时启动一次）
+    bool m_subPageWarmUpStarted = false;
+
+    // MCP 服务器 / 浏览器扩展桥接状态：AI 助手页是懒创建的，
+    // 状态先存在这里，等这一页建好后回填，避免显示成「未启动」
+    bool    m_mcpStatusKnown = false;
+    bool    m_mcpStatusRunning = false;
+    quint16 m_mcpStatusPort = 0;
+    QString m_mcpStatusDetail;
+    bool    m_browserBridgeStatusKnown = false;
+    bool    m_browserBridgeStatusRunning = false;
+    quint16 m_browserBridgeStatusPort = 0;
+    QString m_browserBridgeStatusDetail;
     
     // Forge download source selector
     QComboBox *m_forgeDownloadSourceCombo;
@@ -352,6 +419,7 @@ private:
     QWidget *m_gameMemoryCard = nullptr;
 
     bool m_bedrockMode = false;
+    bool m_rustMode = false;
 
     // 子导航搜索：当前面板行级过滤器 + 当前查询（切页重应用）
     PageFilter::PanelFilter m_panelFilter;

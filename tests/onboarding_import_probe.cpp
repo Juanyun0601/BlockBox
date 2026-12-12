@@ -11,6 +11,7 @@
 #include "utils/ThemeManager.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -124,7 +125,14 @@ int main(int argc, char *argv[])
     wiz->show();
     settle(wiz, 250);
 
-    invoke(wiz, "onNextClicked");            // 语言 → 引导方式
+    invoke(wiz, "onNextClicked");            // 语言 → 使用协议
+    settle(wiz, 200);
+    // 使用协议步：先勾选同意，才能继续往下走
+    if (QCheckBox *agree = wiz->findChild<QCheckBox *>(QStringLiteral("obwAgreementCheck"))) {
+        agree->setChecked(true);
+        settle(wiz, 120);
+    }
+    invoke(wiz, "onNextClicked");            // 使用协议 → 引导方式
     settle(wiz, 200);
     QMetaObject::invokeMethod(wiz, "onMethodPicked", Qt::DirectConnection,
                               Q_ARG(int, 1)); // MethodImport

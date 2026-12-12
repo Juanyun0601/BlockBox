@@ -6575,7 +6575,16 @@ QString AiService::executeListDownloadTasks()
     lines.append(QStringLiteral("当前共 %1 个下载任务：").arg(tasks.size()));
     for (const DownloadTask &t : tasks)
     {
-        QString name = t.instanceName.isEmpty() ? t.taskId : t.instanceName;
+        // 资源类任务用资源名标识（模组 / 资源包 / 光影包），实例安装才用实例名
+        QString name = t.displayTitle();
+        if (name.isEmpty())
+        {
+            name = t.taskId;
+        }
+        if (t.type == TaskType::ContentDownload && !t.contentLabel.isEmpty())
+        {
+            name = QStringLiteral("%1 · %2").arg(t.contentLabel, name);
+        }
         if (!t.mcVersion.isEmpty())
         {
             name += QStringLiteral("（%1）").arg(t.mcVersion);

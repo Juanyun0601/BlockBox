@@ -46,6 +46,7 @@ struct LocalSearchHit
         Feature,          ///< 功能入口 / 设置页签：featureId + settingsTabId
         JavaInstance,     ///< Java 实例：payload = 实例路径
         BedrockInstance,  ///< 基岩版实例：跳基岩实例管理
+        RustInstance,     ///< Rust 版实例：payload = 实例 ID，跳 Rust 实例列表
         LocalMod,         ///< 当前实例的本地模组：modInfo
         InstanceContent,  ///< 实例内容（存档/资源包/光影包/截图/录像/数据包/投影）：
                           ///< payload = 实例路径 + childNavIndex

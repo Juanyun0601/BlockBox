@@ -540,6 +540,28 @@ void GameLauncher::initJavaCache()
     SettingsManager* settings = SettingsManager::instance();
     QList<QPair<QString, QString>> cachedInstallations = settings->getJavaInstallations();
 
+#if defined(Q_OS_ANDROID)
+    // 外部存储里的 JRE 在安卓上根本加载不了（libjvm.so 会被 linker namespace 拒绝），
+    // 但历史缓存里可能还留着这样的路径，启动时就会选中它、报 dlopen 失败。
+    // 这里直接从缓存里剔除并写回，保证「启动用哪个 Java」不会挑到外部那份。
+    {
+        QList<QPair<QString, QString>> filtered;
+        for (const QPair<QString, QString>& item : cachedInstallations) {
+            if (item.first.startsWith(QLatin1String("/storage/"))
+                || item.first.startsWith(QLatin1String("/sdcard/"))) {
+                continue;
+            }
+            filtered.append(item);
+        }
+        if (filtered.size() != cachedInstallations.size()) {
+            qWarning() << "[JavaPick] 从 Java 缓存里剔除外部存储路径:"
+                       << (cachedInstallations.size() - filtered.size()) << "条";
+            settings->setJavaInstallations(filtered);
+            cachedInstallations = filtered;
+        }
+    }
+#endif
+
     if (!cachedInstallations.isEmpty())
     {
         emit launchDetailAdded(QString("已从缓存加载 %1 个Java").arg(cachedInstallations.size()));
@@ -557,6 +579,15 @@ bool GameLauncher::validateJavaPath(const QString& path, JavaInfo& info)
     info.valid = false;
 
 #if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID)
+    // 外部存储（/storage/... 或 /sdcard/...）里的 JRE 用不了：进程内 JVM 的
+    // libjvm.so 会被 linker 的 namespace 拦掉（实测报 not accessible for namespace）。
+    // 直接判为无效，避免「自动选择」挑到外部那份，启动时报 dlopen 失败。
+    if (path.startsWith(QLatin1String("/storage/")) || path.startsWith(QLatin1String("/sdcard/")))
+    {
+        return false;
+    }
+#endif
     // 鸿蒙 / 安卓都不允许 exec 应用数据目录里的二进制，`java -version` 一定跑不起来。
     // 改成和进程内 JVM 宿主同一套文件级判据（libjvm.so + 类库 + release 版本），
     // 这样「界面说可用」就等于「宿主能 dlopen」，不会再出现装好 JDK 却一直提示未检测到。

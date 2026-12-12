@@ -87,14 +87,26 @@ struct TouchControl {
     QStringList comboKeys;
 };
 
+/**
+ * 一套可以单独保存的触屏键位方案。
+ *
+ * 玩家可以同时存好几套（比如生存一套、PVP 一套、平板一套），
+ * 在「操作设置」里切换当前使用的那套，游戏内悬浮键位跟着换。
+ */
+struct TouchLayoutProfile {
+    QString id;                      ///< 稳定标识（profile_1、profile_2…，不随改名变化）
+    QString name;                    ///< 玩家起的方案名
+    QVector<TouchControl> controls;   ///< 这套方案里的键位
+};
+
 // ── 触屏布局 ──
 /** 默认布局（摇杆 + 跳跃 / 攻击 / 使用 / 潜行 / 背包 / 疾跑） */
 QVector<TouchControl> defaultTouchLayout();
-/** 读取用户自定义布局；没有保存过或数据损坏时回落到默认布局 */
+/** 读取当前方案的自定义布局；没有保存过或数据损坏时回落到默认布局 */
 QVector<TouchControl> touchLayout();
-/** 保存用户自定义布局 */
+/** 把布局保存进当前方案 */
 void setTouchLayout(const QVector<TouchControl> &controls);
-/** 把布局恢复为默认 */
+/** 把当前方案的布局恢复为默认 */
 void resetTouchLayout();
 /** 内置按钮的默认动作名（jump → 跳跃等），自定义按钮返回空 */
 QString defaultActionName(const QString &action);
@@ -102,6 +114,39 @@ QString defaultActionName(const QString &action);
 QString defaultActionKeys(const QString &action);
 /** 布局里下一个可用的自定义按钮 id（custom_1、custom_2…） */
 QString nextCustomControlId(const QVector<TouchControl> &controls);
+
+// ── 键位方案（同时保存多套布局） ──
+/**
+ * 所有已保存的方案，至少一套。
+ * 升级前只存了一套布局的旧配置会自动变成一套「默认方案」。
+ */
+QVector<TouchLayoutProfile> touchLayoutProfiles();
+/** 当前方案 id（配置缺失或指向已删方案时回落到第一套） */
+QString activeLayoutProfileId();
+/** 当前方案名 */
+QString activeLayoutProfileName();
+/** 切换当前方案（游戏内悬浮键位随之切换）；id 不存在时返回 false */
+bool setActiveLayoutProfile(const QString &id);
+/**
+ * @brief 用给定键位新建一套方案
+ * @param makeActive 是否同时切换为当前方案（false 时只是多存一套，等保存再切）
+ * @return 新方案 id；写入失败时返回空
+ */
+QString addLayoutProfile(const QString &name, const QVector<TouchControl> &controls,
+                         bool makeActive = true);
+/**
+ * @brief 保存一套方案的键位（名字留空表示不改名）
+ * @param makeActive 是否同时切换为当前方案
+ * @return 方案不存在时返回 false
+ */
+bool updateLayoutProfile(const QString &id, const QString &name,
+                         const QVector<TouchControl> &controls, bool makeActive = false);
+/** 重命名方案；新名字为空或方案不存在时返回 false */
+bool renameLayoutProfile(const QString &id, const QString &name);
+/** 删除方案（最后一套不能删；删掉当前方案会自动切到剩下的第一套） */
+bool removeLayoutProfile(const QString &id);
+/** 方案名去重：已有「方案」时依次给出「方案 2」「方案 3」… */
+QString uniqueLayoutProfileName(const QString &baseName);
 
 // ── 操作方式 ──
 InputMode inputMode();
@@ -155,6 +200,11 @@ void setInvertLookY(bool inverted);
 
 bool autoJump();
 void setAutoJump(bool enabled);
+
+// ── 键位布局编辑器 ──
+/** 键位编辑器是否全屏编辑（记住上次的选择，下次打开沿用） */
+bool layoutEditorFullscreen();
+void setLayoutEditorFullscreen(bool enabled);
 
 /** 把所有操作设置恢复为默认值 */
 void resetToDefaults();

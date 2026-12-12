@@ -79,6 +79,25 @@ public:
     QList<FabricVersionInfo> getFabricVersions(const QString &mcVersion);
 
     /**
+     * @brief 加载器风味：Fabric 家族几个分支的 Meta 结构一致，只是地址/主类/命名不同。
+     *        Quilt 与 Legacy Fabric 都复用这套安装流程，避免再复制一份安装器。
+     */
+    enum class LoaderFlavor {
+        Fabric,        // https://meta.fabricmc.net/v2
+        Quilt,         // https://meta.quiltmc.org/v3
+        LegacyFabric,  // https://meta.legacyfabric.net/v2
+    };
+    void setLoaderFlavor(LoaderFlavor flavor);
+    LoaderFlavor loaderFlavor() const;
+
+    /** 安装出来的版本目录名前缀：fabric-loader / quilt-loader / legacyfabric-loader */
+    QString flavorIdPrefix() const;
+    /** 该风味的默认主类（Meta 没给 client 主类时兜底） */
+    QString flavorMainClass() const;
+    /** 该风味的 Meta API 版本段（v2 / v3） */
+    QString flavorApiVersion() const;
+
+    /**
      * @brief 下载并安装Fabric（单文件夹合并式安装）
      *
      * 与主流整合式启动器一致：一个实例只有一个版本目录 <mc>-Fabric <loader>，
@@ -340,6 +359,8 @@ private:
     // 成员变量
     QNetworkAccessManager *m_networkManager;
     FabricDownloadSource m_downloadSource;
+    /// 当前加载器风味（Fabric / Quilt / Legacy Fabric）
+    LoaderFlavor m_flavor = LoaderFlavor::Fabric;
     QNetworkReply *m_currentReply;
     std::atomic<bool> m_isInstalling;
     std::atomic<bool> m_isCancelled;

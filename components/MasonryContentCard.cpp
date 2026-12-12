@@ -368,6 +368,12 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
     paletteFor(info, c1, c2);
     const int bannerH = bannerHeightFor(info);
 
+    // CurseForge 不提供宽幅封面，它的 coverUrl 就是方形项目 logo：
+    // 直接铺满 banner 只会把 logo 裁成中间一条，所以按「拿不到封面」处理，
+    // 走图标居中样式（渐变底 + 图标在封面区正中放大）
+    const bool hasWideCover = !info.coverUrl.isEmpty()
+                              && info.source != QLatin1String("curseforge");
+
     // 居中徽标下方的 banner 底色优先匹配图标色系；拿不到图标才回退散列色板
     QColor banner1 = c1, banner2 = c2;
     QPixmap localIcon;
@@ -401,13 +407,13 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
 
     // 徽标：拿不到封面时在封面区正中放大（四周留空，不放右下角）；
     // 封面真正加载成功后收回右下角半压。先用字母渐变占位。
-    // CurseForge 图标风格不统一，不加载真实图标（保持渐变字母）；其余来源加载真实图标
+    // CurseForge 同样加载真实图标：它没有宽幅封面，图标就是卡片的门面
     QLabel *logo = new QLabel(banner);
     logo->setObjectName("contentCardLogo");
     logo->setAlignment(Qt::AlignCenter);
     const int badgeSize = logoSizeFor(true, bannerH);
     logo->setPixmap(makeLogoPixmap(c1, c2, letter, badgeSize));
-    if (!info.iconUrl.isEmpty() && info.source != QStringLiteral("curseforge")) {
+    if (!info.iconUrl.isEmpty()) {
         if (!localIcon.isNull()) {
             // 本地图标（透明底方块图）：直接铺到 logo 区，不画渐变底板
             QPixmap badge(badgeSize, badgeSize);
@@ -445,7 +451,7 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
     logo->raise();
 
     // 封面加载成功 → 徽标收回右下角半压；失败/无封面 → 维持居中放大
-    if (!info.coverUrl.isEmpty()) {
+    if (hasWideCover) {
         loadImageInto(banner, info.coverUrl, bannerW, bannerH,
                       [bannerW, bannerH](const QPixmap &pm) { return makeCoverPixmap(pm, bannerW, bannerH); },
                       [logoW = QPointer<QLabel>(logo), banner, bannerW, bannerH](bool ok) {

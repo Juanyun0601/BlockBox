@@ -35,6 +35,9 @@ constexpr int kCollapsedVisibleHeight = kFloatMarginTop + kToggleRowHeight + 4;
 // 失败卡片停留时长：足够看清红色「失败」与失败原因，又不至于一直挂在任务栏上
 constexpr int kFailedCardLingerMs = 10000;
 constexpr int kFailedLaunchLingerMs = 12000;
+// 完成的卡片停留时长：Rust 版安装这类流水线在「都装好了」时几秒就跑完，
+// 立刻淡出会一闪而过，留几秒让人看清「已完成」
+constexpr int kCompletedCardLingerMs = 4000;
 // 鼠标停在卡片上时延后再关，避免用户正读错误信息时卡片突然消失
 constexpr int kHoverDeferMs = 1500;
 
@@ -463,6 +466,10 @@ LaunchTaskCard* TaskBar::ensureLaunchCard(const QString &instancePath, const QSt
     connect(card, &LaunchTaskCard::showDetailsPageRequested, this, [this, path]() {
         emit launchTaskCardClicked(path);
     });
+    // 卡片右下的助手入口：按卡片所属实例开助手，多开时互不串台
+    connect(card, &LaunchTaskCard::instanceAssistantRequested, this, [this, path]() {
+        emit launchCardAssistantRequested(path);
+    });
     m_launchCards.insert(instancePath, card);
     m_launchCardsLayout->addWidget(card, 0, Qt::AlignVCenter);
     return card;
@@ -728,8 +735,14 @@ void TaskBar::onTaskStatusChanged(const QString &taskId, DownloadTaskStatus stat
     switch (task.status) {
     case DownloadTaskStatus::Completed:
     case DownloadTaskStatus::Cancelled:
-        // 正常结束/取消：立即淡出移除
-        fadeOutAndRemoveDownloadCard(taskId);
+        // 正常结束/取消：立即淡出移除；Rust 版安装留一会儿，
+        // 因为整条流水线在「都装过」的情况下几秒就完了，一闪而过反而以为没装
+        if (task.status == DownloadTaskStatus::Completed
+            && task.type == TaskType::RustInstall) {
+            scheduleDownloadCardDismissal(taskId, kCompletedCardLingerMs);
+        } else {
+            fadeOutAndRemoveDownloadCard(taskId);
+        }
         break;
     case DownloadTaskStatus::Failed:
         // 失败不立刻消失（让用户看到红色「失败」和原因），但也不许永远挂着：

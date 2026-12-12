@@ -1205,6 +1205,14 @@ QJsonObject CrashReporter::buildPayload(const CrashReport &report) const
 
 void CrashReporter::uploadReport(const CrashReport &report, UploadHandler done)
 {
+#if defined(BLOCKBOX_DISABLE_CRASH_UPLOAD)
+    // 测试构建：本地照常记录崩溃文件，但一律不上传，避免把开发期的崩溃
+    // 灌到线上崩溃报告后台（支持列表里已经踩过这个坑）。
+    Q_UNUSED(report);
+    if (done)
+        done(false, tr("测试构建不上传崩溃报告"));
+    return;
+#endif
     if (!report.isValid()) {
         if (done)
             done(false, tr("崩溃报告文件不存在"));
@@ -1299,6 +1307,7 @@ void CrashReporter::processPendingReports(QWidget *parent, std::function<void()>
     }
 
     const CrashReport report = pending.first();
+#if !defined(BLOCKBOX_DISABLE_CRASH_UPLOAD)
     if (autoSendEnabled() && sendConsent()) {
         // 已经明确勾选过「自动发送」：静默上传，不再打扰用户
         uploadReport(report, [this, parent, done](bool ok, const QString &) {
@@ -1315,6 +1324,7 @@ void CrashReporter::processPendingReports(QWidget *parent, std::function<void()>
         });
         return;
     }
+#endif
 
     CrashReportDialog dialog(report, parent);
     dialog.exec();

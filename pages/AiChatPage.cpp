@@ -7,7 +7,7 @@
 
 #include "AiChatPage.h"
 
-#include "components/AiComposeDialog.h"
+#include "components/AiAskUserDialog.h"
 #include "components/MarkdownOutlinedLabel.h"
 #include "components/OutlinedLabel.h"
 #include "components/OutlinedTextEdit.h"
@@ -629,12 +629,6 @@ AiChatPage::AiChatPage(QWidget *parent)
     , m_imageStripHint(nullptr)
     , m_imageHintTimer(nullptr)
     , m_mobileMode(false)
-    , m_mobileBar(nullptr)
-    , m_mobileInputBtn(nullptr)
-    , m_mobileBusyRow(nullptr)
-    , m_mobileBusyDetail(nullptr)
-    , m_mobileStopBtn(nullptr)
-    , m_mobileComposeDialog(nullptr)
     , m_referenceBtn(nullptr)
     , m_referenceChipsWidget(nullptr)
     , m_referenceChipsLayout(nullptr)
@@ -773,6 +767,13 @@ AiChatPage::AiChatPage(QWidget *parent)
 
 AiChatPage::~AiChatPage()
 {
+    // 页面被销毁时提问弹窗会跟着一起销毁，就等不到用户回答了：
+    // 主动回填空答案，别让还在等回答的工具白等 10 分钟
+    if (m_askUserDialog && m_aiService)
+    {
+        m_aiService->provideUserAnswer(QString());
+        m_askUserDialog.clear();
+    }
     doSaveConversations();
 }
 
@@ -1060,7 +1061,10 @@ void AiChatPage::initUI()
 
     m_inputEdit = new QTextEdit();
     m_inputEdit->setObjectName("aiChatInputEdit");
-    m_inputEdit->setPlaceholderText(tr("输入消息，Enter 发送，Shift+Enter 换行"));
+    // 手机端没有物理键盘：不提示 Enter / Shift+Enter 键位，和电脑端文字输入框同一张卡片
+    m_inputEdit->setPlaceholderText(m_mobileMode
+                                        ? tr("输入消息，问问 AI")
+                                        : tr("输入消息，Enter 发送，Shift+Enter 换行"));
     m_inputEdit->setMaximumHeight(100);
     m_inputEdit->setAcceptRichText(false);
     m_inputEdit->setFrameShape(QFrame::NoFrame);
@@ -1240,15 +1244,6 @@ void AiChatPage::initUI()
     inputBoxLayout->addWidget(m_toolsArea);
     inputLayout->addWidget(inputBox);
 
-    if (m_mobileMode)
-    {
-        // 手机端：输入卡片默认不显示，底部换成「输入」按钮；
-        // 点按钮时整块输入卡片搬进居中弹窗，收起后再搬回这里（保持隐藏）。
-        m_inputBox->hide();
-        buildMobileInputBar();
-        inputLayout->addWidget(m_mobileBar);
-    }
-
     rightLayout->addWidget(m_inputPanel);
 
     bodyLayout->addWidget(rightPanel, 1);
@@ -1271,14 +1266,29 @@ void AiChatPage::rebuildToolsRows()
 
     auto *leftRow = new QHBoxLayout();
     leftRow->setSpacing(6);
-    leftRow->addWidget(m_modelBtn);
-    leftRow->addWidget(m_workspaceBtn);
-    leftRow->addWidget(m_thinkingEffortCombo);
-    leftRow->addWidget(m_permissionCombo);
-    leftRow->addStretch();
+    // 手机端四个选择框按比例铺满工具行（权限文案最长，多分一点）：横屏画面宽时
+    // 自动拉长、文字完整显示；竖屏收在最小宽度以内，不撑破输入卡片
+    const auto addSelector = [&](QWidget *widget, int stretch) {
+        leftRow->addWidget(widget, m_mobileMode ? stretch : 0);
+    };
+    addSelector(m_modelBtn, 3);
+    addSelector(m_workspaceBtn, 2);
+    addSelector(m_thinkingEffortCombo, 2);
+    addSelector(m_permissionCombo, 3);
+    // 电脑端 / 实例助手：图标与选择框同一行，中间留弹性把图标顶到右边；
+    // 手机端图标在下一行贴右，选择框这一行不留空白
+    if (!m_mobileMode)
+    {
+        leftRow->addStretch();
+    }
 
     auto *rightRow = new QHBoxLayout();
     rightRow->setSpacing(2);
+    // 手机端图标行靠右：与电脑端同一行时图标贴右边的位置一致
+    if (m_mobileMode)
+    {
+        rightRow->addStretch();
+    }
     rightRow->addWidget(m_screenshotBtn);
     rightRow->addWidget(m_referenceBtn);
     rightRow->addWidget(m_promptOptimizeBtn);
@@ -1286,9 +1296,11 @@ void AiChatPage::rebuildToolsRows()
     rightRow->addWidget(m_skillBtn);
     rightRow->addWidget(m_sendBtn, 0, Qt::AlignVCenter);
 
-    if (m_compactMode)
+    // 紧凑模式（实例助手 450px 窄窗口）与手机端（整屏窄、整体按 0.6 缩放）都窄，
+    // 选择框与图标拆两行；电脑端宽窗口保持单行
+    const bool stackedTools = m_compactMode || m_mobileMode;
+    if (stackedTools)
     {
-        // 紧凑模式（实例助手 450px 窄窗口）：选择框与图标拆两行
         m_toolsAreaLayout->addLayout(leftRow);
         m_toolsAreaLayout->addLayout(rightRow);
     }
@@ -1313,182 +1325,32 @@ void AiChatPage::rebuildToolsRows()
         delete rightRow;
     }
 
-    // 固定宽度：普通模式较宽，紧凑模式收窄以适配 450px 窗口
-    m_modelBtn->setFixedWidth(m_compactMode ? 96 : 150);
-    m_workspaceBtn->setFixedWidth(m_compactMode ? 92 : 132);
-    m_thinkingEffortCombo->setFixedWidth(m_compactMode ? 86 : 108);
-    m_permissionCombo->setFixedWidth(m_compactMode ? 92 : 122);
+    // 宽度：普通模式较宽；紧凑模式固定窄宽；手机端只给最小宽度、多余空间按比例摊开
+    const int modelW = stackedTools ? 96 : 150;
+    const int workspaceW = stackedTools ? 92 : 132;
+    const int effortW = stackedTools ? 86 : 108;
+    const int permissionW = stackedTools ? 92 : 122;
+    if (m_mobileMode)
+    {
+        const auto relaxWidth = [](QWidget *widget, int minWidth) {
+            widget->setMinimumWidth(minWidth);
+            widget->setMaximumWidth(QWIDGETSIZE_MAX);
+            widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        };
+        relaxWidth(m_modelBtn, modelW);
+        relaxWidth(m_workspaceBtn, workspaceW);
+        relaxWidth(m_thinkingEffortCombo, effortW);
+        relaxWidth(m_permissionCombo, permissionW);
+    }
+    else
+    {
+        m_modelBtn->setFixedWidth(modelW);
+        m_workspaceBtn->setFixedWidth(workspaceW);
+        m_thinkingEffortCombo->setFixedWidth(effortW);
+        m_permissionCombo->setFixedWidth(permissionW);
+    }
     updateModelBtnText();
     updateWorkspaceBtnText();
-}
-
-// ============================================================================
-// 手机端底部输入栏与居中输入窗口
-// ============================================================================
-
-void AiChatPage::buildMobileInputBar()
-{
-    if (m_mobileBar || !m_inputPanel)
-    {
-        return;
-    }
-
-    m_mobileBar = new QWidget(m_inputPanel);
-    m_mobileBar->setObjectName("aiChatMobileBar");
-    auto *barLayout = new QHBoxLayout(m_mobileBar);
-    barLayout->setContentsMargins(0, 0, 0, 0);
-    barLayout->setSpacing(10);
-
-    // 空闲态：一个占满整行的输入按钮，点开后弹出居中输入窗口
-    m_mobileInputBtn = new QPushButton(m_mobileBar);
-    m_mobileInputBtn->setObjectName("aiChatMobileInputBtn");
-    m_mobileInputBtn->setCursor(Qt::PointingHandCursor);
-    m_mobileInputBtn->setMinimumHeight(46);
-    m_mobileInputBtn->setIcon(IconHelper::loadColoredIcon(
-                                  ":/Images/Icons/topbar_chat.svg", mutedIconColor(), 16));
-    m_mobileInputBtn->setIconSize(QSize(16, 16));
-    m_mobileInputBtn->setText(tr("输入消息，问问 AI"));
-    connect(m_mobileInputBtn, &QPushButton::clicked, this, &AiChatPage::openMobileCompose);
-    barLayout->addWidget(m_mobileInputBtn, 1);
-
-    // 进行中态：状态文字 + 中止按钮（任务跑起来时替换输入按钮）
-    m_mobileBusyRow = new QWidget(m_mobileBar);
-    m_mobileBusyRow->setObjectName("aiChatMobileBusyRow");
-    auto *busyLayout = new QHBoxLayout(m_mobileBusyRow);
-    busyLayout->setContentsMargins(4, 0, 2, 0);
-    busyLayout->setSpacing(8);
-
-    auto *busyDot = new QLabel(m_mobileBusyRow);
-    busyDot->setObjectName("aiChatMobileBusyDot");
-    busyDot->setFixedSize(8, 8);
-    busyLayout->addWidget(busyDot);
-
-    auto *busyLabel = new QLabel(tr("进行中"), m_mobileBusyRow);
-    busyLabel->setObjectName("aiChatMobileBusyLabel");
-    busyLayout->addWidget(busyLabel);
-
-    m_mobileBusyDetail = new QLabel(m_mobileBusyRow);
-    m_mobileBusyDetail->setObjectName("aiChatMobileBusyDetail");
-    m_mobileBusyDetail->setVisible(false);
-    busyLayout->addWidget(m_mobileBusyDetail);
-
-    busyLayout->addStretch();
-
-    m_mobileStopBtn = new QPushButton(tr("中止"), m_mobileBusyRow);
-    m_mobileStopBtn->setObjectName("aiChatMobileStopBtn");
-    m_mobileStopBtn->setCursor(Qt::PointingHandCursor);
-    m_mobileStopBtn->setMinimumHeight(38);
-    m_mobileStopBtn->setIcon(IconHelper::loadColoredIcon(
-                                 ":/Images/Icons/stop.svg", QColor("#ffffff"), 12));
-    m_mobileStopBtn->setIconSize(QSize(12, 12));
-    m_mobileStopBtn->setToolTip(tr("中止当前任务"));
-    connect(m_mobileStopBtn, &QPushButton::clicked, this, &AiChatPage::onStopStreaming);
-    busyLayout->addWidget(m_mobileStopBtn);
-
-    barLayout->addWidget(m_mobileBusyRow, 1);
-    m_mobileBusyRow->hide();
-
-    syncMobileInputBar();
-}
-
-void AiChatPage::syncMobileInputBar()
-{
-    if (!m_mobileBar)
-    {
-        return;
-    }
-
-    const bool busy = m_isStreaming;
-    if (m_mobileInputBtn)
-    {
-        m_mobileInputBtn->setVisible(!busy);
-    }
-    if (m_mobileBusyRow)
-    {
-        m_mobileBusyRow->setVisible(busy);
-    }
-    if (!busy || !m_mobileBusyDetail)
-    {
-        return;
-    }
-
-    // 「进行中」后面补一句当前阶段的细节，方便知道 AI 在忙什么
-    QString detail;
-    switch (m_chatStatus)
-    {
-    case ChatStatus::Thinking:           detail = tr("· 思考中"); break;
-    case ChatStatus::Searching:          detail = tr("· 搜索中"); break;
-    case ChatStatus::CallingTool:        detail = tr("· 调用工具中"); break;
-    case ChatStatus::CompressingContext: detail = tr("· 压缩上下文中"); break;
-    default: break;
-    }
-    m_mobileBusyDetail->setText(detail);
-    m_mobileBusyDetail->setVisible(!detail.isEmpty());
-}
-
-void AiChatPage::openMobileCompose()
-{
-    if (!m_mobileMode || m_isStreaming || !isVisible())
-    {
-        return;
-    }
-
-    if (!m_mobileComposeDialog)
-    {
-        m_mobileComposeDialog = new AiComposeDialog(this);
-        // 弹窗关闭：输入卡片与引用标签条搬回页面（保持隐藏，等下次弹出）
-        connect(m_mobileComposeDialog, &QDialog::finished, this, [this]() {
-            if (m_referenceChipsWidget)
-            {
-                m_referenceChipsWidget->hide();
-                if (m_inputPanel && m_inputPanel->layout())
-                {
-                    m_inputPanel->layout()->addWidget(m_referenceChipsWidget);
-                }
-            }
-            if (m_inputBox)
-            {
-                m_inputBox->hide();
-                if (m_inputPanel && m_inputPanel->layout())
-                {
-                    m_inputPanel->layout()->addWidget(m_inputBox);
-                }
-            }
-        });
-    }
-
-    QVBoxLayout *content = m_mobileComposeDialog->contentLayout();
-    if (!content)
-    {
-        return;
-    }
-
-    if (m_referenceChipsWidget)
-    {
-        content->addWidget(m_referenceChipsWidget);
-        m_referenceChipsWidget->setVisible(!m_pendingReferences.isEmpty());
-    }
-    if (m_inputBox)
-    {
-        content->addWidget(m_inputBox);
-        m_inputBox->show();
-    }
-
-    m_mobileComposeDialog->show();
-    m_mobileComposeDialog->raise();
-    m_mobileComposeDialog->activateWindow();
-
-    // 直接把光标放进输入框，弹出即可开始打字（延迟一拍，等窗口真正映射完成）
-    QTimer::singleShot(0, m_inputEdit, [this]() { m_inputEdit->setFocus(); });
-}
-
-void AiChatPage::closeMobileCompose()
-{
-    if (!m_mobileMode || !m_mobileComposeDialog || !m_mobileComposeDialog->isVisible())
-    {
-        return;
-    }
-    m_mobileComposeDialog->reject();
 }
 
 void AiChatPage::initDefaultModels()
@@ -1888,6 +1750,14 @@ void AiChatPage::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     updateConvBubbleGeometry();
+
+    // 手机端选择框宽度是按比例摊开的（横竖屏切换时会变宽变窄），
+    // 文字省略要跟着新宽度重算，否则横过屏还留着竖屏时的「…」
+    if (m_mobileMode)
+    {
+        updateModelBtnText();
+        updateWorkspaceBtnText();
+    }
 }
 
 void AiChatPage::updateConvBubbleGeometry()
@@ -2038,10 +1908,7 @@ void AiChatPage::onNewConversation()
         updateModelBtnText();
     }
 
-    // 手机端底部栏回到「输入」按钮（切新对话时可能刚中断了正在跑的任务）
-    syncMobileInputBar();
-
-    m_inputEdit->setFocus();
+    focusInputEdit(true);
 }
 
 void AiChatPage::addConversation(const Conversation &conv)
@@ -2193,9 +2060,6 @@ void AiChatPage::switchToMode(int mode)
 
     // 滑动模式指示器
     slideModeIndicator(mode);
-
-    // 手机端底部栏回到「输入」按钮（切模式会中断流式）
-    syncMobileInputBar();
 
     // 工作模式会用到社区工具（搜论坛 / 读帖子）：进模式先在后台问一下论坛要不要人机验证，
     // 发送时再按结果把滑块补上，免得 AI 干到一半才被验证卡住。
@@ -2369,7 +2233,7 @@ void AiChatPage::switchToConversation(int index)
         addMessageBubble(msg);
     }
 
-    m_inputEdit->setFocus();
+    focusInputEdit(false);
 }
 
 // 消息控件整体销毁（切对话/新建/删除/清空）前作废流式状态：
@@ -2480,7 +2344,6 @@ void AiChatPage::onConversationSelected(int index)
         m_streamAborting = true;
         m_aiService->stopStreaming();
         m_isStreaming = false;
-        syncMobileInputBar();
     }
 
     switchToConversation(index);
@@ -3000,6 +2863,21 @@ void AiChatPage::updateWelcomeContent()
     }
 }
 
+void AiChatPage::focusInputEdit(bool userInitiated)
+{
+    if (!m_inputEdit)
+    {
+        return;
+    }
+    // 手机端：输入卡片一直摆在页面底部，流程收尾时自动聚焦会把软键盘顶起来
+    // 盖住刚生成的回答，所以只有用户主动要打字时才抢焦点
+    if (m_mobileMode && !userInitiated)
+    {
+        return;
+    }
+    m_inputEdit->setFocus();
+}
+
 void AiChatPage::injectPromptToInput(const QString &prompt)
 {
     if (!m_inputEdit || prompt.isEmpty())
@@ -3016,13 +2894,7 @@ void AiChatPage::injectPromptToInput(const QString &prompt)
     QTextCursor cursor = m_inputEdit->textCursor();
     cursor.movePosition(QTextCursor::End);
     m_inputEdit->setTextCursor(cursor);
-    m_inputEdit->setFocus();
-
-    // 手机端输入框藏在弹窗里，注入提示词后直接把弹窗弹出来给用户看
-    if (m_mobileMode && !m_isStreaming)
-    {
-        openMobileCompose();
-    }
+    focusInputEdit(true);
 }
 
 void AiChatPage::slideModeIndicator(int targetIndex)
@@ -3409,9 +3281,6 @@ void AiChatPage::updateChatStatus(ChatStatus status)
                 || !m_pendingImages.isEmpty());
         }
     }
-
-    // 手机端底部栏：AI 干活时显示「进行中 + 中止」，其余时间显示输入按钮
-    syncMobileInputBar();
 }
 
 void AiChatPage::onStopStreaming()
@@ -3505,7 +3374,7 @@ void AiChatPage::onStopStreaming()
     // 迟到的回调由 onStreamFinished/onStreamError 的守卫拦截。
     m_streamAborting = false;
 
-    m_inputEdit->setFocus();
+    focusInputEdit(false);
 }
 
 // ============================================================================
@@ -3585,8 +3454,6 @@ void AiChatPage::onSendMessage()
         m_conversations[m_currentConvIndex].messages.append(errorMsg);
         addMessageBubble(errorMsg);
         saveConversations();
-        // 手机端收起输入弹窗，让用户看到聊天区里的提示
-        closeMobileCompose();
         return;
     }
 
@@ -3605,7 +3472,6 @@ void AiChatPage::onSendMessage()
             m_conversations[m_currentConvIndex].messages.append(errorMsg);
             addMessageBubble(errorMsg);
             saveConversations();
-            closeMobileCompose();
             return;
         }
         socket.disconnectFromHost();
@@ -3635,9 +3501,6 @@ void AiChatPage::onSendMessage()
     // 引用与截图随消息发出后清空，避免下一条消息重复携带
     clearPendingReferences();
     clearPendingImages();
-
-    // 手机端：消息已发出，收起输入弹窗，底部栏随即切换到「进行中 + 中止」
-    closeMobileCompose();
 
     // 标题不再立即截取，改由 onStreamFinished 完成后异步调用 AI 生成更贴切的标题。
     // 期间标题保持"新对话"占位，AI 标题到达后通过 onTitleGenerated 替换。
@@ -4012,7 +3875,7 @@ void AiChatPage::onStreamFinished(const TokenUsage &usage)
 
     m_sendBtn->setEnabled(!m_inputEdit->toPlainText().trimmed().isEmpty()
                           || !m_pendingImages.isEmpty());
-    m_inputEdit->setFocus();
+    focusInputEdit(false);
     saveConversations();
 
     // 自动生成对话标题：仅当标题仍为"新对话"（即首轮对话且用户未手动重命名）时触发。
@@ -4114,7 +3977,7 @@ void AiChatPage::onStreamError(const QString &error)
     m_currentSearchStepCard = nullptr;
 
     m_sendBtn->setEnabled(true);
-    m_inputEdit->setFocus();
+    focusInputEdit(false);
     saveConversations();
 }
 
@@ -6172,17 +6035,11 @@ void AiChatPage::onResourceDownloadRequested(const ModInfo &info, const ModVersi
         }
     }
 
-    // 注册下载任务
+    // 注册下载任务：资源类任务用自己的类型与文案，不沿用安装实例的阶段
     QString instanceName = QFileInfo(instancePath).fileName();
-    QString taskId = DownloadTaskManager::instance()->addTaskWithType(
-        instanceName, instancePath, QString(), QStringList(), TaskType::ContentDownload);
-
     ContentTypeConfig config = ContentTypeConfig::getConfig(contentType);
-    DownloadTaskManager::instance()->updateTaskStatus(
-        taskId, DownloadTaskStatus::Downloading,
-        QStringLiteral("下载%1: ").arg(config.displayName) + info.name);
-    DownloadTaskManager::instance()->updateTaskCurrentFile(taskId, fileName);
-    DownloadTaskManager::instance()->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
+    QString taskId = DownloadTaskManager::instance()->addContentTask(
+        instanceName, instancePath, config.displayName, info.name, fileName);
 
     // 每次下载创建独立 ContentDownloader，parent=this 随父对象自动清理，
     // 并在下载完成/失败时主动 deleteLater 释放资源
@@ -6349,97 +6206,43 @@ void AiChatPage::triggerInstanceDownload(const QString &versionId, const QString
 void AiChatPage::onUserQuestionAsked(const QString &question, const QStringList &options,
                                       const QString &defaultValue, bool allowOther)
 {
-    // 创建提问对话框（模态，居中于父窗口）
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("AI 提问"));
-    dialog.setModal(true);
-    dialog.setMinimumWidth(420);
-
-    QVBoxLayout *layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(20, 20, 20, 20);
-    layout->setSpacing(12);
-
-    // 问题文本
-    QLabel *questionLabel = new QLabel(question, &dialog);
-    questionLabel->setObjectName(QStringLiteral("aiQuestionText"));
-    questionLabel->setWordWrap(true);
-    layout->addWidget(questionLabel);
-
-    // 输入框（无选项或允许其他时显示）
-    QLineEdit *inputEdit = nullptr;
-    if (options.isEmpty() || allowOther)
+    // 同一个提问窗口没关就又来一条（模型连续调用 / 重试）：先把上一个按取消收尾，
+    // 免得多个遮罩叠在一起、旧工具还悬在那里等答案
+    if (m_askUserDialog)
     {
-        inputEdit = new QLineEdit(&dialog);
-        inputEdit->setText(defaultValue);
-        inputEdit->setPlaceholderText(tr("在此输入您的回答..."));
-        layout->addWidget(inputEdit);
+        m_askUserDialog->reject();
     }
 
-    // 选项按钮（有选项时显示）
-    if (!options.isEmpty())
-    {
-        QFrame *btnFrame = new QFrame(&dialog);
-        QVBoxLayout *btnLayout = new QVBoxLayout(btnFrame);
-        btnLayout->setContentsMargins(0, 0, 0, 0);
-        btnLayout->setSpacing(8);
+    // 软件内嵌的居中弹窗（遮罩盖住宿主窗口、内容卡片居中），与其它弹窗观感一致。
+    // 用 show() 非阻塞显示：不另起嵌套事件循环，弹窗一建好就立刻上屏，
+    // 用户回答后在 finished 里回填给模型（工具侧仍在自己的循环里等这个答案）。
+    auto *dialog = new AiAskUserDialog(question, options, defaultValue, allowOther, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    m_askUserDialog = dialog;
 
-        for (const QString &opt : options)
+    connect(dialog, &QDialog::finished, this, [this, dialog](int) {
+        if (m_aiService)
         {
-            QPushButton *btn = new QPushButton(opt, btnFrame);
-            btn->setObjectName(QStringLiteral("aiQuestionOptionBtn"));
-            btn->setCursor(Qt::PointingHandCursor);
-            btnLayout->addWidget(btn);
-
-            connect(btn, &QPushButton::clicked, &dialog, [this, opt, &dialog]() {
-                dialog.accept();
-                m_aiService->provideUserAnswer(opt);
-            });
+            // 取消 / 关闭弹窗时 answer() 为空字符串，工具侧按「用户取消」处理
+            m_aiService->provideUserAnswer(dialog->answer());
         }
-
-        // 如果同时有输入框，添加"使用输入内容"按钮
-        if (inputEdit != nullptr)
+        if (m_askUserDialog == dialog)
         {
-            QPushButton *useInputBtn = new QPushButton(tr("使用上方输入的文本"), btnFrame);
-            useInputBtn->setObjectName(QStringLiteral("aiQuestionUseInputBtn"));
-            useInputBtn->setCursor(Qt::PointingHandCursor);
-            btnLayout->addWidget(useInputBtn);
-            connect(useInputBtn, &QPushButton::clicked, &dialog, [this, inputEdit, &dialog]() {
-                QString text = inputEdit->text().trimmed();
-                dialog.accept();
-                m_aiService->provideUserAnswer(text);
-            });
+            m_askUserDialog.clear();
         }
-
-        layout->addWidget(btnFrame);
-    }
-
-    // 底部按钮栏（仅输入框场景需要确定/取消）
-    if (inputEdit != nullptr && options.isEmpty())
-    {
-        QDialogButtonBox *buttonBox = new QDialogButtonBox(
-            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        buttonBox->button(QDialogButtonBox::Ok)->setText(tr("确定"));
-        buttonBox->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-        layout->addWidget(buttonBox);
-
-        connect(buttonBox, &QDialogButtonBox::accepted, &dialog, [this, inputEdit, &dialog]() {
-            QString text = inputEdit->text().trimmed();
-            dialog.accept();
-            m_aiService->provideUserAnswer(text);
-        });
-        connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
-        // 回车提交
-        connect(inputEdit, &QLineEdit::returnPressed, buttonBox,
-                &QDialogButtonBox::accepted);
-    }
-
-    // 对话框被关闭（X 按钮或 Cancel）统一视为取消，回填空答案
-    connect(&dialog, &QDialog::rejected, this, [this]() {
-        m_aiService->provideUserAnswer(QString());
+    });
+    // 父窗口被销毁（关掉实例助手 / 退出）时弹窗跟着走了就没机会回填，
+    // 这里至少把指针清掉，避免悬空
+    connect(dialog, &QObject::destroyed, this, [this, dialog]() {
+        if (m_askUserDialog == dialog)
+        {
+            m_askUserDialog.clear();
+        }
     });
 
-    dialog.exec();
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void AiChatPage::onTitleGenerated(const QString &title)
@@ -6898,17 +6701,6 @@ void AiChatPage::addExternalReference(const ResourceReference &ref)
         m_pendingReferences.append(ref);
         rebuildReferenceChips();
     }
-
-    // 手机端：引用标签条在输入弹窗里，等外部入口把页面切过来后再弹出
-    if (m_mobileMode && !m_isStreaming)
-    {
-        QTimer::singleShot(380, this, [this]() {
-            if (m_mobileMode && isVisible() && !m_isStreaming)
-            {
-                openMobileCompose();
-            }
-        });
-    }
 }
 
 void AiChatPage::addExternalPrompt(const QList<ResourceReference> &refs, const QString &prompt)
@@ -6961,14 +6753,8 @@ void AiChatPage::rebuildReferenceChips()
         delete item;
     }
 
-    // 无引用时隐藏标签条；手机端标签条只跟随居中输入弹窗显示，
-    // 避免弹窗关着时标签条孤零零飘在页面上
-    bool showChips = !m_pendingReferences.isEmpty();
-    if (m_mobileMode && (!m_mobileComposeDialog || !m_mobileComposeDialog->isVisible()))
-    {
-        showChips = false;
-    }
-    m_referenceChipsWidget->setVisible(showChips);
+    // 无引用时隐藏标签条（手机端输入卡片常驻页面底部，与电脑端同一套显隐规则）
+    m_referenceChipsWidget->setVisible(!m_pendingReferences.isEmpty());
 
     // 标号从 1 开始，资源引用与 AI 回答引用统一连续编号
     for (int i = 0; i < m_pendingReferences.size(); ++i)
@@ -7198,10 +6984,6 @@ void AiChatPage::onScreenshotClicked()
     QTimer::singleShot(80, this, [this]() {
         QList<QWidget *> windowsToHide;
         windowsToHide << this->window();
-        if (m_mobileComposeDialog && m_mobileComposeDialog->isVisible())
-        {
-            windowsToHide << m_mobileComposeDialog;
-        }
 
         const GameScreenshot::Result shot = GameScreenshot::capture(windowsToHide);
         if (m_screenshotBtn)
@@ -7233,7 +7015,7 @@ void AiChatPage::onScreenshotClicked()
                           : tr("已截取游戏画面，随下一条消息发给 AI"));
         if (m_inputEdit)
         {
-            m_inputEdit->setFocus();
+            focusInputEdit(true);
         }
     });
 }

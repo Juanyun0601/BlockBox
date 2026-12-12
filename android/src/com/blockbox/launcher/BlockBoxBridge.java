@@ -8,6 +8,7 @@ import android.content.pm.ShortcutManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 
@@ -25,6 +26,10 @@ import android.util.Log;
  *    takePendingQuickLaunchPayload 取走；
  *  - 应用已运行（singleTop onNewIntent）：直接回调 native
  *    dispatchQuickLaunchPayload（由 C++ 的 setQuickLaunchPayloadHandler 注册）。
+ *
+ * 同一套路径也搬运 blockbox:// 链接（浏览器 / 微信授权完成页回跳拉起软件）：
+ * 冷启动经 takePendingExternalUrl，运行中经 native dispatchExternalUrl
+ * （由 C++ 的 setExternalUrlHandler 注册）。
  */
 public final class BlockBoxBridge {
     private static final String TAG = "BlockBoxBridge";
@@ -38,16 +43,34 @@ public final class BlockBoxBridge {
     /** 冷启动暂存的快捷启动载荷（onNewIntent 不经过这里） */
     private static volatile String pendingQuickLaunchPayload = null;
 
+    /** 冷启动暂存的 blockbox:// 链接（浏览器 / 微信授权完回跳拉起软件时带进来） */
+    private static volatile String pendingExternalUrl = null;
+
+    /** 本应用的自定义协议：浏览器授权完成页跳到 blockbox://… 就能把软件叫回来 */
+    private static final String URL_SCHEME = "blockbox";
+
     private BlockBoxBridge() {
     }
 
     /** Activity onCreate 后回调：只把载荷暂存起来，等 C++ 侧启动完成后取走 */
     public static void onActivityCreated(Activity activity, Intent intent) {
         pendingQuickLaunchPayload = extractPayload(intent);
+        pendingExternalUrl = extractExternalUrl(intent);
     }
 
-    /** 应用已运行时再次点快捷方式：直接推给 C++；推不进去就退回暂存兜底 */
+    /** 应用已运行时再次点快捷方式 / 回跳链接：直接推给 C++；推不进去就退回暂存兜底 */
     public static void onNewIntent(Activity activity, Intent intent) {
+        String url = extractExternalUrl(intent);
+        if (url != null && !url.isEmpty()) {
+            try {
+                dispatchExternalUrl(url);
+            } catch (UnsatisfiedLinkError | RuntimeException ignored) {
+                // native 侧还没就绪：存起来让冷启动兜底路径取走
+                pendingExternalUrl = url;
+            }
+            return;
+        }
+
         String payload = extractPayload(intent);
         if (payload == null || payload.isEmpty()) {
             return;
@@ -66,6 +89,26 @@ public final class BlockBoxBridge {
             return null;
         }
         return intent.getExtras().getString(EXTRA_QUICK_LAUNCH);
+    }
+
+    /**
+     * 从 Intent 里取 blockbox:// 链接（浏览器 / 微信授权完回跳时带进来，没有返回 null）。
+     *
+     * 只认 VIEW + blockbox 协议：桌面快捷方式那边用的也是 ACTION_VIEW，但带的是载荷
+     * extra 而不是 data，所以不会互相抢。
+     */
+    private static String extractExternalUrl(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return null;
+        }
+        Uri data = intent.getData();
+        if (data == null || data.getScheme() == null) {
+            return null;
+        }
+        if (!URL_SCHEME.equalsIgnoreCase(data.getScheme())) {
+            return null;
+        }
+        return data.toString();
     }
 
     /** C++ 启动完成后取走冷启动载荷（取走即清空，保证只处理一次） */
@@ -87,6 +130,26 @@ public final class BlockBoxBridge {
 
     /** native 回调：C++ 侧 AndroidBridge::setQuickLaunchPayloadHandler 注册 */
     public static native void dispatchQuickLaunchPayload(String payload);
+
+    /**
+     * C++ 侧收到 onNewIntent 回调但 Qt 应用还没建好时（极窄窗口），
+     * 把链接存回 pending，让启动完成后的兜底读取路径取走。
+     */
+    public static synchronized void stashPendingExternalUrl(String url) {
+        if (url != null && !url.isEmpty()) {
+            pendingExternalUrl = url;
+        }
+    }
+
+    /** C++ 启动完成后取走冷启动链接（取走即清空，保证只处理一次） */
+    public static synchronized String takePendingExternalUrl() {
+        String url = pendingExternalUrl;
+        pendingExternalUrl = null;
+        return url;
+    }
+
+    /** native 回调：C++ 侧 AndroidBridge::setExternalUrlHandler 注册 */
+    public static native void dispatchExternalUrl(String url);
 
     /**
      * 把一个快捷启动目标固定到手机桌面（系统会先弹确认框，用户点了「添加」才落图标）。

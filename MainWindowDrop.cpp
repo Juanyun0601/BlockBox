@@ -1,16 +1,15 @@
 /**
  * @file   MainWindowDrop.cpp
- * @brief  万能拖：主窗口的拖放识别、确认与分发
+ * @brief  万能拖：主窗口的拖放识别、一次汇总确认与分发
  * @author BlockBox Team
  * @date   2026-11-28
  *
- * 拖进来的东西先由 UniversalDrop 识别成 Item，再由 handleUniversalDrop 按
- * 类型分组处理：
- *   · Java 资源（模组 / 资源包 / 光影 / 存档 / 数据包）→ 问一句后装进当前实例
- *   · 方块盒子插件 / 整合包 / 快捷启动 / 更新包 → 走各自原来的导入流程
- *   · 版本文件 / 整个游戏目录 → 装成新实例或注册实例文件夹
- *   · 网页链接 / 认证服务器地址 → 打开对应页面或第三方登录
- *   · 直链 → 下载到临时目录，识别出类型后再走上面同一条链
+ * 拖进来的东西先由 UniversalDrop 识别成 Item，然后：
+ *   · 所有类型合并成「一张清单」只确认一次，不再按类型连着弹好几个框
+ *   · 拖到哪张实例卡片上就装进哪台；记住过的实例可以跳过确认（按住 Ctrl 例外）
+ *   · 装之前先看一眼：模组和实例的加载器 / 版本对不对、会不会覆盖同名文件
+ *   · 装完给一条带「撤销」的提示：删掉新文件、把被覆盖的旧文件放回去
+ *   · 服务器列表（servers.dat）、配置包（config/）、崩溃日志、图片也认得
  */
 #include "mainwindow.h"
 
@@ -28,8 +27,11 @@
 #include "utils/DownloadTaskManager.h"
 #include "utils/Safety.h"
 #include "utils/Saves/DataPackManager.h"
+#include "utils/ServersDatIO.h"
 #include "utils/SettingsManager.h"
 #include "utils/UpdateChecker.h"
+#include "utils/drop/DropInspect.h"
+#include "utils/drop/DropUndo.h"
 #include "utils/drop/UniversalDrop.h"
 #include "utils/links/LinkRouter.h"
 #include "utils/net/Download.h"
@@ -39,7 +41,9 @@
 #include "utils/plugin/PluginSafetyGuard.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QDragEnterEvent>
@@ -52,9 +56,21 @@
 #include <QJsonObject>
 #include <QMimeData>
 #include <QProcess>
+#include <QSet>
 #include <QUrl>
 
 namespace {
+
+/** 「上次装进哪个实例」和「以后不再询问」两个设置键 */
+const char *kDropLastInstance = "universalDrop/lastInstance";
+const char *kDropSkipConfirm = "universalDrop/skipConfirm";
+
+/** 实例显示名 */
+QString instanceNameOf(const QString &instancePath)
+{
+    const QString name = QFileInfo(instancePath).fileName();
+    return name.isEmpty() ? QCoreApplication::translate("MainWindow", "实例") : name;
+}
 
 /** 递归复制目录（目标已存在时覆盖同名文件） */
 bool copyDirectory(const QString &srcPath, const QString &dstPath, QString *error = nullptr)
@@ -62,13 +78,13 @@ bool copyDirectory(const QString &srcPath, const QString &dstPath, QString *erro
     QDir srcDir(srcPath);
     if (!srcDir.exists()) {
         if (error)
-            *error = QObject::tr("源目录不存在");
+            *error = QCoreApplication::translate("MainWindow", "源目录不存在");
         return false;
     }
 
     if (!QDir().mkpath(dstPath)) {
         if (error)
-            *error = QObject::tr("无法创建目录");
+            *error = QCoreApplication::translate("MainWindow", "无法创建目录");
         return false;
     }
 
@@ -82,12 +98,12 @@ bool copyDirectory(const QString &srcPath, const QString &dstPath, QString *erro
         } else {
             if (QFile::exists(dst) && !QFile::remove(dst)) {
                 if (error)
-                    *error = QObject::tr("无法覆盖 %1").arg(entry.fileName());
+                    *error = QCoreApplication::translate("MainWindow", "无法覆盖 %1").arg(entry.fileName());
                 return false;
             }
             if (!QFile::copy(entry.absoluteFilePath(), dst)) {
                 if (error)
-                    *error = QObject::tr("无法复制 %1").arg(entry.fileName());
+                    *error = QCoreApplication::translate("MainWindow", "无法复制 %1").arg(entry.fileName());
                 return false;
             }
         }
@@ -100,7 +116,7 @@ bool extractZipArchive(const QString &zipPath, const QString &destDir, QString *
 {
     if (!QDir().mkpath(destDir)) {
         if (error)
-            *error = QObject::tr("无法创建解压目录");
+            *error = QCoreApplication::translate("MainWindow", "无法创建解压目录");
         return false;
     }
 
@@ -138,7 +154,7 @@ bool extractZipArchive(const QString &zipPath, const QString &destDir, QString *
         return true;
 
     if (error)
-        *error = QObject::tr("解压失败：系统没有可用的解压组件");
+        *error = QCoreApplication::translate("MainWindow", "解压失败：系统没有可用的解压组件");
     return false;
 }
 
@@ -187,6 +203,158 @@ void downloadUrlToFile(QObject *context, const QString &url, const QString &dest
     job->start();
 }
 
+/** 拖入项按「要做什么」分好组 */
+struct DropGroups
+{
+    QList<UniversalDrop::Item> javaContent;
+    QList<UniversalDrop::Item> versions;
+    QList<UniversalDrop::Item> plugins;
+    QList<UniversalDrop::Item> modpacks;
+    QList<UniversalDrop::Item> loaderInstallers;
+    QList<UniversalDrop::Item> gameFolders;
+    QList<UniversalDrop::Item> quickLaunches;
+    QList<UniversalDrop::Item> authLinks;
+    QList<UniversalDrop::Item> contentLinks;
+    QList<UniversalDrop::Item> directLinks;
+    QList<UniversalDrop::Item> projections;
+    QList<UniversalDrop::Item> serverLists;
+    QList<UniversalDrop::Item> configBundles;
+    QList<UniversalDrop::Item> crashLogs;
+    QList<UniversalDrop::Item> images;
+    QList<UniversalDrop::Item> bedrockPacks;
+    QList<UniversalDrop::Item> updates;
+    QStringList unknownNames;
+};
+
+DropGroups groupDroppedItems(const QList<UniversalDrop::Item> &items)
+{
+    DropGroups groups;
+    for (const UniversalDrop::Item &item : items) {
+        switch (item.kind) {
+        case UniversalDrop::Kind::JavaMod:
+        case UniversalDrop::Kind::ResourcePack:
+        case UniversalDrop::Kind::ShaderPack:
+        case UniversalDrop::Kind::World:
+        case UniversalDrop::Kind::DataPack:
+            groups.javaContent.append(item);
+            break;
+        case UniversalDrop::Kind::Version:          groups.versions.append(item); break;
+        case UniversalDrop::Kind::Plugin:           groups.plugins.append(item); break;
+        case UniversalDrop::Kind::Modpack:          groups.modpacks.append(item); break;
+        case UniversalDrop::Kind::LoaderInstaller:  groups.loaderInstallers.append(item); break;
+        case UniversalDrop::Kind::GameFolder:       groups.gameFolders.append(item); break;
+        case UniversalDrop::Kind::QuickLaunch:      groups.quickLaunches.append(item); break;
+        case UniversalDrop::Kind::AuthServerLink:   groups.authLinks.append(item); break;
+        case UniversalDrop::Kind::ContentLink:      groups.contentLinks.append(item); break;
+        case UniversalDrop::Kind::DirectLink:       groups.directLinks.append(item); break;
+        case UniversalDrop::Kind::Projection:       groups.projections.append(item); break;
+        case UniversalDrop::Kind::ServerList:       groups.serverLists.append(item); break;
+        case UniversalDrop::Kind::ConfigBundle:     groups.configBundles.append(item); break;
+        case UniversalDrop::Kind::CrashLog:         groups.crashLogs.append(item); break;
+        case UniversalDrop::Kind::Image:            groups.images.append(item); break;
+        case UniversalDrop::Kind::BedrockResource:  groups.bedrockPacks.append(item); break;
+        case UniversalDrop::Kind::UpdatePackage:    groups.updates.append(item); break;
+        case UniversalDrop::Kind::Unknown:
+            groups.unknownNames.append(item.displayName);
+            break;
+        }
+    }
+    return groups;
+}
+
+/** 单个拖入项的处理标题 */
+QString dropTitleFor(UniversalDrop::Kind kind, int count)
+{
+    switch (kind) {
+    case UniversalDrop::Kind::UpdatePackage:   return QCoreApplication::translate("MainWindow", "安装方块盒子更新");
+    case UniversalDrop::Kind::Plugin:          return QCoreApplication::translate("MainWindow", "添加方块盒子插件");
+    case UniversalDrop::Kind::Modpack:         return QCoreApplication::translate("MainWindow", "安装整合包");
+    case UniversalDrop::Kind::LoaderInstaller: return QCoreApplication::translate("MainWindow", "这是加载器安装器");
+    case UniversalDrop::Kind::GameFolder:      return QCoreApplication::translate("MainWindow", "添加游戏目录");
+    case UniversalDrop::Kind::QuickLaunch:     return QCoreApplication::translate("MainWindow", "打开快捷启动");
+    case UniversalDrop::Kind::AuthServerLink:  return QCoreApplication::translate("MainWindow", "第三方账户登录");
+    case UniversalDrop::Kind::ContentLink:     return QCoreApplication::translate("MainWindow", "打开链接");
+    case UniversalDrop::Kind::DirectLink:      return QCoreApplication::translate("MainWindow", "下载并安装");
+    case UniversalDrop::Kind::Projection:      return QCoreApplication::translate("MainWindow", "打开投影");
+    case UniversalDrop::Kind::Version:         return QCoreApplication::translate("MainWindow", "安装新版本");
+    case UniversalDrop::Kind::BedrockResource: return QCoreApplication::translate("MainWindow", "安装基岩版资源");
+    case UniversalDrop::Kind::ServerList:      return QCoreApplication::translate("MainWindow", "导入服务器列表");
+    case UniversalDrop::Kind::ConfigBundle:    return QCoreApplication::translate("MainWindow", "安装配置包");
+    case UniversalDrop::Kind::CrashLog:        return QCoreApplication::translate("MainWindow", "分析崩溃日志");
+    case UniversalDrop::Kind::Image:           return QCoreApplication::translate("MainWindow", "打开图片");
+    default:
+        return count > 1 ? QCoreApplication::translate("MainWindow", "安装 %1 个资源").arg(count) : QCoreApplication::translate("MainWindow", "安装到当前实例");
+    }
+}
+
+/** 主按钮文字 */
+QString dropPrimaryTextFor(UniversalDrop::Kind kind, int count)
+{
+    switch (kind) {
+    case UniversalDrop::Kind::Plugin:
+    case UniversalDrop::Kind::GameFolder:      return QCoreApplication::translate("MainWindow", "添加");
+    case UniversalDrop::Kind::Modpack:         return QCoreApplication::translate("MainWindow", "打开导入页");
+    case UniversalDrop::Kind::QuickLaunch:     return QCoreApplication::translate("MainWindow", "启动");
+    case UniversalDrop::Kind::AuthServerLink:  return QCoreApplication::translate("MainWindow", "去登录");
+    case UniversalDrop::Kind::ContentLink:     return QCoreApplication::translate("MainWindow", "打开");
+    case UniversalDrop::Kind::Projection:      return QCoreApplication::translate("MainWindow", "打开");
+    case UniversalDrop::Kind::CrashLog:        return QCoreApplication::translate("MainWindow", "查看分析");
+    case UniversalDrop::Kind::Image:           return QCoreApplication::translate("MainWindow", "打开");
+    case UniversalDrop::Kind::LoaderInstaller: return QCoreApplication::translate("MainWindow", "查看说明");
+    case UniversalDrop::Kind::DirectLink:      return QCoreApplication::translate("MainWindow", "下载");
+    default:
+        return count > 1 ? QCoreApplication::translate("MainWindow", "全部处理") : QCoreApplication::translate("MainWindow", "安装");
+    }
+}
+
+/** 把 srcRoot 下的文件逐个铺进 dstRoot（覆盖前备份、成功后记账） */
+int copyTreeWithUndo(const QString &srcRoot, const QString &dstRoot, DropUndo::Session *undo,
+                     QStringList &failures, const QString &label)
+{
+    int copied = 0;
+    QDirIterator it(srcRoot, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    const QDir srcDir(srcRoot);
+
+    while (it.hasNext()) {
+        const QString source = it.next();
+        const QFileInfo info(source);
+        if (!info.isFile())
+            continue;
+
+        const QString relative = srcDir.relativeFilePath(source);
+        const QString dest = dstRoot + QLatin1Char('/') + relative;
+        if (relative.isEmpty() || relative.startsWith(QStringLiteral(".."))
+            || !Safety::isPathInside(dstRoot, dest)) {
+            failures.append(QCoreApplication::translate("MainWindow", "%1：文件名不合法（%2）").arg(label, relative));
+            continue;
+        }
+        if (!QDir().mkpath(QFileInfo(dest).absolutePath())) {
+            failures.append(QCoreApplication::translate("MainWindow", "%1：无法创建目录 %2").arg(label, relative));
+            continue;
+        }
+
+        if (QFile::exists(dest)) {
+            QString backupError;
+            if (undo && !DropUndo::backupExisting(*undo, dest, &backupError)) {
+                failures.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(label, backupError));
+                continue;
+            }
+        }
+
+        if (QFile::copy(source, dest)) {
+            if (undo)
+                DropUndo::noteCreated(*undo, dest);
+            ++copied;
+        } else {
+            if (undo)
+                DropUndo::restoreOne(*undo, dest);
+            failures.append(QCoreApplication::translate("MainWindow", "%1：%2 复制失败").arg(label, relative));
+        }
+    }
+    return copied;
+}
+
 } // namespace
 
 // ============================================================================
@@ -203,6 +371,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
     const QList<UniversalDrop::Item> items = UniversalDrop::classifyMime(event->mimeData());
     if (items.isEmpty()) {
         m_pendingDropItems.clear();
+        m_dropTargetInstance.clear();
         if (m_dropOverlay && m_dropOverlay->isActive())
             m_dropOverlay->deactivate();
         event->ignore();
@@ -212,6 +381,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
     // 识别不出来的类型也接住：松手后至少会告诉用户支持哪些文件，
     // 而不是拖进来毫无反应
     m_pendingDropItems = items;
+    m_dropTargetInstance = dropInstanceUnderCursor(mapToGlobal(event->position().toPoint()));
     event->acceptProposedAction();
 
     if (!m_dropOverlay) {
@@ -225,7 +395,14 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void MainWindow::dragMoveEvent(QDragMoveEvent *event)
 {
+    const QString previousTarget = m_dropTargetInstance;
+    if (event->mimeData())
+        m_dropTargetInstance = dropInstanceUnderCursor(mapToGlobal(event->position().toPoint()));
+
     if (!m_pendingDropItems.isEmpty() && m_dropOverlay && m_dropOverlay->isActive()) {
+        // 在实例卡片之间移动时，覆盖层文案跟着说「会装进哪一台」
+        if (previousTarget != m_dropTargetInstance && !m_pendingDropItems.isEmpty())
+            m_dropOverlay->updatePreview(universalDropOverlayText(m_pendingDropItems));
         event->acceptProposedAction();
         return;
     }
@@ -248,6 +425,7 @@ void MainWindow::dragMoveEvent(QDragMoveEvent *event)
     }
 
     m_pendingDropItems.clear();
+    m_dropTargetInstance.clear();
     if (m_dropOverlay && m_dropOverlay->isActive())
         m_dropOverlay->deactivate();
     event->ignore();
@@ -258,6 +436,7 @@ void MainWindow::dragLeaveEvent(QDragLeaveEvent *event)
     if (m_dropOverlay && m_dropOverlay->isActive())
         m_dropOverlay->deactivate();
     m_pendingDropItems.clear();
+    m_dropTargetInstance.clear();
     QMainWindow::dragLeaveEvent(event);
 }
 
@@ -279,314 +458,538 @@ void MainWindow::dropEvent(QDropEvent *event)
         return;
     }
 
+    // 落点决定装进哪台实例；Ctrl 强制走确认框（不被「记住选择」跳过）
+    m_dropTargetInstance = dropInstanceUnderCursor(mapToGlobal(event->position().toPoint()));
+    m_dropForceDialog = event->modifiers().testFlag(Qt::ControlModifier);
+
     event->acceptProposedAction();
     executeUniversalDropItems(items, QString());
+
+    m_dropTargetInstance.clear();
+    m_dropForceDialog = false;
 }
 
 QString MainWindow::universalDropOverlayText(const QList<UniversalDrop::Item> &items) const
 {
     if (items.isEmpty())
-        return tr("释放以导入文件");
+        return QCoreApplication::translate("MainWindow", "释放以导入文件");
 
     QStringList kinds;
-    int javaContentCount = 0;
+    int instanceCount = 0;
     for (const UniversalDrop::Item &item : items) {
         if (item.kind == UniversalDrop::Kind::Unknown)
             continue;
         const QString name = UniversalDrop::kindName(item.kind);
         if (!kinds.contains(name))
             kinds.append(name);
-        if (UniversalDrop::isJavaContent(item.kind))
-            ++javaContentCount;
+        if (UniversalDrop::needsInstance(item.kind))
+            ++instanceCount;
     }
 
     if (kinds.isEmpty())
-        return tr("松开后查看支持哪些文件类型");
+        return QCoreApplication::translate("MainWindow", "松开后查看支持哪些文件类型");
 
-    if (javaContentCount > 0 && !m_currentInstancePath.isEmpty()) {
-        return tr("松开以安装到当前实例（%1）：%2")
-            .arg(QFileInfo(m_currentInstancePath).fileName(), kinds.join(QStringLiteral("、")));
+    const QString hovered = m_dropTargetInstance.isEmpty()
+                                ? QString()
+                                : instanceNameOf(m_dropTargetInstance);
+    if (!hovered.isEmpty() && instanceCount > 0) {
+        return QCoreApplication::translate("MainWindow", "松开以装进实例「%1」：%2")
+            .arg(hovered, kinds.join(QStringLiteral("、")));
     }
-    return tr("松开以导入：%1").arg(kinds.join(QStringLiteral("、")));
+    if (instanceCount > 0 && !m_currentInstancePath.isEmpty()) {
+        return QCoreApplication::translate("MainWindow", "松开以安装到当前实例（%1）：%2")
+            .arg(QFileInfo(m_currentInstancePath).fileName(),
+                 kinds.join(QStringLiteral("、")));
+    }
+    return QCoreApplication::translate("MainWindow", "松开以导入：%1").arg(kinds.join(QStringLiteral("、")));
+}
+
+QString MainWindow::dropInstanceUnderCursor(const QPoint &globalPos) const
+{
+    if (!m_instanceSelectPage || !m_instanceSelectPage->isVisible())
+        return QString();
+    return m_instanceSelectPage->instancePathAtGlobalPos(globalPos);
 }
 
 // ============================================================================
-// 分发
+// 设置：记住目标实例
+// ============================================================================
+
+void MainWindow::rememberDropTarget(const QString &instancePath, bool skipConfirm)
+{
+    if (instancePath.isEmpty())
+        return;
+    SettingsManager *settings = SettingsManager::instance();
+    settings->setProperty(QString::fromLatin1(kDropLastInstance), instancePath);
+    settings->setProperty(QString::fromLatin1(kDropSkipConfirm), skipConfirm);
+}
+
+QString MainWindow::rememberedDropTarget() const
+{
+    const QString path = SettingsManager::instance()
+                             ->getProperty(QString::fromLatin1(kDropLastInstance))
+                             .toString();
+    if (path.isEmpty() || !QDir(path).exists())
+        return QString();
+    return path;
+}
+
+// ============================================================================
+// 分发：所有类型合并成一张清单，确认一次
 // ============================================================================
 
 void MainWindow::executeUniversalDropItems(const QList<UniversalDrop::Item> &items,
                                            const QString &text)
 {
     Q_UNUSED(text);
+    if (items.isEmpty())
+        return;
 
-    QList<UniversalDrop::Item> javaContent;
-    QList<UniversalDrop::Item> versions;
-    QList<UniversalDrop::Item> plugins;
-    QList<UniversalDrop::Item> modpacks;
-    QList<UniversalDrop::Item> loaderInstallers;
-    QList<UniversalDrop::Item> gameFolders;
-    QList<UniversalDrop::Item> quickLaunches;
-    QList<UniversalDrop::Item> authLinks;
-    QList<UniversalDrop::Item> contentLinks;
-    QList<UniversalDrop::Item> directLinks;
-    QList<UniversalDrop::Item> projections;
-    QList<UniversalDrop::Item> bedrockPacks;
-    QList<UniversalDrop::Item> updates;
-    QStringList unknownNames;
+    const DropGroups groups = groupDroppedItems(items);
 
-    for (const UniversalDrop::Item &item : items) {
-        switch (item.kind) {
-        case UniversalDrop::Kind::JavaMod:
-        case UniversalDrop::Kind::ResourcePack:
-        case UniversalDrop::Kind::ShaderPack:
-        case UniversalDrop::Kind::World:
-        case UniversalDrop::Kind::DataPack:
-            javaContent.append(item);
-            break;
-        case UniversalDrop::Kind::Version:          versions.append(item); break;
-        case UniversalDrop::Kind::Plugin:           plugins.append(item); break;
-        case UniversalDrop::Kind::Modpack:          modpacks.append(item); break;
-        case UniversalDrop::Kind::LoaderInstaller:  loaderInstallers.append(item); break;
-        case UniversalDrop::Kind::GameFolder:       gameFolders.append(item); break;
-        case UniversalDrop::Kind::QuickLaunch:      quickLaunches.append(item); break;
-        case UniversalDrop::Kind::AuthServerLink:   authLinks.append(item); break;
-        case UniversalDrop::Kind::ContentLink:      contentLinks.append(item); break;
-        case UniversalDrop::Kind::DirectLink:       directLinks.append(item); break;
-        case UniversalDrop::Kind::Projection:       projections.append(item); break;
-        case UniversalDrop::Kind::BedrockResource:  bedrockPacks.append(item); break;
-        case UniversalDrop::Kind::UpdatePackage:    updates.append(item); break;
-        case UniversalDrop::Kind::Unknown:
-            unknownNames.append(item.displayName);
-            break;
-        }
+    // 全是不认识的文件：直接说清楚支持什么，不弹确认框
+    if (groups.unknownNames.size() == items.size()) {
+        AppMessageBox::information(
+            this, QCoreApplication::translate("MainWindow", "暂不支持这种文件"),
+            QCoreApplication::translate("MainWindow", "没有识别出可执行的导入动作：\n%1\n\n"
+               "支持模组、资源包、光影包、存档、数据包、整合包、方块盒子插件、"
+               "游戏版本文件、基岩版资源、投影、服务器列表（servers.dat）、配置包、"
+               "崩溃日志和图片，以及资源页 / 认证服务器链接。")
+                .arg(groups.unknownNames.join(QStringLiteral("\n"))));
+        return;
     }
 
-    // ── Java 资源：先问装到哪个实例 ─────────────────────────────────────
-    if (!javaContent.isEmpty())
-        installDroppedJavaContent(javaContent);
+    const bool needsInstance = !groups.javaContent.isEmpty()
+                               || !groups.serverLists.isEmpty()
+                               || !groups.configBundles.isEmpty();
 
-    // ── 版本文件 / 整个游戏目录 ─────────────────────────────────────────
-    if (!versions.isEmpty())
-        installDroppedVersions(versions);
+    // ── 目标实例：拖到的卡片 > 记住的实例 > 当前实例 ──────────────────
+    QString target = m_dropTargetInstance;
+    if (!target.isEmpty() && !QDir(target).exists())
+        target.clear();
+    if (target.isEmpty())
+        target = rememberedDropTarget();
+    if (target.isEmpty())
+        target = m_currentInstancePath;
 
-    if (!gameFolders.isEmpty()) {
+    if (needsInstance && (target.isEmpty() || !QDir(target).exists())) {
+        target = InstanceSelectDialog::selectInstance(this);
+        if (target.isEmpty())
+            return;
+    }
+
+    const QString targetName = target.isEmpty() ? QCoreApplication::translate("MainWindow", "当前实例") : instanceNameOf(target);
+
+    // ── 预检：每一行会发生什么，有没有要提醒的 ─────────────────────────
+    QList<UniversalDropDialog::Row> rows;
+    QStringList warnings;
+    bool hasConflict = false;
+
+    const auto addRow = [&rows](const UniversalDrop::Item &item, const QString &detail,
+                                int severity = 0) {
+        rows.append({item.displayName, detail, severity});
+    };
+
+    // Java 资源：模组查加载器 / 版本，文件查会不会覆盖
+    bool hasMod = false;
+    QStringList droppedModIds;
+    for (const UniversalDrop::Item &item : groups.javaContent) {
+        const QString folder = UniversalDrop::targetFolder(item.kind);
+        int severity = 0;
+        QStringList itemWarnings;
+
+        if (item.kind == UniversalDrop::Kind::JavaMod) {
+            hasMod = true;
+            const DropInspect::ModMeta meta = DropInspect::readModMeta(item.location);
+            if (meta.ok) {
+                const QString mismatch = DropInspect::loaderMismatch(meta, instanceLoaderOf(target));
+                if (!mismatch.isEmpty())
+                    itemWarnings.append(mismatch);
+
+                const QString mcVersion = instanceVersionOf(target);
+                if (!meta.mcRange.isEmpty() && !mcVersion.isEmpty()
+                    && !DropInspect::versionRangeAllows(meta.mcRange, mcVersion)) {
+                    itemWarnings.append(
+                        QCoreApplication::translate("MainWindow", "它声明适用于 %1，当前实例是 %2，装进去可能启动不了")
+                            .arg(meta.mcRange, mcVersion));
+                }
+
+                if (!meta.modId.isEmpty()) {
+                    if (droppedModIds.contains(meta.modId)) {
+                        itemWarnings.append(
+                            QCoreApplication::translate("MainWindow", "同一个模组（%1）拖了多个版本，建议只留最新的一个")
+                                .arg(meta.modId));
+                    } else {
+                        droppedModIds.append(meta.modId);
+                    }
+                }
+            }
+        }
+
+        QString detail;
+        if (item.kind == UniversalDrop::Kind::World) {
+            detail = QCoreApplication::translate("MainWindow", "世界存档 → saves/ · 实例 %1").arg(targetName);
+            const QString destDir = dropResourceDir(target, folder) + QLatin1Char('/')
+                                    + Safety::safeFileName(
+                                          QFileInfo(item.location).isDir()
+                                              ? QFileInfo(item.location).fileName()
+                                              : QFileInfo(item.location).completeBaseName(),
+                                          QStringLiteral("world"));
+            if (QDir(destDir).exists()) {
+                detail += QCoreApplication::translate("MainWindow", " · 将覆盖同名存档");
+                hasConflict = true;
+                severity = 1;
+            }
+        } else if (item.kind == UniversalDrop::Kind::DataPack) {
+            detail = QCoreApplication::translate("MainWindow", "数据包 → 选定存档的 datapacks/（安装时选择存档）");
+        } else {
+            detail = QCoreApplication::translate("MainWindow", "%1 → %2/ · 实例 %3")
+                         .arg(UniversalDrop::kindName(item.kind), folder, targetName);
+            const QString dest = dropResourceDir(target, folder) + QLatin1Char('/')
+                                 + QFileInfo(item.location).fileName();
+            if (QFile::exists(dest)) {
+                detail += QCoreApplication::translate("MainWindow", " · 将覆盖同名文件");
+                hasConflict = true;
+                severity = 1;
+            }
+        }
+
+        if (!itemWarnings.isEmpty()) {
+            severity = 1;
+            for (const QString &warning : itemWarnings)
+                warnings.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(item.displayName, warning));
+            detail += QStringLiteral(" ⚠");
+        }
+
+        addRow(item, detail, severity);
+    }
+
+    if (hasMod && instanceLoaderOf(target).isEmpty()) {
+        warnings.append(QCoreApplication::translate("MainWindow", "实例「%1」没有检测到模组加载器（Forge / Fabric / NeoForge），"
+                           "模组可能要装好加载器才会生效")
+                            .arg(targetName));
+    }
+
+    for (const UniversalDrop::Item &item : groups.serverLists) {
+        const QList<ServersDatIO::Entry> entries = ServersDatIO::read(item.location);
+        addRow(item,
+               QCoreApplication::translate("MainWindow", "服务器列表 → 实例「%1」的多人游戏列表（%2 台服务器）")
+                   .arg(targetName)
+                   .arg(entries.size()),
+               entries.isEmpty() ? 1 : 0);
+        if (entries.isEmpty())
+            warnings.append(QCoreApplication::translate("MainWindow", "%1：没有读出服务器，可能不是 servers.dat").arg(item.displayName));
+    }
+
+    for (const UniversalDrop::Item &item : groups.configBundles) {
+        const QStringList entries = DropInspect::configEntries(item.location);
+        addRow(item,
+               QCoreApplication::translate("MainWindow", "配置包 → 实例「%1」的 config/（%2 个文件，同名会被替换）")
+                   .arg(targetName)
+                   .arg(entries.size()),
+               entries.isEmpty() ? 1 : 0);
+        if (entries.isEmpty())
+            warnings.append(QCoreApplication::translate("MainWindow", "%1：压缩包里没找到 config/ 目录").arg(item.displayName));
+    }
+
+    for (const UniversalDrop::Item &item : groups.versions)
+        addRow(item, QCoreApplication::translate("MainWindow", "游戏版本 → 游戏目录 versions/ 下的新实例"), 0);
+
+    for (const UniversalDrop::Item &item : groups.gameFolders)
+        addRow(item, QCoreApplication::translate("MainWindow", "游戏目录 → 注册成实例文件夹，里面的版本可以直接启动"), 0);
+
+    for (const UniversalDrop::Item &item : groups.bedrockPacks)
+        addRow(item, QCoreApplication::translate("MainWindow", "基岩版资源 → 当前基岩版实例"), 0);
+
+    for (const UniversalDrop::Item &item : groups.plugins)
+        addRow(item, QCoreApplication::translate("MainWindow", "插件 → 插件列表（导入前会检查权限和脚本）"), 0);
+
+    for (const UniversalDrop::Item &item : groups.modpacks) {
+        addRow(item, QCoreApplication::translate("MainWindow", "整合包 → 打开导入页，核对名称和版本后再安装"), 0);
+        if (groups.modpacks.size() > 1)
+            warnings.append(QCoreApplication::translate("MainWindow", "一次只处理一个整合包，其余请装完后再拖一次"));
+    }
+
+    for (const UniversalDrop::Item &item : groups.quickLaunches)
+        addRow(item, QCoreApplication::translate("MainWindow", "快捷启动 → %1").arg(item.note.isEmpty()
+                                                 ? QCoreApplication::translate("MainWindow", "按记录启动实例 / 存档 / 服务器")
+                                                 : item.note),
+               0);
+
+    for (const UniversalDrop::Item &item : groups.authLinks)
+        addRow(item, QCoreApplication::translate("MainWindow", "认证服务器 → 打开第三方登录并填好地址（%1）").arg(item.location), 0);
+
+    for (const UniversalDrop::Item &item : groups.contentLinks)
+        addRow(item, QCoreApplication::translate("MainWindow", "网页链接 → 在方块盒子里打开（识别不了就交给浏览器）"), 0);
+
+    for (const UniversalDrop::Item &item : groups.directLinks)
+        addRow(item, QCoreApplication::translate("MainWindow", "下载链接 → 先下载，识别出类型后再接着安装"), 0);
+
+    for (const UniversalDrop::Item &item : groups.projections)
+        addRow(item, QCoreApplication::translate("MainWindow", "投影 → 投影编辑器（3D 预览、分层查看）"), 0);
+
+    for (const UniversalDrop::Item &item : groups.crashLogs)
+        addRow(item, QCoreApplication::translate("MainWindow", "崩溃日志 → 离线分析原因并给出处理建议"), 0);
+
+    for (const UniversalDrop::Item &item : groups.images)
+        addRow(item, QCoreApplication::translate("MainWindow", "图片 → 用系统看图器打开"), 0);
+
+    for (const UniversalDrop::Item &item : groups.loaderInstallers) {
+        addRow(item, QCoreApplication::translate("MainWindow", "不能当作模组放进 mods/：要到「资源 > 安装新实例」里装加载器"), 1);
+    }
+
+    for (const QString &name : groups.unknownNames)
+        rows.append({name, QCoreApplication::translate("MainWindow", "没有识别出可以执行的动作"), 1});
+
+    // ── 要不要问：拖到卡片上 / 记住过选择，且没有任何提醒时直接装 ─────
+    const bool onlyJava = !groups.javaContent.isEmpty()
+                          && groups.javaContent.size() == items.size();
+    const bool droppedOnCard = !m_dropTargetInstance.isEmpty()
+                               && QDir(m_dropTargetInstance).exists();
+    const bool skipRemembered =
+        SettingsManager::instance()->getProperty(QString::fromLatin1(kDropSkipConfirm)).toBool()
+        && !target.isEmpty() && target == rememberedDropTarget();
+
+    const bool canSkipDialog = onlyJava && !target.isEmpty() && !m_dropForceDialog
+                               && (droppedOnCard || skipRemembered)
+                               && warnings.isEmpty() && !hasConflict;
+
+    if (!canSkipDialog) {
+        UniversalDropDialog::Request request;
+        if (onlyJava) {
+            request.title = groups.javaContent.size() == 1
+                                ? QCoreApplication::translate("MainWindow", "安装到当前实例")
+                                : QCoreApplication::translate("MainWindow", "安装 %1 个资源到当前实例").arg(groups.javaContent.size());
+        } else if (items.size() > 1) {
+            request.title = QCoreApplication::translate("MainWindow", "处理 %1 个拖入项").arg(items.size());
+        } else {
+            request.title = dropTitleFor(items.first().kind, items.size());
+        }
+
+        // 一句「会一起处理什么」
+        QStringList parts;
+        if (!groups.javaContent.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个资源").arg(groups.javaContent.size()));
+        if (!groups.serverLists.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 份服务器列表").arg(groups.serverLists.size()));
+        if (!groups.configBundles.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个配置包").arg(groups.configBundles.size()));
+        if (!groups.versions.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个游戏版本").arg(groups.versions.size()));
+        if (!groups.plugins.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个插件").arg(groups.plugins.size()));
+        if (!groups.modpacks.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个整合包").arg(groups.modpacks.size()));
+        if (!groups.crashLogs.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 份崩溃日志").arg(groups.crashLogs.size()));
+        if (!groups.contentLinks.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个链接").arg(groups.contentLinks.size()));
+        if (!groups.directLinks.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个下载链接").arg(groups.directLinks.size()));
+        if (!groups.images.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 张图片").arg(groups.images.size()));
+        if (!groups.quickLaunches.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个快捷启动").arg(groups.quickLaunches.size()));
+        if (!groups.projections.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 份投影").arg(groups.projections.size()));
+        if (!groups.bedrockPacks.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个基岩版资源").arg(groups.bedrockPacks.size()));
+        if (!groups.gameFolders.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个游戏目录").arg(groups.gameFolders.size()));
+        if (!groups.authLinks.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个认证服务器").arg(groups.authLinks.size()));
+        if (!groups.updates.isEmpty())
+            parts.append(QCoreApplication::translate("MainWindow", "%1 个更新包").arg(groups.updates.size()));
+
+        if (parts.isEmpty())
+            request.summary = QCoreApplication::translate("MainWindow", "下面这些内容会按各自的方式处理。");
+        else if (onlyJava)
+            request.summary = QCoreApplication::translate("MainWindow", "文件会放进实例对应的文件夹；同名文件会被替换。");
+        else
+            request.summary = QCoreApplication::translate("MainWindow", "会一起处理：%1。").arg(parts.join(QStringLiteral("、")));
+
+        request.primaryText = dropPrimaryTextFor(items.first().kind, items.size());
+        request.rows = rows;
+        if (needsInstance && !target.isEmpty()) {
+            request.instancePath = target;
+            request.allowChooseInstance = true;
+        }
+        if (!warnings.isEmpty()) {
+            QStringList shown = warnings.mid(0, 4);
+            if (warnings.size() > 4)
+                shown.append(QCoreApplication::translate("MainWindow", "…另有 %1 条提醒").arg(warnings.size() - 4));
+            request.warning = shown.join(QStringLiteral("\n"));
+        }
+        if (onlyJava) {
+            request.checkboxText =
+                QCoreApplication::translate("MainWindow", "以后拖入同类文件就直接装进这个实例，不再询问（按住 Ctrl 拖入可重新选择）");
+            request.checkboxChecked = skipRemembered;
+            request.hint = QCoreApplication::translate("MainWindow", "提示：把文件直接拖到实例卡片上松开，就会装进那一台。");
+        }
+
+        bool remember = false;
+        if (!UniversalDropDialog::confirm(this, request, &target, &remember))
+            return;
+        if (needsInstance && !target.isEmpty())
+            rememberDropTarget(target, remember);
+    }
+
+    // ── 执行 ────────────────────────────────────────────────────────────
+    auto undo = std::make_shared<DropUndo::Session>(DropUndo::start(target));
+    int installed = 0;
+    QStringList failures;
+    QStringList notes;
+
+    if (!groups.javaContent.isEmpty())
+        applyDroppedJavaContent(groups.javaContent, target, undo.get(), installed, failures);
+
+    if (!groups.serverLists.isEmpty())
+        applyDroppedServerLists(groups.serverLists, target, undo.get(), installed, failures, notes);
+
+    if (!groups.configBundles.isEmpty())
+        applyDroppedConfigBundles(groups.configBundles, target, undo.get(), installed, failures);
+
+    if (!groups.versions.isEmpty())
+        applyDroppedVersions(groups.versions, undo.get(), installed, failures);
+
+    if (!groups.gameFolders.isEmpty()) {
         QStringList folders;
-        QStringList names;
-        for (const UniversalDrop::Item &item : gameFolders) {
+        for (const UniversalDrop::Item &item : groups.gameFolders)
             folders.append(item.location);
-            names.append(item.displayName);
-        }
-
-        UniversalDropDialog::Request request;
-        request.title = tr("添加游戏目录");
-        request.summary = tr("这些目录会作为实例文件夹加入方块盒子，里面的版本可以直接启动。");
-        request.primaryText = tr("添加");
-        for (const QString &name : names) {
-            UniversalDropDialog::Row row;
-            row.title = name;
-            row.detail = tr("实例文件夹");
-            request.rows.append(row);
-        }
-        if (UniversalDropDialog::confirm(this, request))
-            addDroppedGameFolders(folders);
+        addDroppedGameFolders(folders);
+        installed += folders.size();
     }
 
-    // ── 基岩版资源：问一句后沿用原来的安装逻辑 ──────────────────────────
-    if (!bedrockPacks.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("安装基岩版资源");
-        request.summary = tr("资源包 / 地图会装进当前基岩版实例，启动游戏后即可使用。");
-        request.primaryText = tr("安装");
-        for (const UniversalDrop::Item &item : bedrockPacks) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = tr("基岩版资源");
-            request.rows.append(row);
-        }
+    if (!groups.bedrockPacks.isEmpty()) {
         QStringList files;
-        for (const UniversalDrop::Item &item : bedrockPacks)
+        for (const UniversalDrop::Item &item : groups.bedrockPacks)
             files.append(item.location);
-        if (UniversalDropDialog::confirm(this, request))
-            installDroppedBedrockPacks(files);
+        installDroppedBedrockPacks(files);
+        installed += files.size();
     }
 
-    // ── 插件 ────────────────────────────────────────────────────────────
-    if (!plugins.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("添加方块盒子插件");
-        request.summary = tr("插件会复制到方块盒子的插件目录；导入前还会检查它声明的权限和脚本。");
-        request.primaryText = tr("添加");
-        for (const UniversalDrop::Item &item : plugins) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = tr("插件");
-            request.rows.append(row);
-        }
+    if (!groups.plugins.isEmpty()) {
         QStringList files;
-        for (const UniversalDrop::Item &item : plugins)
+        for (const UniversalDrop::Item &item : groups.plugins)
             files.append(item.location);
-        if (UniversalDropDialog::confirm(this, request))
-            importPluginsWithTrust(files);
+        importPluginsWithTrust(files);
+        installed += files.size();
     }
 
-    // ── 加载器安装器：不能塞进 mods/，给出正确入口 ──────────────────────
-    if (!loaderInstallers.isEmpty()) {
+    if (!groups.modpacks.isEmpty()) {
+        showModpackImportPage();
+        if (m_modpackImportPage)
+            m_modpackImportPage->loadModpackFile(groups.modpacks.first().location);
+        if (groups.modpacks.size() > 1)
+            notes.append(QCoreApplication::translate("MainWindow", "其余 %1 个整合包请装完后再拖一次").arg(groups.modpacks.size() - 1));
+    }
+
+    if (!groups.quickLaunches.isEmpty()) {
+        handleExternalQuickLaunchFile(groups.quickLaunches.first().location);
+        if (groups.quickLaunches.size() > 1)
+            notes.append(QCoreApplication::translate("MainWindow", "一次只启动一个快捷启动，其余 %1 个请稍后再拖")
+                             .arg(groups.quickLaunches.size() - 1));
+    }
+
+    if (!groups.authLinks.isEmpty())
+        openAddAccountPageWithAuthServer(groups.authLinks.first().location);
+
+    if (!groups.contentLinks.isEmpty()) {
+        LinkRouter::instance()->open(QUrl(groups.contentLinks.first().location), this);
+        if (groups.contentLinks.size() > 1)
+            notes.append(QCoreApplication::translate("MainWindow", "一次只打开一个链接，其余 %1 个请稍后再拖")
+                             .arg(groups.contentLinks.size() - 1));
+    }
+
+    if (!groups.directLinks.isEmpty()) {
+        downloadDropLink(groups.directLinks.first());
+        notes.append(QCoreApplication::translate("MainWindow", "已开始下载 %1").arg(groups.directLinks.first().displayName));
+        if (groups.directLinks.size() > 1)
+            notes.append(QCoreApplication::translate("MainWindow", "一次只下载一个链接，其余请稍后再拖"));
+    }
+
+    if (!groups.projections.isEmpty()) {
+        openProjectionEditorWithFile(groups.projections.first().location);
+        if (groups.projections.size() > 1)
+            notes.append(QCoreApplication::translate("MainWindow", "一次只打开一份投影，其余 %1 份请稍后再拖")
+                             .arg(groups.projections.size() - 1));
+    }
+
+    for (const UniversalDrop::Item &item : groups.crashLogs)
+        showDroppedCrashLog(item);
+
+    if (!groups.images.isEmpty())
+        openDroppedImage(groups.images.first());
+
+    if (!groups.loaderInstallers.isEmpty()) {
         QStringList names;
-        for (const UniversalDrop::Item &item : loaderInstallers)
+        for (const UniversalDrop::Item &item : groups.loaderInstallers)
             names.append(item.displayName);
         AppMessageBox::information(
-            this, tr("这是加载器安装器"),
-            tr("检测到加载器安装器：\n%1\n\n"
+            this, QCoreApplication::translate("MainWindow", "这是加载器安装器"),
+            QCoreApplication::translate("MainWindow", "检测到加载器安装器：\n%1\n\n"
                "它不能当作模组放进 mods/。请到「资源 > 安装新实例」选好游戏版本后，"
                "在加载器列表里安装对应的 Forge / Fabric / NeoForge / OptiFine。")
                 .arg(names.join(QStringLiteral("\n"))));
     }
 
-    // ── 整合包：交给整合包导入页，让用户核对后再装 ──────────────────────
-    if (!modpacks.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("安装整合包");
-        request.summary = tr("将打开整合包导入页，你可以核对名称、游戏版本后再点安装。");
-        request.primaryText = tr("打开导入页");
-        for (const UniversalDrop::Item &item : modpacks) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = tr("整合包");
-            request.rows.append(row);
-        }
-        if (modpacks.size() > 1) {
-            UniversalDropDialog::Row extra;
-            extra.title = tr("一次只打开一个整合包");
-            extra.detail = tr("其余 %1 个请装完后再拖一次").arg(modpacks.size() - 1);
-            request.rows.append(extra);
-        }
-        if (UniversalDropDialog::confirm(this, request)) {
-            showModpackImportPage();
-            if (m_modpackImportPage)
-                m_modpackImportPage->loadModpackFile(modpacks.first().location);
-        }
+    // 更新包最后：安装过程可能要求重启
+    if (!groups.updates.isEmpty()) {
+        UpdateChecker::instance()->installExternalPackage(this, groups.updates.first().location);
+        installed += 1;
     }
 
-    // ── 桌面快捷启动 ────────────────────────────────────────────────────
-    if (!quickLaunches.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("打开快捷启动");
-        request.summary = tr("这是方块盒子的桌面快捷启动文件，打开后会按里面记录的实例 / 存档 / 服务器直接启动。");
-        request.primaryText = tr("启动");
-        for (const UniversalDrop::Item &item : quickLaunches) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = item.note;
-            request.rows.append(row);
-        }
-        if (UniversalDropDialog::confirm(this, request)) {
-            handleExternalQuickLaunchFile(quickLaunches.first().location);
-            if (quickLaunches.size() > 1)
-                NotificationManager::showInfo(this, tr("一次只启动一个快捷启动，其余 %1 个请稍后再拖。")
-                                                         .arg(quickLaunches.size() - 1));
-        }
-    }
+    if (undo->isEmpty())
+        DropUndo::discard(*undo);
 
-    // ── 第三方认证服务器 ────────────────────────────────────────────────
-    if (!authLinks.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("第三方账户登录");
-        request.summary = tr("检测到 authlib-injector / Yggdrasil 认证服务器地址，"
-                             "可以用它登录游戏账户（会记住这台服务器）。");
-        request.primaryText = tr("去登录");
-        for (const UniversalDrop::Item &item : authLinks) {
-            UniversalDropDialog::Row row;
-            row.title = item.location;
-            row.detail = tr("认证服务器");
-            request.rows.append(row);
-        }
-        if (UniversalDropDialog::confirm(this, request))
-            openAddAccountPageWithAuthServer(authLinks.first().location);
+    // ── 结果 ────────────────────────────────────────────────────────────
+    QString doneText;
+    if (canSkipDialog && installed > 0) {
+        doneText = QCoreApplication::translate("MainWindow", "已把 %1 个资源装进实例「%2」（想换实例可以按住 Ctrl 再拖一次）")
+                       .arg(installed)
+                       .arg(targetName);
+    } else if (installed > 0) {
+        doneText = items.size() == 1
+                       ? QCoreApplication::translate("MainWindow", "已处理「%1」").arg(items.first().displayName)
+                       : QCoreApplication::translate("MainWindow", "已处理 %1 个拖入项").arg(installed);
     }
+    if (!notes.isEmpty())
+        doneText += (doneText.isEmpty() ? QString() : QStringLiteral("；"))
+                    + notes.join(QStringLiteral("；"));
 
-    // ── 普通网页链接：交给 LinkRouter（能识别的资源页 / 帖子留在软件里）──
-    if (!contentLinks.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("打开链接");
-        request.summary = tr("资源页、论坛帖子和一键加入链接会在方块盒子里打开；"
-                             "其它链接交给系统浏览器。");
-        request.primaryText = tr("打开");
-        for (const UniversalDrop::Item &item : contentLinks) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = item.location;
-            request.rows.append(row);
-        }
-        if (UniversalDropDialog::confirm(this, request)) {
-            LinkRouter::instance()->open(QUrl(contentLinks.first().location), this);
-            if (contentLinks.size() > 1)
-                NotificationManager::showInfo(this, tr("一次只打开一个链接，其余 %1 个请稍后再拖。")
-                                                         .arg(contentLinks.size() - 1));
-        }
-    }
+    if (!failures.isEmpty()) {
+        QStringList failureLines = failures.mid(0, 8);
+        if (failures.size() > 8)
+            failureLines.append(QCoreApplication::translate("MainWindow", "…还有 %1 项失败").arg(failures.size() - 8));
 
-    // ── 直链：先下载，识别出文件类型后再走同一条链 ──────────────────────
-    if (!directLinks.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("下载并安装");
-        request.summary = tr("先下载到临时目录，识别出文件类型后再问你要装到哪里。");
-        request.primaryText = tr("下载");
-        for (const UniversalDrop::Item &item : directLinks) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = item.location;
-            request.rows.append(row);
+        if (installed == 0 && doneText.isEmpty()) {
+            AppMessageBox::warning(this, QCoreApplication::translate("MainWindow", "处理失败"), failureLines.join(QStringLiteral("\n")));
+        } else {
+            const QString text = QCoreApplication::translate("MainWindow", "%1\n%2 项失败：\n%3")
+                                     .arg(doneText.isEmpty() ? QCoreApplication::translate("MainWindow", "部分内容没有处理成功") : doneText)
+                                     .arg(failures.size())
+                                     .arg(failureLines.join(QStringLiteral("\n")));
+            if (!undo->isEmpty()) {
+                NotificationManager::showAction(
+                    this, NotificationCard::Info, text, QCoreApplication::translate("MainWindow", "撤销"),
+                    [this, undo]() { undoDroppedInstall(*undo); }, 15000);
+            } else {
+                NotificationManager::showInfo(this, text, 12000);
+            }
         }
-        if (UniversalDropDialog::confirm(this, request))
-            downloadDropLink(directLinks.first());
-        else if (directLinks.size() > 1)
-            NotificationManager::showInfo(this, tr("一次只下载一个链接，其余请稍后再拖。"));
-    }
-
-    // ── 投影：直接在投影编辑器里打开 ────────────────────────────────────
-    if (!projections.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("打开投影");
-        request.summary = tr("将在方块盒子的投影编辑器里打开这份投影，可以 3D 预览、分层查看。");
-        request.primaryText = tr("打开");
-        for (const UniversalDrop::Item &item : projections) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = tr("投影");
-            request.rows.append(row);
+    } else if (!doneText.isEmpty()) {
+        if (!undo->isEmpty()) {
+            NotificationManager::showAction(
+                this, NotificationCard::Success, doneText, QCoreApplication::translate("MainWindow", "撤销"),
+                [this, undo]() { undoDroppedInstall(*undo); }, 15000);
+        } else {
+            NotificationManager::showSuccess(this, doneText, 7000);
         }
-        if (UniversalDropDialog::confirm(this, request))
-            openProjectionEditorWithFile(projections.first().location);
-    }
-
-    // ── 更新包放最后：安装过程可能要求重启 ──────────────────────────────
-    if (!updates.isEmpty()) {
-        UniversalDropDialog::Request request;
-        request.title = tr("安装方块盒子更新");
-        request.summary = tr("安装包会更新方块盒子本身，账户、设置、收藏和存档都不受影响。");
-        request.primaryText = tr("安装");
-        for (const UniversalDrop::Item &item : updates) {
-            UniversalDropDialog::Row row;
-            row.title = item.displayName;
-            row.detail = tr("更新包");
-            request.rows.append(row);
-        }
-        if (UniversalDropDialog::confirm(this, request))
-            UpdateChecker::instance()->installExternalPackage(this, updates.first().location);
-    }
-
-    if (!unknownNames.isEmpty() && items.size() == unknownNames.size()) {
-        AppMessageBox::information(
-            this, tr("暂不支持这种文件"),
-            tr("没有识别出可执行的导入动作：\n%1\n\n"
-               "支持模组、资源包、光影包、存档、数据包、整合包、方块盒子插件、"
-               "游戏版本文件、基岩版资源、投影，以及资源页 / 认证服务器链接。")
-                .arg(unknownNames.join(QStringLiteral("\n"))));
     }
 }
 
 // ============================================================================
-// Java 资源 → 当前实例
+// Java 资源 → 指定实例
 // ============================================================================
 
 QString MainWindow::dropGameRootForInstance(const QString &instancePath) const
@@ -622,79 +1025,23 @@ QString MainWindow::dropResourceDir(const QString &instancePath, const QString &
     return isolated;
 }
 
-void MainWindow::installDroppedJavaContent(const QList<UniversalDrop::Item> &items)
+void MainWindow::applyDroppedJavaContent(const QList<UniversalDrop::Item> &items,
+                                         const QString &targetInstance, DropUndo::Session *undo,
+                                         int &installed, QStringList &failures)
 {
     if (items.isEmpty())
         return;
 
     if (m_bedrockEdition) {
-        AppMessageBox::information(
-            this, tr("这是 Java 版资源"),
-            tr("当前处于基岩版模式，模组 / 资源包 / 存档这些 Java 版资源不能直接装进基岩版实例。\n"
-               "请先切换到 Java 版模式，或在「资源 > 安装新实例」里装一个 Java 版实例。"));
+        failures.append(QCoreApplication::translate("MainWindow", "当前处于基岩版模式，Java 版的模组 / 资源包 / 存档不能直接装"));
         return;
     }
 
-    QString targetInstance = m_currentInstancePath;
     if (targetInstance.isEmpty()) {
-        targetInstance = InstanceSelectDialog::selectInstance(this);
-        if (targetInstance.isEmpty())
-            return;
-    }
-
-    UniversalDropDialog::Request request;
-    request.title = items.size() == 1
-                        ? tr("安装到当前实例")
-                        : tr("安装 %1 个资源到当前实例").arg(items.size());
-    request.summary = tr("文件会放进实例对应的文件夹；同名文件会被替换，"
-                         "存档同名时会在安装前再确认一次。");
-    request.primaryText = tr("安装");
-    request.instancePath = targetInstance;
-    request.allowChooseInstance = true;
-
-    bool hasMod = false;
-    for (const UniversalDrop::Item &item : items) {
-        UniversalDropDialog::Row row;
-        row.title = item.displayName;
-
-        const QString folder = UniversalDrop::targetFolder(item.kind);
-        QString detail = QStringLiteral("%1 → %2/")
-                             .arg(UniversalDrop::kindName(item.kind), folder);
-
-        if (item.kind == UniversalDrop::Kind::World) {
-            const QString worldDir = dropResourceDir(targetInstance, folder)
-                                     + QLatin1Char('/') + QFileInfo(item.location).completeBaseName();
-            if (QDir(worldDir).exists())
-                detail += tr("　已存在同名存档");
-        } else {
-            QString fileName = QFileInfo(item.location).fileName();
-            if (item.kind == UniversalDrop::Kind::DataPack) {
-                detail = tr("数据包 → 选定的存档 datapacks/");
-            } else {
-                const QString dest = dropResourceDir(targetInstance, folder)
-                                     + QLatin1Char('/') + fileName;
-                if (QFile::exists(dest))
-                    detail += tr("　将覆盖同名文件");
-            }
-        }
-
-        row.detail = detail;
-        request.rows.append(row);
-        if (item.kind == UniversalDrop::Kind::JavaMod)
-            hasMod = true;
-    }
-
-    if (hasMod && m_currentInstanceLoader.isEmpty()) {
-        request.warning = tr("当前实例没有检测到模组加载器（Forge / Fabric / NeoForge），"
-                             "模组可能需要先安装加载器才会生效。");
-    }
-
-    if (!UniversalDropDialog::confirm(this, request, &targetInstance))
+        failures.append(QCoreApplication::translate("MainWindow", "没有选择目标实例"));
         return;
+    }
 
-    int installed = 0;
-    QStringList failures;
-    QStringList installedPaths;
     QApplication::setOverrideCursor(Qt::WaitCursor);
 
     for (const UniversalDrop::Item &item : items) {
@@ -712,7 +1059,7 @@ void MainWindow::installDroppedJavaContent(const QList<UniversalDrop::Item> &ite
         const QString subDir = UniversalDrop::targetFolder(item.kind);
         const QString targetDir = dropResourceDir(targetInstance, subDir);
         if (!QDir().mkpath(targetDir)) {
-            failures.append(item.displayName + tr("（无法创建目录）"));
+            failures.append(QCoreApplication::translate("MainWindow", "%1：无法创建目录").arg(item.displayName));
             continue;
         }
 
@@ -725,7 +1072,6 @@ void MainWindow::installDroppedJavaContent(const QList<UniversalDrop::Item> &ite
             QString worldRoot = item.location;
             QString worldName = sourceInfo.completeBaseName();
             QString tempDir;
-            bool ok = true;
 
             if (sourceInfo.isDir()) {
                 worldName = sourceInfo.fileName();
@@ -733,15 +1079,15 @@ void MainWindow::installDroppedJavaContent(const QList<UniversalDrop::Item> &ite
                 tempDir = Platform::getDataDirectory() + QStringLiteral("/drop_cache/world_")
                           + QString::number(QDateTime::currentMSecsSinceEpoch());
                 if (!extractZipArchive(item.location, tempDir, &error)) {
-                    failures.append(item.displayName + QStringLiteral("：") + error);
+                    failures.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(item.displayName, error));
                     QDir(tempDir).removeRecursively();
                     QApplication::setOverrideCursor(Qt::WaitCursor);
                     continue;
                 }
                 worldRoot = findWorldRoot(tempDir);
                 if (worldRoot.isEmpty()) {
-                    failures.append(item.displayName + QStringLiteral("：")
-                                    + tr("压缩包里没有找到 level.dat，可能不是存档"));
+                    failures.append(QCoreApplication::translate("MainWindow", "%1：压缩包里没有找到 level.dat，可能不是存档")
+                                        .arg(item.displayName));
                     QDir(tempDir).removeRecursively();
                     QApplication::setOverrideCursor(Qt::WaitCursor);
                     continue;
@@ -753,7 +1099,7 @@ void MainWindow::installDroppedJavaContent(const QList<UniversalDrop::Item> &ite
                     worldName = worldRootInfo.fileName();
                 }
             } else {
-                failures.append(item.displayName + QStringLiteral("：") + tr("不是存档目录或压缩包"));
+                failures.append(QCoreApplication::translate("MainWindow", "%1：不是存档目录或压缩包").arg(item.displayName));
                 QApplication::setOverrideCursor(Qt::WaitCursor);
                 continue;
             }
@@ -762,34 +1108,33 @@ void MainWindow::installDroppedJavaContent(const QList<UniversalDrop::Item> &ite
                                     + Safety::safeFileName(worldName, QStringLiteral("world"));
             if (!Safety::isPathInside(targetDir, destDir)
                 || QDir::cleanPath(destDir) == QDir::cleanPath(targetDir)) {
-                failures.append(item.displayName + QStringLiteral("：") + tr("存档名称非法"));
+                failures.append(QCoreApplication::translate("MainWindow", "%1：存档名称非法").arg(item.displayName));
                 if (!tempDir.isEmpty())
                     QDir(tempDir).removeRecursively();
                 QApplication::setOverrideCursor(Qt::WaitCursor);
                 continue;
             }
 
+            // 统一确认框里已经提示过「会覆盖同名存档」，这里先整份备份，撤销时能还原
             if (QDir(destDir).exists()) {
-                const auto answer = AppMessageBox::question(
-                    this, tr("存档已存在"),
-                    tr("实例里已经有同名存档「%1」，要覆盖它吗？\n覆盖后原来的存档内容无法恢复。")
-                        .arg(QFileInfo(destDir).fileName()),
-                    AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
-                if (answer != AppMessageBox::Yes) {
+                QString backupError;
+                if (undo && !DropUndo::backupExisting(*undo, destDir, &backupError)) {
+                    failures.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(item.displayName, backupError));
                     if (!tempDir.isEmpty())
                         QDir(tempDir).removeRecursively();
                     QApplication::setOverrideCursor(Qt::WaitCursor);
                     continue;
                 }
-                QDir(destDir).removeRecursively();
             }
 
-            if (ok && copyDirectory(worldRoot, destDir, &error)) {
+            if (copyDirectory(worldRoot, destDir, &error)) {
                 ++installed;
-                installedPaths.append(destDir);
+                if (undo)
+                    DropUndo::noteCreated(*undo, destDir);
             } else {
-                failures.append(item.displayName + QStringLiteral("：")
-                                + (error.isEmpty() ? tr("复制失败") : error));
+                if (undo)
+                    DropUndo::restoreOne(*undo, destDir);
+                failures.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(item.displayName, error));
             }
 
             if (!tempDir.isEmpty())
@@ -798,49 +1143,37 @@ void MainWindow::installDroppedJavaContent(const QList<UniversalDrop::Item> &ite
             continue;
         }
 
-        // 模组 / 资源包 / 光影包：单文件复制，同名直接替换
+        // 模组 / 资源包 / 光影包：单文件复制，同名先备份再替换
         const QString destPath = targetDir + QLatin1Char('/') + sourceInfo.fileName();
         if (!Safety::isPathInside(targetDir, destPath)) {
-            failures.append(item.displayName + QStringLiteral("：") + tr("文件名非法"));
+            failures.append(QCoreApplication::translate("MainWindow", "%1：文件名非法").arg(item.displayName));
             continue;
         }
         if (QFileInfo(destPath).absoluteFilePath() == sourceInfo.absoluteFilePath()) {
             ++installed; // 拖的是实例里已有的文件，视为已就位
             continue;
         }
-        if (QFile::exists(destPath) && !QFile::remove(destPath)) {
-            failures.append(item.displayName + QStringLiteral("：") + tr("无法覆盖同名文件"));
-            continue;
+
+        if (QFile::exists(destPath)) {
+            QString backupError;
+            if (undo && !DropUndo::backupExisting(*undo, destPath, &backupError)) {
+                failures.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(item.displayName, backupError));
+                continue;
+            }
         }
+
         if (QFile::copy(item.location, destPath)) {
             ++installed;
-            installedPaths.append(destPath);
+            if (undo)
+                DropUndo::noteCreated(*undo, destPath);
         } else {
-            failures.append(item.displayName + QStringLiteral("：") + tr("复制失败"));
+            if (undo)
+                DropUndo::restoreOne(*undo, destPath);
+            failures.append(QCoreApplication::translate("MainWindow", "%1：复制失败").arg(item.displayName));
         }
     }
 
     QApplication::restoreOverrideCursor();
-
-    if (installed == items.size()) {
-        NotificationManager::showSuccess(
-            this, items.size() == 1
-                      ? tr("已安装到实例「%1」")
-                            .arg(QFileInfo(targetInstance).fileName())
-                      : tr("已将 %1 个资源安装到实例「%2」")
-                            .arg(installed)
-                            .arg(QFileInfo(targetInstance).fileName()),
-            7000);
-    } else if (installed > 0) {
-        NotificationManager::showInfo(
-            this, tr("已安装 %1 个，%2 个失败：\n%3")
-                      .arg(installed)
-                      .arg(failures.size())
-                      .arg(failures.join(QStringLiteral("\n"))),
-            9000);
-    } else if (!failures.isEmpty()) {
-        AppMessageBox::warning(this, tr("安装失败"), failures.join(QStringLiteral("\n")));
-    }
 }
 
 bool MainWindow::installDroppedDataPack(const UniversalDrop::Item &item,
@@ -859,7 +1192,7 @@ bool MainWindow::installDroppedDataPack(const UniversalDrop::Item &item,
         }
     }
 
-    const QString libraryChoice = tr("只放入实例数据包库（进存档后自己启用）");
+    const QString libraryChoice = QCoreApplication::translate("MainWindow", "只放入实例数据包库（进存档后自己启用）");
     QString choice;
     if (worlds.isEmpty()) {
         choice = libraryChoice;
@@ -868,8 +1201,8 @@ bool MainWindow::installDroppedDataPack(const UniversalDrop::Item &item,
         options.append(libraryChoice);
         bool ok = false;
         choice = AppInputDialog::getItem(
-            this, tr("安装数据包"),
-            tr("数据包要装进某个存档才会生效，选择目标存档："),
+            this, QCoreApplication::translate("MainWindow", "安装数据包"),
+            QCoreApplication::translate("MainWindow", "数据包要装进某个存档才会生效，选择目标存档："),
             options, 0, false, &ok);
         if (!ok)
             return false;
@@ -887,7 +1220,7 @@ bool MainWindow::installDroppedDataPack(const UniversalDrop::Item &item,
         const bool ok = QFile::copy(item.location, dest);
         if (ok) {
             NotificationManager::showInfo(
-                this, tr("已放入实例数据包库；进入存档后在「数据包管理」里启用即可。"), 7000);
+                this, QCoreApplication::translate("MainWindow", "已放入实例数据包库；进入存档后在「数据包管理」里启用即可。"), 7000);
         }
         return ok;
     }
@@ -896,19 +1229,131 @@ bool MainWindow::installDroppedDataPack(const UniversalDrop::Item &item,
     QString error;
     if (!DataPackManager::importPack(savesDir + QLatin1Char('/') + choice,
                                      item.location, &destName, &error)) {
-        AppMessageBox::warning(this, tr("数据包安装失败"), error);
+        AppMessageBox::warning(this, QCoreApplication::translate("MainWindow", "数据包安装失败"), error);
         return false;
     }
     NotificationManager::showSuccess(
-        this, tr("已把数据包装进存档「%1」，进游戏即可生效。").arg(choice), 7000);
+        this, QCoreApplication::translate("MainWindow", "已把数据包装进存档「%1」，进游戏即可生效。").arg(choice), 7000);
     return true;
+}
+
+// ============================================================================
+// 服务器列表 / 配置包
+// ============================================================================
+
+void MainWindow::applyDroppedServerLists(const QList<UniversalDrop::Item> &items,
+                                         const QString &instancePath, DropUndo::Session *undo,
+                                         int &installed, QStringList &failures, QStringList &notes)
+{
+    if (items.isEmpty() || instancePath.isEmpty())
+        return;
+
+    const QStringList candidates = ServersDatIO::candidatePaths(instancePath);
+    if (candidates.isEmpty()) {
+        failures.append(QCoreApplication::translate("MainWindow", "找不到这台实例的 servers.dat 位置"));
+        return;
+    }
+
+    // 游戏实际在用的那个文件优先；都没有就用版本目录里的
+    QString targetPath = ServersDatIO::existingPath(candidates);
+    if (targetPath.isEmpty())
+        targetPath = candidates.first();
+
+    const bool existedBefore = QFile::exists(targetPath);
+    QSet<QString> known;
+    const QList<ServersDatIO::Entry> existing = ServersDatIO::read(targetPath);
+    for (const ServersDatIO::Entry &entry : existing)
+        known.insert(ServersDatIO::addressKey(entry.host, entry.port));
+
+    bool backedUp = false;
+    int added = 0;
+
+    for (const UniversalDrop::Item &item : items) {
+        const QList<ServersDatIO::Entry> servers = ServersDatIO::read(item.location);
+        if (servers.isEmpty()) {
+            failures.append(QCoreApplication::translate("MainWindow", "%1：没有读出服务器").arg(item.displayName));
+            continue;
+        }
+
+        if (!backedUp && existedBefore) {
+            QString backupError;
+            if (undo && !DropUndo::backupExisting(*undo, targetPath, &backupError)) {
+                failures.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(item.displayName, backupError));
+                continue;
+            }
+            backedUp = true;
+        }
+
+        bool ok = true;
+        for (const ServersDatIO::Entry &server : servers) {
+            if (!ServersDatIO::upsert(targetPath, server)) {
+                failures.append(QCoreApplication::translate("MainWindow", "%1：写入 %2 失败").arg(item.displayName, server.name));
+                ok = false;
+                continue;
+            }
+            const QString key = ServersDatIO::addressKey(server.host, server.port);
+            if (!known.contains(key)) {
+                known.insert(key);
+                ++added;
+            }
+        }
+
+        if (ok) {
+            ++installed;
+            if (!existedBefore && undo)
+                DropUndo::noteCreated(*undo, targetPath);
+        }
+    }
+
+    if (added > 0)
+        notes.append(QCoreApplication::translate("MainWindow", "已加入 %1 台服务器，进游戏「多人游戏」里就能看到").arg(added));
+}
+
+void MainWindow::applyDroppedConfigBundles(const QList<UniversalDrop::Item> &items,
+                                           const QString &instancePath, DropUndo::Session *undo,
+                                           int &installed, QStringList &failures)
+{
+    if (items.isEmpty() || instancePath.isEmpty())
+        return;
+
+    for (const UniversalDrop::Item &item : items) {
+        const QString tempDir = Platform::getDataDirectory() + QStringLiteral("/drop_cache/config_")
+                                + QString::number(QDateTime::currentMSecsSinceEpoch());
+        QString error;
+
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const bool extracted = extractZipArchive(item.location, tempDir, &error);
+        QApplication::restoreOverrideCursor();
+        if (!extracted) {
+            failures.append(QCoreApplication::translate("MainWindow", "%1：%2").arg(item.displayName, error));
+            QDir(tempDir).removeRecursively();
+            continue;
+        }
+
+        int copied = 0;
+        for (const QString &sub : {QStringLiteral("config"), QStringLiteral("defaultconfigs")}) {
+            const QString srcRoot = tempDir + QLatin1Char('/') + sub;
+            if (!QDir(srcRoot).exists())
+                continue;
+            copied += copyTreeWithUndo(srcRoot, instancePath + QLatin1Char('/') + sub, undo,
+                                       failures, item.displayName);
+        }
+        QDir(tempDir).removeRecursively();
+
+        if (copied > 0)
+            ++installed;
+        else
+            failures.append(QCoreApplication::translate("MainWindow", "%1：压缩包里没有找到可用的配置").arg(item.displayName));
+    }
 }
 
 // ============================================================================
 // 版本文件 / 游戏目录
 // ============================================================================
 
-void MainWindow::installDroppedVersions(const QList<UniversalDrop::Item> &items)
+void MainWindow::applyDroppedVersions(const QList<UniversalDrop::Item> &items,
+                                      DropUndo::Session *undo, int &installed,
+                                      QStringList &failures)
 {
     if (items.isEmpty())
         return;
@@ -916,19 +1361,9 @@ void MainWindow::installDroppedVersions(const QList<UniversalDrop::Item> &items)
     const QString gameRoot = dropGameRootForInstance(m_currentInstancePath);
     const QString versionsDir = gameRoot + QStringLiteral("/versions");
     if (!QDir().mkpath(versionsDir)) {
-        AppMessageBox::warning(this, tr("安装版本"),
-                               tr("无法创建版本目录：\n%1")
-                                   .arg(QDir::toNativeSeparators(versionsDir)));
+        failures.append(QCoreApplication::translate("MainWindow", "无法创建版本目录：%1").arg(QDir::toNativeSeparators(versionsDir)));
         return;
     }
-
-    UniversalDropDialog::Request request;
-    request.title = items.size() == 1 ? tr("安装新版本")
-                                      : tr("安装 %1 个新版本").arg(items.size());
-    request.summary = tr("版本文件会放进游戏目录的 versions/ 下，成为新的实例"
-                         "（只带版本 JSON 和客户端 jar，模组等其它文件不会跟着复制）。"
-                         "缺少库文件时，启动失败后可以让启动器补全再重试。");
-    request.primaryText = tr("安装");
 
     struct PendingVersion
     {
@@ -966,6 +1401,7 @@ void MainWindow::installDroppedVersions(const QList<UniversalDrop::Item> &items)
         }
 
         if (entry.jsonPath.isEmpty()) {
+            failures.append(QCoreApplication::translate("MainWindow", "%1：没有找到版本 JSON").arg(item.displayName));
             continue;
         }
 
@@ -990,35 +1426,29 @@ void MainWindow::installDroppedVersions(const QList<UniversalDrop::Item> &items)
                 break;
         }
         entry.versionId = uniqueName;
-        request.rows.append({QFileInfo(entry.jsonPath).fileName(),
-                             tr("版本 %1 → versions/%2").arg(id, uniqueName)});
         pending.append(entry);
     }
 
     if (pending.isEmpty()) {
-        AppMessageBox::warning(this, tr("安装版本"),
-                               tr("没有从拖入的内容里找到可用的版本 JSON。"));
+        if (failures.isEmpty())
+            failures.append(QCoreApplication::translate("MainWindow", "没有从拖入的内容里找到可用的版本 JSON"));
         return;
     }
 
-    if (!UniversalDropDialog::confirm(this, request))
-        return;
-
     QString lastInstalled;
-    QStringList failures;
     QApplication::setOverrideCursor(Qt::WaitCursor);
 
     for (const PendingVersion &entry : pending) {
         const QString versionDir = versionsDir + QLatin1Char('/') + entry.versionId;
         if (!QDir().mkpath(versionDir)) {
-            failures.append(entry.versionId + QStringLiteral("：") + tr("无法创建版本目录"));
+            failures.append(QCoreApplication::translate("MainWindow", "%1：无法创建版本目录").arg(entry.versionId));
             continue;
         }
 
         // 写入版本 JSON，并把 id 改成目录名，避免版本列表和 JSON 对不上
         QFile sourceJson(entry.jsonPath);
         if (!sourceJson.open(QIODevice::ReadOnly)) {
-            failures.append(entry.versionId + QStringLiteral("：") + tr("无法读取版本 JSON"));
+            failures.append(QCoreApplication::translate("MainWindow", "%1：无法读取版本 JSON").arg(entry.versionId));
             continue;
         }
         QJsonObject obj = QJsonDocument::fromJson(sourceJson.readAll()).object();
@@ -1027,7 +1457,7 @@ void MainWindow::installDroppedVersions(const QList<UniversalDrop::Item> &items)
 
         QFile destJson(versionDir + QLatin1Char('/') + entry.versionId + QStringLiteral(".json"));
         if (!destJson.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            failures.append(entry.versionId + QStringLiteral("：") + tr("无法写入版本 JSON"));
+            failures.append(QCoreApplication::translate("MainWindow", "%1：无法写入版本 JSON").arg(entry.versionId));
             continue;
         }
         destJson.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
@@ -1070,9 +1500,12 @@ void MainWindow::installDroppedVersions(const QList<UniversalDrop::Item> &items)
             if (QFile::exists(destJar))
                 QFile::remove(destJar);
             if (!QFile::copy(jarPath, destJar))
-                failures.append(entry.versionId + QStringLiteral("：") + tr("客户端 jar 复制失败"));
+                failures.append(QCoreApplication::translate("MainWindow", "%1：客户端 jar 复制失败").arg(entry.versionId));
         }
 
+        ++installed;
+        if (undo)
+            DropUndo::noteCreated(*undo, versionDir);
         lastInstalled = versionDir;
     }
 
@@ -1084,13 +1517,8 @@ void MainWindow::installDroppedVersions(const QList<UniversalDrop::Item> &items)
         m_instanceSelectPage->updateInstanceList();
     }
 
-    if (!lastInstalled.isEmpty()) {
+    if (!lastInstalled.isEmpty())
         updateCurrentInstance(lastInstalled);
-        NotificationManager::showSuccess(
-            this, tr("新版本已添加；如果缺少库文件，启动器会在启动失败后提示补全并重试。"), 9000);
-    } else if (!failures.isEmpty()) {
-        AppMessageBox::warning(this, tr("安装版本失败"), failures.join(QStringLiteral("\n")));
-    }
 }
 
 void MainWindow::addDroppedGameFolders(const QStringList &folders)
@@ -1113,7 +1541,7 @@ void MainWindow::addDroppedGameFolders(const QStringList &folders)
             continue;
 
         SettingsManager::instance()->addInstanceFolder(
-            info.fileName().isEmpty() ? tr("游戏目录") : info.fileName(),
+            info.fileName().isEmpty() ? QCoreApplication::translate("MainWindow", "游戏目录") : info.fileName(),
             info.absoluteFilePath(), false);
         ++added;
     }
@@ -1125,9 +1553,70 @@ void MainWindow::addDroppedGameFolders(const QStringList &folders)
     }
 
     if (added > 0)
-        NotificationManager::showSuccess(this, tr("已添加 %1 个实例文件夹").arg(added));
+        NotificationManager::showSuccess(this, QCoreApplication::translate("MainWindow", "已添加 %1 个实例文件夹").arg(added));
     else
-        NotificationManager::showInfo(this, tr("这些游戏目录已经在实例列表里了"));
+        NotificationManager::showInfo(this, QCoreApplication::translate("MainWindow", "这些游戏目录已经在实例列表里了"));
+}
+
+// ============================================================================
+// 崩溃日志 / 图片 / 撤销
+// ============================================================================
+
+void MainWindow::showDroppedCrashLog(const UniversalDrop::Item &item)
+{
+    const DropInspect::CrashSummary summary = DropInspect::summarizeCrashLog(item.location);
+
+    QStringList lines;
+    if (summary.ok) {
+        lines.append(QCoreApplication::translate("MainWindow", "看起来是：%1").arg(summary.title));
+        if (!summary.cause.isEmpty())
+            lines.append(QCoreApplication::translate("MainWindow", "\n可能原因：%1").arg(summary.cause));
+        if (!summary.solution.isEmpty())
+            lines.append(QCoreApplication::translate("MainWindow", "\n建议：%1").arg(summary.solution));
+        if (!summary.evidence.isEmpty()) {
+            lines.append(QCoreApplication::translate("MainWindow", "\n命中的日志：\n%1")
+                             .arg(summary.evidence.mid(0, 4).join(QStringLiteral("\n"))));
+        }
+    } else {
+        lines.append(QCoreApplication::translate("MainWindow", "这份日志里没有匹配到已知的崩溃特征，可以打开完整日志自己看看。"));
+    }
+    lines.append(QCoreApplication::translate("MainWindow", "\n日志位置：%1").arg(QDir::toNativeSeparators(item.location)));
+
+    AppMessageBox::information(this, QCoreApplication::translate("MainWindow", "崩溃日志分析"), lines.join(QString()));
+}
+
+void MainWindow::openDroppedImage(const UniversalDrop::Item &item)
+{
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(item.location))) {
+        NotificationManager::showError(this, QCoreApplication::translate("MainWindow", "打不开这张图片：%1")
+                                                 .arg(QFileInfo(item.location).fileName()));
+    }
+}
+
+void MainWindow::undoDroppedInstall(const DropUndo::Session &session)
+{
+    QStringList removed;
+    QStringList restored;
+    QString error;
+
+    if (!DropUndo::undo(session, &removed, &restored, &error)) {
+        NotificationManager::showError(
+            this, QCoreApplication::translate("MainWindow", "撤销没有全部完成：%1").arg(error.isEmpty() ? QCoreApplication::translate("MainWindow", "文件被占用") : error), 10000);
+        return;
+    }
+
+    if (removed.isEmpty() && restored.isEmpty()) {
+        NotificationManager::showInfo(this, QCoreApplication::translate("MainWindow", "这次拖入没有留下需要撤销的改动"), 6000);
+        return;
+    }
+
+    QStringList parts;
+    if (!restored.isEmpty())
+        parts.append(QCoreApplication::translate("MainWindow", "还原了 %1 项原有文件").arg(restored.size()));
+    if (!removed.isEmpty())
+        parts.append(QCoreApplication::translate("MainWindow", "移除了 %1 项新装的").arg(removed.size()));
+    NotificationManager::showSuccess(
+        this, QCoreApplication::translate("MainWindow", "已撤销这次拖入：%1").arg(parts.join(QStringLiteral("，"))), 9000);
 }
 
 // ============================================================================
@@ -1146,7 +1635,7 @@ void MainWindow::downloadDropLink(const UniversalDrop::Item &item)
 
     const QString cacheDir = Platform::getDataDirectory() + QStringLiteral("/drop_cache");
     if (!QDir().mkpath(cacheDir)) {
-        AppMessageBox::warning(this, tr("下载失败"), tr("无法创建临时目录"));
+        AppMessageBox::warning(this, QCoreApplication::translate("MainWindow", "下载失败"), QCoreApplication::translate("MainWindow", "无法创建临时目录"));
         return;
     }
 
@@ -1163,7 +1652,7 @@ void MainWindow::downloadDropLink(const UniversalDrop::Item &item)
     const QString taskId = taskManager->addTaskWithType(
         fileName, cacheDir, QString(), QStringList(), TaskType::DirectDownload);
     taskManager->updateTaskStatus(taskId, DownloadTaskStatus::Downloading,
-                                  tr("下载中：%1").arg(fileName));
+                                  QCoreApplication::translate("MainWindow", "下载中：%1").arg(fileName));
     taskManager->updateTaskCurrentFile(taskId, fileName);
     taskManager->updateTaskStage(taskId, DownloadStage::ClientJar, 0);
 
@@ -1173,30 +1662,30 @@ void MainWindow::downloadDropLink(const UniversalDrop::Item &item)
             DownloadTaskManager *manager = DownloadTaskManager::instance();
             if (!success) {
                 manager->updateTaskStatus(taskId, DownloadTaskStatus::Failed,
-                                          error.isEmpty() ? tr("下载失败") : error);
+                                          error.isEmpty() ? QCoreApplication::translate("MainWindow", "下载失败") : error);
                 AppMessageBox::warning(
-                    this, tr("下载失败"),
-                    tr("无法下载这个链接：\n%1\n\n%2")
+                    this, QCoreApplication::translate("MainWindow", "下载失败"),
+                    QCoreApplication::translate("MainWindow", "无法下载这个链接：\n%1\n\n%2")
                         .arg(QFileInfo(destPath).fileName(), error));
                 return;
             }
 
             manager->updateTaskStage(taskId, DownloadStage::Completed, 100);
             manager->updateTaskProgressPercent(taskId, 100);
-            manager->updateTaskStatus(taskId, DownloadTaskStatus::Completed, tr("下载完成"));
+            manager->updateTaskStatus(taskId, DownloadTaskStatus::Completed, QCoreApplication::translate("MainWindow", "下载完成"));
 
             const UniversalDrop::Item downloaded = UniversalDrop::classifyPath(destPath);
             if (downloaded.kind == UniversalDrop::Kind::Unknown) {
                 AppMessageBox::information(
-                    this, tr("下载完成"),
-                    tr("文件已下载到：\n%1\n\n但没有识别出可以执行的导入动作，"
+                    this, QCoreApplication::translate("MainWindow", "下载完成"),
+                    QCoreApplication::translate("MainWindow", "文件已下载到：\n%1\n\n但没有识别出可以执行的导入动作，"
                        "可能这个链接不是模组 / 资源包 / 整合包。")
                         .arg(QDir::toNativeSeparators(destPath)));
                 return;
             }
 
             NotificationManager::showSuccess(
-                this, tr("%1 下载完成，接着选择要装到哪里").arg(fileName), 5000);
+                this, QCoreApplication::translate("MainWindow", "%1 下载完成，接着选择要装到哪里").arg(fileName), 5000);
             executeUniversalDropItems({downloaded}, QString());
         },
         [taskId, fileName](qint64 received, qint64 total) {
@@ -1228,7 +1717,7 @@ void MainWindow::importPluginsWithTrust(const QStringList &files)
         const PluginInfo info = pm->inspectPluginFile(file);
         if (!info.loaded) {
             errors << QFileInfo(file).fileName() + QStringLiteral(": ")
-                          + (info.loadError.isEmpty() ? tr("无法读取插件清单")
+                          + (info.loadError.isEmpty() ? QCoreApplication::translate("MainWindow", "无法读取插件清单")
                                                       : info.loadError);
             continue;
         }
@@ -1259,18 +1748,18 @@ void MainWindow::importPluginsWithTrust(const QStringList &files)
 
     QString summary;
     if (okCount > 0)
-        summary += tr("成功导入 %1 个插件。").arg(okCount);
+        summary += QCoreApplication::translate("MainWindow", "成功导入 %1 个插件。").arg(okCount);
     if (refuseCount > 0)
-        summary += tr("\n已拒绝 %1 个插件。").arg(refuseCount);
+        summary += QCoreApplication::translate("MainWindow", "\n已拒绝 %1 个插件。").arg(refuseCount);
     if (!errors.isEmpty())
-        summary += tr("\n失败项:\n%1").arg(errors.join(QStringLiteral("\n")));
+        summary += QCoreApplication::translate("MainWindow", "\n失败项:\n%1").arg(errors.join(QStringLiteral("\n")));
 
     if (okCount == files.size() && refuseCount == 0) {
-        AppMessageBox::information(this, tr("导入成功"), summary);
+        AppMessageBox::information(this, QCoreApplication::translate("MainWindow", "导入成功"), summary);
     } else if (okCount > 0 || refuseCount > 0) {
-        AppMessageBox::information(this, tr("导入完成"), summary);
+        AppMessageBox::information(this, QCoreApplication::translate("MainWindow", "导入完成"), summary);
     } else {
-        AppMessageBox::warning(this, tr("导入完成"), summary);
+        AppMessageBox::warning(this, QCoreApplication::translate("MainWindow", "导入完成"), summary);
     }
 }
 

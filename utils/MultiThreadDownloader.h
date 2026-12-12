@@ -51,6 +51,7 @@ private:
         QNetworkReply *reply = nullptr;
         QFile *file = nullptr;
         qint64 received = 0;    // 本分段已落盘字节数（续传点）
+        qint64 progressMark = 0; // 上次判定「有进展」时的续传点（用于判断是否白重试）
         qint64 pendingSkip = 0; // 当前请求需丢弃的前导字节（服务器忽略 Range 时）
         QString lastError;
         int retries = 0;
@@ -72,5 +73,5 @@ private:
     QSet<QNetworkReply*> m_activeReplies;
     QString m_tempDir;
 
-    static const int kMaxSegmentRetries = 5;
+    static const int kMaxSegmentRetries = 10;
 };

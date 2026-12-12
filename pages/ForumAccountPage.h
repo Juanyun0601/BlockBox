@@ -92,6 +92,14 @@ public:
     /** 从社区页「通知」按钮跳进来：切到通知页签 */
     void openNotificationsTab();
 
+    /**
+     * @brief 按当前版本切换角色页的正版角色卡片
+     *
+     * Rust 版启动用的是 Horizon 官方启动器里的微软账号，它不进游戏账户列表；
+     * 切到 Rust 版时角色页要把它当「当前正版角色」摆出来，切回 Java 版则只作说明。
+     */
+    void setRustMode(bool rust);
+
     /** 打开「游玩」页签（年度报告页返回、首页/侧边栏入口都用它） */
     void openPlaytimeTab();
 
@@ -113,8 +121,14 @@ signals:
     /** 资料卡点「皮肤站」：在启动器内整页打开方块皮肤站（不再弹独立窗口） */
     void skinStationRequested();
 
+    /** 资料卡 / 账户详情页点「购物车」：主窗口打开购物车弹窗 */
+    void cartRequested();
+
     /** 角色页「添加角色」/ 空态按钮：打开账户管理页内层的「添加角色」页 */
     void addGameAccountRequested();
+
+    /** 角色页上点「当前正版角色」卡片：去 Rust 版「账号」页重新登录 / 换微软账号 */
+    void rustAccountRequested();
 
     /** 点击自己的主题 / 回复 / 收藏 / 通知：在启动器内打开帖子详情 */
     void threadOpenRequested(int threadId);
@@ -247,6 +261,14 @@ private:
     void startWebLogin();
     /** 进入 / 退出「等待浏览器授权」状态，按钮和提示跟着换 */
     void setOAuthWaiting(bool waiting);
+    /**
+     * @brief 离开登录卡 / 重新进登录卡时，正在等的浏览器授权怎么办
+     *
+     * 本次进程里刚点出来的直接放弃（回到表单就是想换个方式登录）；
+     * 上次等授权时软件被系统回收、这次接回来的那一次不能丢——人还在微信 / 浏览器里，
+     * 只是回来看了眼界面，等它自己出结果就好。
+     */
+    void abandonWaitingOAuth();
 
     // ── 第三方账号绑定（账号设置页里管理绑定的 GitHub / LittleSkin / 微信 等） ──
     /** 把「论坛开启的第三方方式 × 当前账号已绑的」画成一行一个的绑定列表 */
@@ -328,6 +350,13 @@ private:
     // ── 角色页（游戏账户） ──
     /** 重建瀑布流卡片（账户增删、切换后调用） */
     void reloadCharacters();
+    /**
+     * @brief 角色页最前面摆一张「当前正版角色」卡片
+     *
+     * 角色名 / UUID 取自 Horizon 的微软账号；它不是游戏账户列表里的条目，
+     * 只负责让用户看到现在这个正版角色是谁。没有登录时返回 false。
+     */
+    bool appendRustAccountCard(QWidget *host);
     /** 把某个游戏账户设为当前账户 */
     void switchGameAccount(const QString &accountName);
     /** 取账户皮肤：内存缓存 > 离线 / 缓存文件 > 官方默认皮肤 */
@@ -617,10 +646,13 @@ private:
     // 角色页（游戏账户瀑布流）
     QWidget *m_charactersPage = nullptr;
     MasonryLayout *m_charactersLayout = nullptr;
+    QPushButton *m_addCharacterBtn = nullptr;
     QHash<QString, QLabel *> m_characterCovers;   ///< 账户名 → 封面控件（异步换皮肤时只重画这张）
     QHash<QString, int> m_characterCoverHeights;  ///< 账户名 → 封面高度
     QHash<QString, QImage> m_skinImages;          ///< 账户名 → 下载到的皮肤纹理
     QSet<QString> m_pendingSkinRequests;          ///< 正在下载皮肤的账户名
+    /** 当前是 Rust 版：角色页把 Horizon 里的微软账号当「当前正版角色」摆出来 */
+    bool m_rustMode = false;
 
     // 账户详情页
     QWidget *m_detailPage = nullptr;

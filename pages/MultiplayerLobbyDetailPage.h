@@ -98,7 +98,7 @@ private:
     void requestComments();
     /** 重画评论列表与条数提示（不动输入区，免得打断打字） */
     void rerenderCommentRows();
-    /** 按登录 / 答题状态重建输入区；状态没变时保留正在写的草稿 */
+    /** 按登录状态重建输入区；状态没变时保留正在写的草稿 */
     void updateCommentComposer();
     /** 更新字数与「发表评论」按钮可用状态 */
     void updateCommentCount();
@@ -107,7 +107,6 @@ private:
     /** 删除一条评论（先弹确认） */
     void deleteComment(const ForumLobbyComment &comment);
     void setCommentStatus(const QString &text, bool error = false);
-    void openQuizDialog();
 
     /** 用于判断内容有没有变（定时刷新时避免整页重排） */
     QString targetText() const;
@@ -214,5 +213,5 @@ private:
     bool m_commentsUnavailable = false; ///< 服务端说房间已关闭，评论区先锁住
     bool m_commentSubmitting = false;
     QString m_commentDraft;          ///< 重建输入区时保住已经写了一半的评论
-    QString m_commentComposerState;  ///< 登录 / 答题 / 房间在线状态，变了才重建输入区
+    QString m_commentComposerState;  ///< 登录 / 房间在线状态，变了才重建输入区
 };

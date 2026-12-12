@@ -30,6 +30,9 @@ HorizonGameInstaller::HorizonGameInstaller(QObject *parent)
 {
     connect(m_download, &HorizonDownload::progress, this, &HorizonGameInstaller::onDownloadProgress);
     connect(m_download, &HorizonDownload::finished, this, &HorizonGameInstaller::onDownloadFinished);
+    connect(m_download, &HorizonDownload::sourceChanged, this, [this](const QString &url) {
+        emit logLine(tr("方块盒子镜像不可用，改用：%1").arg(url));
+    });
 }
 
 QVector<HorizonBuild> HorizonGameInstaller::installedBuilds() const
@@ -124,7 +127,9 @@ void HorizonGameInstaller::install(const QString &tag)
                                                                     : QStringLiteral(".zip"));
 
     emit progress(tr("下载 %1").arg(tag), 0);
-    m_download->start(HorizonCatalog::fileUrl(file), m_archivePath, file.sha256, file.size);
+    // 方块盒子镜像优先，失败自动回退到官方源
+    m_download->start(HorizonPaths::downloadCandidates(HorizonCatalog::fileUrl(file)),
+                      m_archivePath, file.sha256, file.size);
 }
 
 void HorizonGameInstaller::onDownloadProgress(qint64 received, qint64 total)

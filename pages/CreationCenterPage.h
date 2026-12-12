@@ -18,6 +18,7 @@
 #include "pages/CreationWorkDetailPage.h"
 #include "utils/ForumContentService.h"
 
+class QComboBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
@@ -72,6 +73,11 @@ private:
     void renderClaims(const QVector<ForumClaimInfo> &claims);
     void setFilter(WorkFilter filter);
     void applyFilter();
+    /** 拉一次「我的合集」填筛选下拉（创作中心按合集看作品） */
+    void loadCollections();
+    void rebuildCollectionCombo();
+    /** 合集管理：改名 / 删掉不用的合集（删合集不删作品） */
+    void manageCollections();
     void renderCurrentPage();
     void editWork(const ForumThreadInfo &thread);
     void deleteWork(const ForumThreadInfo &thread);
@@ -79,6 +85,8 @@ private:
     void updateSummary();
     void updateFilterChips();
     static bool matchesFilter(const ForumThreadInfo &thread, WorkFilter filter);
+    /** 合集筛选：0 = 全部，-1 = 没进合集的，>0 = 指定合集 */
+    static bool matchesCollection(const ForumThreadInfo &thread, int filter);
 
     QVector<ForumThreadInfo> m_allWorks;   ///< 进入时拉齐的全部作品（按发布时间从新到旧）
     QVector<ForumThreadInfo> m_filtered;   ///< 类型筛选 + 关键词过滤后要展示的作品
@@ -113,6 +121,11 @@ private:
     QLineEdit *m_searchEdit = nullptr;
     QWidget *m_filterRow = nullptr;          ///< 类型筛选胶囊行（未登录时隐藏）
     QPushButton *m_filterChips[4] = {nullptr, nullptr, nullptr, nullptr};
+    /** 合集筛选下拉 + 我的合集清单 */
+    QComboBox *m_collectionCombo = nullptr;
+    QVector<ForumCollectionInfo> m_collections;
+    int m_collectionFilter = 0;
+    bool m_collectionsLoading = false;
     QLabel *m_countLabel = nullptr;
     QVBoxLayout *m_listLayout = nullptr;
     ForumKit::ForumPager *m_pager = nullptr;

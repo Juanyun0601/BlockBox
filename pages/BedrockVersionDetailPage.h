@@ -14,17 +14,21 @@
 #pragma once
 
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
 #include "utils/bedrock/BedrockVersionService.h"
 
 class MultiThreadDownloader;
+class QNetworkAccessManager;
+class CustomCheckBox;
 
 class BedrockVersionDetailPage : public QWidget
 {
@@ -36,6 +40,10 @@ public:
 
     /// 设置当前版本条目并刷新页面内容
     void setVersionEntry(const BedrockVersionEntry &entry);
+
+signals:
+    /// 安装完成并建好实例后发出：由主窗口切到基岩版实例管理页
+    void instanceCreateRequested();
 
 private slots:
     void onDownloadClicked();
@@ -52,7 +60,12 @@ private:
     void updateDetailInfo();
     void populateLinks();
     void startDownload();
-    void installPackage(const QString &packagePath);
+    void probeNodeSpeeds();
+    void beginDownloadAttempt();
+    void verifyDownloadedPackage(const QString &packagePath);
+    void installPackage(const QString &packagePath, bool askConfirm);
+    /// 是否开启了「下载完自动安装」
+    bool autoInstallEnabled() const;
     QString saveDir() const;
     QString versionTypeName(BedrockVersionType type) const;
     QString formatFileSize(qint64 bytes) const;
@@ -63,6 +76,10 @@ private:
     QComboBox *m_savePathCombo;
     QPushButton *m_addFolderBtn;
     QPushButton *m_downloadBtn;
+    /// 下载节点选择：自动测速 / 指定某个 CDN 节点
+    QComboBox *m_nodeCombo;
+    /// 下载完自动安装开关
+    CustomCheckBox *m_autoInstallCheck = nullptr;
 
     // 下方详情信息
     QLabel *m_versionInfoLabel;
@@ -78,4 +95,13 @@ private:
     MultiThreadDownloader *m_downloader;
     QString m_activeTaskId;
     bool m_pendingOpenAfterFetch;
+
+    /// 待尝试的下载节点队列（第一个正在下载，失败后换下一个）
+    QStringList m_attemptQueue;
+    /// 节点测速用的独立网络管理器
+    QNetworkAccessManager *m_probeNam = nullptr;
+    /// 下载计时（用于显示实时速度）
+    QElapsedTimer m_downloadTimer;
+    /// 本次要下载到的完整路径（重试备用节点时复用）
+    QString m_pendingPackagePath;
 };

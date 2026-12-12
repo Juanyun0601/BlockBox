@@ -7,6 +7,7 @@
 #include "HorizonSession.h"
 
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -15,12 +16,161 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 
+#include "HorizonHealth.h"
 #include "HorizonInstanceManager.h"
 #include "HorizonPaths.h"
 #include "HorizonRuntimeService.h"
+#include "utils/LanguageManager.h"
+#include "utils/SettingsManager.h"
+
+namespace {
+
+/** 启动器界面语言 → 游戏 options.txt 里的语言标签（Horizon 与原版同一套写法） */
+QString gameLanguageTag(LanguageManager::Language lang)
+{
+    switch (lang) {
+    case LanguageManager::ChineseTraditional: return QStringLiteral("zh_tw");
+    case LanguageManager::English:            return QStringLiteral("en_us");
+    case LanguageManager::Spanish:            return QStringLiteral("es_es");
+    case LanguageManager::Japanese:           return QStringLiteral("ja_jp");
+    case LanguageManager::Russian:            return QStringLiteral("ru_ru");
+    case LanguageManager::Chinese:
+    default:                                  return QStringLiteral("zh_cn");
+    }
+}
+
+/**
+ * @brief 启动前把界面语言写进实例的 options.txt
+ *
+ * Horizon 和原版一样只从 options.txt 的 lang:xxx 读语言，第一次进游戏固定是英文。
+ * 这里每次启动按启动器当前语言写一遍；文件里其它设置原样保留，不碰玩家的画面音量等选项。
+ *
+ * @return 写进去的语言标签；写不进去（目录只读、文件被占用等）时返回空字符串
+ */
+QString syncOptionsLanguage(const QString &instanceDir)
+{
+    const QString tag = gameLanguageTag(LanguageManager::instance()->currentLanguage());
+    const QString path = instanceDir + QStringLiteral("/options.txt");
+
+    QStringList lines;
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly)) {
+        lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+        file.close();
+        // 手改过的文件可能是 CRLF：统一去掉行尾回车，写回去仍是 LF（Horizon 自己就是这个写法）
+        for (QString &line : lines) {
+            if (line.endsWith(QLatin1Char('\r')))
+                line.chop(1);
+        }
+        // 末尾空行由下面统一补一个，先去掉，避免每启动一次就多一行
+        while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+            lines.removeLast();
+    }
+
+    bool replaced = false;
+    for (QString &line : lines) {
+        const int separator = line.indexOf(QLatin1Char(':'));
+        if (separator <= 0)
+            continue;
+        if (line.left(separator).trimmed().compare(QStringLiteral("lang"), Qt::CaseInsensitive) != 0)
+            continue;
+        line = QStringLiteral("lang:") + tag;
+        replaced = true;
+        break;
+    }
+    if (!replaced)
+        lines << QStringLiteral("lang:") + tag;
+
+    // 先写临时文件再替换：写到一半被打断也不会把玩家原有设置弄没
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly))
+        return QString();
+    QByteArray data = lines.join(QLatin1Char('\n')).toUtf8();
+    data.append('\n');
+    if (out.write(data) != data.size() || !out.commit())
+        return QString();
+    return tag;
+}
+
+} // namespace
+
+// ─────────────────────── 启动身份（离线 / 第三方）───────────────────────
+
+namespace HorizonIdentity {
+
+HorizonLaunchRole roleOfType(const QString &type)
+{
+    const QString value = type.trimmed();
+    // 微软正版的类型名历史上存过 "Microsoft" / "microsoft" / 「微软正版」
+    if (value.contains(QStringLiteral("Microsoft"), Qt::CaseInsensitive)
+        || value.contains(QStringLiteral("微软")))
+        return HorizonLaunchRole::Microsoft;
+    if (value.isEmpty())
+        return HorizonLaunchRole::Offline;
+    // 离线账户的类型名是运行时翻译过的（简中「离线」、英文「Offline」……）
+    if (value.contains(QStringLiteral("离线"))
+        || value.contains(QStringLiteral("offline"), Qt::CaseInsensitive))
+        return HorizonLaunchRole::Offline;
+    return HorizonLaunchRole::ThirdParty;
+}
+
+QString currentAccountName()
+{
+    if (!SettingsManager::instance())
+        return QString();
+    return SettingsManager::instance()->getDefaultAccount().username;
+}
+
+QString currentAccountType()
+{
+    if (!SettingsManager::instance())
+        return QString();
+    return SettingsManager::instance()->getDefaultAccount().type;
+}
+
+HorizonLaunchRole currentRole()
+{
+    if (!SettingsManager::instance() || SettingsManager::instance()->getAccounts().isEmpty())
+        return HorizonLaunchRole::Microsoft; // 一个游戏账户都没有：保持原来的正版校验流程
+    return roleOfType(currentAccountType());
+}
+
+QString roleLabel(HorizonLaunchRole role)
+{
+    switch (role) {
+    case HorizonLaunchRole::Offline:    return QObject::tr("离线账户");
+    case HorizonLaunchRole::ThirdParty: return QObject::tr("第三方账户");
+    case HorizonLaunchRole::Microsoft:
+    default:                            return QObject::tr("微软正版");
+    }
+}
+
+bool isValidPlayerName(const QString &name)
+{
+    // 与 Horizon 的校验一致：3-16 位，只认字母、数字和下划线
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_]{3,16}$"));
+    return valid.match(name).hasMatch();
+}
+
+QString offlineUuid(const QString &name)
+{
+    // 和 Java 版 UUID.nameUUIDFromBytes("OfflinePlayer:" + 名字) 完全一致
+    QByteArray hash = QCryptographicHash::hash(QStringLiteral("OfflinePlayer:").toUtf8()
+                                                   + name.toUtf8(),
+                                               QCryptographicHash::Md5);
+    if (hash.size() != 16)
+        return QString();
+    hash[6] = static_cast<char>((hash[6] & 0x0f) | 0x30); // version 3
+    hash[8] = static_cast<char>((hash[8] & 0x3f) | 0x80); // RFC 4122 variant
+    return QString::fromLatin1(hash.toHex());
+}
+
+} // namespace HorizonIdentity
 
 HorizonSession *HorizonSession::s_instance = nullptr;
 
@@ -142,6 +292,15 @@ QString HorizonSession::accountName() const
             return account.name;
     }
     return m_accounts.isEmpty() ? QString() : m_accounts.first().name;
+}
+
+QString HorizonSession::accountUuid() const
+{
+    for (const HorizonAccount &account : m_accounts) {
+        if (account.selected)
+            return account.uuid;
+    }
+    return m_accounts.isEmpty() ? QString() : m_accounts.first().uuid;
 }
 
 bool HorizonSession::isSigningIn() const
@@ -282,6 +441,9 @@ void HorizonSession::startPrepare(const QString &tag, const QString &minecraftDi
             [this, process](int exitCode, QProcess::ExitStatus) {
                 const QString tail = QString::fromUtf8(process->readAll()).trimmed();
                 process->deleteLater();
+                // abortPrepare() 已经把这次准备摘掉了：不再当成一次「准备失败」广播
+                if (m_prepareProcess != process)
+                    return;
                 m_prepareProcess = nullptr;
                 m_prepareTag.clear();
 
@@ -298,6 +460,8 @@ void HorizonSession::startPrepare(const QString &tag, const QString &minecraftDi
             return;
         const QString error = process->errorString();
         process->deleteLater();
+        if (m_prepareProcess != process)
+            return;
         m_prepareProcess = nullptr;
         m_prepareTag.clear();
         emit prepareFinished(false, error);
@@ -307,7 +471,132 @@ void HorizonSession::startPrepare(const QString &tag, const QString &minecraftDi
     process->start(exe, args);
 }
 
+void HorizonSession::abortPrepare()
+{
+    if (!m_prepareProcess)
+        return;
+
+    QProcess *process = m_prepareProcess;
+    m_prepareProcess = nullptr;
+    m_prepareTag.clear();
+    m_prepareBuffer.clear();
+
+    if (process->state() != QProcess::NotRunning) {
+        process->kill();
+        process->waitForFinished(3000);
+    }
+    process->deleteLater();
+}
+
+// ─────────────────────────── 整合包导入 ───────────────────────────
+
+bool HorizonSession::isImportingModpack() const
+{
+    return m_modpackProcess != nullptr;
+}
+
+void HorizonSession::importModpack(const QString &archivePath)
+{
+    if (m_modpackProcess)
+        return;
+
+    const QString exe = launcherPath();
+    if (exe.isEmpty()) {
+        emit modpackFinished(false, tr("还没有安装 Rust 版运行时。"));
+        return;
+    }
+    if (!QFileInfo::exists(archivePath)) {
+        emit modpackFinished(false, tr("整合包文件不存在。"));
+        return;
+    }
+
+    auto *process = new QProcess(this);
+    HorizonPaths::hideConsoleWindow(process);
+    process->setProcessChannelMode(QProcess::MergedChannels);
+    process->setProcessEnvironment(HorizonPaths::processEnvironment());
+    process->setWorkingDirectory(HorizonPaths::runtimeRoot());
+
+    m_modpackBuffer.clear();
+
+    connect(process, &QProcess::readyRead, this, [this, process]() {
+        appendLines(m_modpackBuffer, process->readAll(), [this](const QString &line) {
+            emit modpackLog(line);
+        });
+    });
+
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process](int exitCode, QProcess::ExitStatus) {
+                const QString tail = QString::fromUtf8(process->readAll()).trimmed();
+                process->deleteLater();
+                m_modpackProcess = nullptr;
+
+                if (exitCode == 0) {
+                    emit modpackFinished(true, tr("整合包已导入，可在 Horizon 的模组包里启动。"));
+                } else {
+                    emit modpackFinished(false,
+                                         tail.isEmpty() ? tr("整合包导入失败。") : tail);
+                }
+            });
+
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError) {
+        if (process->state() != QProcess::NotRunning)
+            return;
+        const QString error = process->errorString();
+        process->deleteLater();
+        m_modpackProcess = nullptr;
+        emit modpackFinished(false, error);
+    });
+
+    m_modpackProcess = process;
+    emit modpackLog(tr("正在导入整合包：%1").arg(QDir::toNativeSeparators(archivePath)));
+    process->start(exe, {QStringLiteral("modpack"), QStringLiteral("import"), archivePath});
+}
+
 // ───────────────────────────── 启动 ─────────────────────────────
+
+QString HorizonSession::writeSessionFile(const QString &name, const QString &uuid,
+                                         const QString &accessToken)
+{
+    QJsonObject session;
+    session.insert(QStringLiteral("name"), name);
+    session.insert(QStringLiteral("uuid"), uuid);
+    // 离线账户没有真令牌，给个占位值：游戏会跳过正版校验，只把名字和 UUID 当成自己
+    session.insert(QStringLiteral("access_token"),
+                   accessToken.isEmpty() ? QStringLiteral("0") : accessToken);
+    // 官方只认 msa 类型的会话，第三方账户也按这个类型交过去
+    session.insert(QStringLiteral("user_type"), QStringLiteral("msa"));
+    session.insert(QStringLiteral("xuid"), QJsonValue::Null);
+
+    const QString dir = HorizonPaths::sessionsDir();
+    if (!QDir().mkpath(dir))
+        return QString();
+
+    const QString path = dir + QStringLiteral("/session-")
+                         + QUuid::createUuid().toString(QUuid::Id128)
+                         + QStringLiteral(".json");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return QString();
+    const QByteArray data = QJsonDocument(session).toJson(QJsonDocument::Compact);
+    if (file.write(data) != data.size() || !file.commit())
+        return QString();
+#ifndef Q_OS_WIN
+    // 里面可能带着账户令牌：只留给自己读写
+    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+#endif
+    // 游戏读完会自己删掉；万一它没删，过一会儿再兜底清一次
+    QTimer::singleShot(10 * 60 * 1000, [path]() { QFile::remove(path); });
+    return path;
+}
+
+void HorizonSession::removeSessionFile()
+{
+    if (m_sessionFile.isEmpty())
+        return;
+    const QString path = m_sessionFile;
+    m_sessionFile.clear();
+    QFile::remove(path);
+}
 
 bool HorizonSession::isGameRunning() const
 {
@@ -340,19 +629,79 @@ void HorizonSession::startPlay(const QString &instanceId)
         fail(tr("这个版本的资源还没准备，先准备一次资源（需要你自己的 26.3）。"));
         return;
     }
-    if (!hasAccount()) {
-        fail(tr("先在下面登录微软账号：Horizon 启动时需要正版账号校验。"));
+    // 启动身份：微软正版交给官方 play（官方自己校验正版）；
+    // 离线 / 第三方角色绕开官方校验，由方块盒子直接拉起游戏客户端
+    const HorizonLaunchRole role = HorizonIdentity::currentRole();
+    const bool directLaunch = (role != HorizonLaunchRole::Microsoft);
+    const QString playerName = HorizonIdentity::currentAccountName();
+
+    if (directLaunch) {
+        if (playerName.isEmpty()) {
+            fail(tr("先在「账户管理 > 角色」里选一个离线或第三方账户。"));
+            return;
+        }
+        if (!HorizonIdentity::isValidPlayerName(playerName)) {
+            fail(tr("「%1」不能当游戏角色名：Rust 版只接受 3-16 位字母、数字或下划线。")
+                     .arg(playerName));
+            return;
+        }
+        if (!QFileInfo::exists(HorizonPaths::clientExe(instance.tag))) {
+            fail(tr("这个版本里找不到游戏客户端，重新安装一次版本再试。"));
+            return;
+        }
+    } else if (!hasAccount()) {
+        fail(tr("先在下面登录微软账号，或者在「账户管理 > 角色」里选一个离线 / 第三方账户。"));
         return;
     }
+
+    HorizonInstanceManager::instance()->setActiveInstanceId(instance.id);
+
+    // 离线 / 第三方：先写会话文件（游戏启动时读一次就删，方块盒子再兜底删一遍）
+    removeSessionFile();
+    if (directLaunch) {
+        QString uuid;
+        QString token = QStringLiteral("0");
+        if (role == HorizonLaunchRole::ThirdParty && SettingsManager::instance()) {
+            const AccountInfo account = SettingsManager::instance()->getDefaultAccount();
+            uuid = account.uuid;
+            if (!account.accessToken.isEmpty())
+                token = account.accessToken;
+        }
+        // UUID 必须是 32 位十六进制：第三方皮肤站给的常带横线，这里统一去掉
+        uuid.remove(QLatin1Char('-'));
+        if (uuid.isEmpty())
+            uuid = HorizonIdentity::offlineUuid(playerName);
+
+        m_sessionFile = writeSessionFile(playerName, uuid, token);
+        if (m_sessionFile.isEmpty()) {
+            fail(tr("没能写入启动用的账号信息，检查一下数据目录的写入权限。"));
+            return;
+        }
+    }
+
+    // 官方 play 在启动器目录里跑；直接拉客户端时工作目录就是实例目录
+    const QString program = directLaunch ? HorizonPaths::clientExe(instance.tag) : exe;
+    const QString workDir = directLaunch ? HorizonPaths::instanceDir(instance.id)
+                                         : HorizonPaths::runtimeRoot();
 
     auto *process = new QProcess(this);
     HorizonPaths::hideConsoleWindow(process);
     process->setProcessChannelMode(QProcess::MergedChannels);
     process->setProcessEnvironment(HorizonPaths::processEnvironment(HorizonPaths::instanceDir(instance.id)));
-    process->setWorkingDirectory(HorizonPaths::instanceDir(instance.id));
+    process->setWorkingDirectory(workDir);
 
     // 实例目录可能被用户手动删过：启动前补回来
     QDir().mkpath(HorizonPaths::instanceDir(instance.id) + QStringLiteral("/logs"));
+
+    // 语言：Horizon 第一次进游戏默认英文，启动前按启动器语言写一次，用户不用每次手动翻设置
+    const QString langTag = syncOptionsLanguage(HorizonPaths::instanceDir(instance.id));
+    if (langTag.isEmpty()) {
+        emit gameLog(tr("没能写入游戏语言设置（options.txt），进游戏后可能还是英文。"));
+    } else {
+        const QString langName =
+            LanguageManager::nativeName(LanguageManager::instance()->currentLanguage());
+        emit gameLog(tr("游戏语言已设为%1。").arg(langName));
+    }
 
     m_gameBuffer.clear();
     m_gameInstanceId = instance.id;
@@ -398,6 +747,7 @@ void HorizonSession::startPlay(const QString &instanceId)
                 process->deleteLater();
                 m_gameProcess = nullptr;
                 m_gameInstanceId.clear();
+                removeSessionFile();
 
                 const bool stoppedByUser = m_userStopped;
                 m_userStopped = false;
@@ -408,7 +758,9 @@ void HorizonSession::startPlay(const QString &instanceId)
                 } else if (exitCode == 0) {
                     summary = tr("游戏已退出。");
                 } else {
-                    const QString crash = newestCrashReport(instanceId);
+                    // 游戏自己的退出码会被 play 吞掉，真正的原因要从崩溃报告/日志里找；
+                    // 先给一句能看懂的解释，原始报告由界面上的「崩溃报告」按钮打开
+                    const QString crash = HorizonHealth::newestCrashReason(instanceId);
                     summary = crash.isEmpty()
                                   ? tr("游戏异常退出（退出码 %1）。").arg(exitCode)
                                   : tr("游戏异常退出（退出码 %1）：%2").arg(exitCode).arg(crash);
@@ -429,12 +781,64 @@ void HorizonSession::startPlay(const QString &instanceId)
         process->deleteLater();
         m_gameProcess = nullptr;
         m_gameInstanceId.clear();
+        removeSessionFile();
         emit errorOccurred(tr("启动失败：%1").arg(message));
     });
 
+    // 实例级启动选项：服务器地址与额外参数，两种启动方式都要带给游戏
+    QStringList args;
+    if (directLaunch) {
+        // 直接拉客户端：资源、游戏目录、日志目录都显式给，位置与官方 play 一致
+        args << QStringLiteral("--resources")
+             << QDir::toNativeSeparators(HorizonPaths::preparedResourcesDir(instance.tag))
+             << QStringLiteral("--game-dir")
+             << QDir::toNativeSeparators(HorizonPaths::instanceDir(instance.id))
+             << QStringLiteral("--home")
+             << QDir::toNativeSeparators(HorizonPaths::instanceDir(instance.id))
+             << QStringLiteral("--session-file") << QDir::toNativeSeparators(m_sessionFile);
+        if (!instance.serverAddress.isEmpty()) {
+            args << QStringLiteral("--quickPlayMultiplayer") << instance.serverAddress;
+        }
+        if (!instance.extraArgs.isEmpty()) {
+            const QStringList extra = QProcess::splitCommand(instance.extraArgs);
+            for (const QString &token : extra) {
+                if (token.trimmed().isEmpty())
+                    continue;
+                args << token;
+            }
+        }
+    } else {
+        args << QStringLiteral("play") << QStringLiteral("--version") << instance.tag;
+        if (!instance.serverAddress.isEmpty()) {
+            args << QStringLiteral("--arg") << QStringLiteral("--server")
+                 << QStringLiteral("--arg") << instance.serverAddress;
+        }
+        if (!instance.extraArgs.isEmpty()) {
+            const QStringList extra = QProcess::splitCommand(instance.extraArgs);
+            for (const QString &token : extra) {
+                if (token.trimmed().isEmpty())
+                    continue;
+                args << QStringLiteral("--arg") << token;
+            }
+        }
+    }
+
     m_gameProcess = process;
     emit gameLog(tr("正在启动 %1 …").arg(instance.tag));
-    process->start(exe, {QStringLiteral("play"), QStringLiteral("--version"), instance.tag});
+    if (directLaunch) {
+        if (role == HorizonLaunchRole::Offline) {
+            emit gameLog(tr("本次用离线账户「%1」启动：单人游戏和离线模式服务器都能进，"
+                            "进需要正版验证的线上服务器要用微软正版账户。")
+                             .arg(playerName));
+        } else {
+            emit gameLog(tr("本次用第三方账户「%1」启动：进游戏用的就是这个角色名，"
+                            "进需要正版验证的线上服务器要用微软正版账户。")
+                             .arg(playerName));
+        }
+    }
+    if (!instance.serverAddress.isEmpty())
+        emit gameLog(tr("启动后直接进入服务器：%1").arg(instance.serverAddress));
+    process->start(program, args);
 }
 
 void HorizonSession::stopGame()
@@ -450,9 +854,22 @@ void HorizonSession::stopGame()
                              QString::number(m_gameProcess->processId()),
                              QStringLiteral("/T"), QStringLiteral("/F")});
 #else
-    m_gameProcess->terminate();
-    QTimer::singleShot(3000, this, [this]() {
-        if (m_gameProcess)
+    // macOS / Linux：play 也是父进程，游戏在同一个进程组里。
+    // 先给整个组发 TERM，几秒后还在就发 KILL，避免只结束启动器、游戏留在后台。
+    const qint64 pid = m_gameProcess->processId();
+    if (pid > 0)
+        QProcess::startDetached(QStringLiteral("kill"),
+                                {QStringLiteral("-TERM"), QStringLiteral("-%1").arg(pid)});
+    else
+        m_gameProcess->terminate();
+
+    QTimer::singleShot(3000, this, [this, pid]() {
+        if (!m_gameProcess)
+            return;
+        if (pid > 0)
+            QProcess::startDetached(QStringLiteral("kill"),
+                                    {QStringLiteral("-KILL"), QStringLiteral("-%1").arg(pid)});
+        else
             m_gameProcess->kill();
     });
 #endif

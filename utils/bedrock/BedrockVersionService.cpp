@@ -94,6 +94,57 @@ QString BedrockVersionService::sourceDisplayName(const QString &source)
     return source;
 }
 
+// mcappx 数据库里只给 assets1.xboxlive.cn 一条地址，但同一份文件在
+// assetsN.xboxlive.(cn|com) 上都能取到，而且速度差得非常远：
+//   assets2.xboxlive.cn  实测最快（国内节点，单连接 2 MB/s 上下）
+//   assets1.xboxlive.cn  长期返回 403（不带签名令牌）
+//   *.xboxlive.com       可用但很慢（0.1 MB/s 量级）
+// 所以这里把同一份包的各个节点都列出来，下载前测速挑最快的，失败再换下一个。
+QStringList BedrockVersionService::packageMirrors(const QString &packageUrl)
+{
+    QStringList mirrors;
+    const QString trimmed = packageUrl.trimmed();
+    if (trimmed.isEmpty())
+        return mirrors;
+
+    static const QRegularExpression hostRe(
+        QStringLiteral("^(assets)(\\d+)(\\.xboxlive\\.)(cn|com)$"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    const QUrl u(trimmed);
+    const QRegularExpressionMatch match = hostRe.match(u.host());
+    if (!match.hasMatch()) {
+        mirrors << trimmed;
+        return mirrors;
+    }
+
+    struct NodeOrder { int index; const char *tld; };
+    static const NodeOrder kOrder[] = {
+        { 2, "cn" },  // 国内节点，实测最快
+        { 1, "com" },
+        { 2, "com" },
+        { 1, "cn" },  // 当前会 403，留作兜底（节点策略可能变化）
+    };
+
+    for (const NodeOrder &node : kOrder) {
+        QUrl alt = u;
+        alt.setHost(QStringLiteral("assets%1.xboxlive.%2")
+                        .arg(node.index)
+                        .arg(QString::fromLatin1(node.tld)));
+        const QString candidate = alt.toString();
+        if (!mirrors.contains(candidate))
+            mirrors << candidate;
+    }
+    return mirrors;
+}
+
+QString BedrockVersionService::mirrorLabel(const QString &url)
+{
+    const QString host = QUrl(url.trimmed()).host();
+    return host.isEmpty() ? url.trimmed() : host;
+}
+
+
 // ────────────────────────────────────────────────────────────
 // 版本列表拉取
 // ────────────────────────────────────────────────────────────
@@ -115,6 +166,7 @@ void BedrockVersionService::fetchVersionList()
     m_mcappxError.clear();
     m_mcapksError.clear();
     m_bbkError.clear();
+    m_mcappxRetries = 0;
     m_listEmitted = false;
 
     // 看门狗：45s 内未完成则强制结束，避免界面一直停在"获取中"
@@ -154,6 +206,19 @@ void BedrockVersionService::handleMcappxReply(QNetworkReply *reply)
 
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError || (status >= 400 && status != 0)) {
+        // 网络抖动（尤其慢网）时先重试一次，别让「安装新游戏」直接变成没有 Windows 版本可选
+        if (m_mcappxRetries < kMaxListRetries) {
+            ++m_mcappxRetries;
+            m_mcappxError = reply->errorString();
+            qWarning() << "[BedrockVersionService] mcappx 列表获取失败，重试:"
+                       << m_mcappxError;
+            QTimer::singleShot(1500, this, [this]() {
+                if (!m_mcappxReply)
+                    fetchMcappxList();
+            });
+            return;
+        }
+
         m_mcappxOk = false;
         m_mcappxError = reply->errorString();
         m_mcappxDone = true;
@@ -164,6 +229,10 @@ void BedrockVersionService::handleMcappxReply(QNetworkReply *reply)
     m_mcappxEntries = parseMcappx(reply->readAll());
     m_mcappxOk = true;
     m_mcappxDone = true;
+    if (m_listEmitted) {
+        // 看门狗已经先发过一份不含 Windows 版本的列表：重试成功后补发完整列表
+        m_listEmitted = false;
+    }
     emitCombined();
 }
 
@@ -454,15 +523,21 @@ QVector<BedrockVersionEntry> BedrockVersionService::parseMcappx(const QByteArray
                 continue;
             const QJsonObject o = v.toObject();
             const QJsonArray meta = o.value("MetaData").toArray();
-            // 取该架构下最后一条非空元数据作为直链
+            // 取该架构下最后一条真正可下载的直链：更早版本的 MetaData 存的是商店包标识
+            // （形如 985d1ee4-... 的 GUID），把它当直链会直接下载失败，这里只认 http(s)。
             for (int i = meta.size() - 1; i >= 0; --i) {
                 const QString text = meta.at(i).toString().trimmed();
-                if (!text.isEmpty()) {
-                    entry.hasDirectPackage = true;
-                    entry.packageUrl = text;
-                    entry.packageArch = o.value("Arch").toString();
-                    break;
+                if (!text.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+                    && !text.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+                    continue;
                 }
+                entry.hasDirectPackage = true;
+                entry.packageMirrors = packageMirrors(text);
+                entry.packageUrl = entry.packageMirrors.isEmpty() ? text
+                                                                  : entry.packageMirrors.first();
+                entry.packageMd5 = o.value("MD5").toString().trimmed().toLower();
+                entry.packageArch = o.value("Arch").toString();
+                break;
             }
             if (entry.hasDirectPackage)
                 break;

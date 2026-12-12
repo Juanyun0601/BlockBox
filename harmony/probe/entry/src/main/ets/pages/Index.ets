@@ -45,9 +45,9 @@ struct Index {
         .onLoad(() => {
           const id = this.controller.getXComponentSurfaceId();
           hilog.info(DOMAIN, TAG, 'XComponent surface id=%{public}s', id);
-          const out = probe.startGl(id);
-          this.append('EGL / GLES', out);
-          this.glNote = '上方色块在动 = 原生 GL 能直接画进鸿蒙窗口';
+          // 不在 onLoad 里自动起 GL：同一块 surface 上先后建两套 EGL 上下文容易出问题，
+          // 让用户手动选要跑哪条链路。
+          this.glNote = '先点下方按钮，色块在动 = 原生 GL 能直接画进鸿蒙窗口';
         })
       Text(this.glNote).fontSize(12).fontColor('#666666')
       Row({ space: 8 }) {
@@ -58,6 +58,13 @@ struct Index {
           this.append('外部程序', probe.runExec(ctx.filesDir));
         })
         Button('导出报告').onClick(() => this.writeReport())
+      }
+      Row({ space: 8 }) {
+        Button('EGL 测试').onClick(() => {
+          const id = this.controller.getXComponentSurfaceId();
+          this.append('EGL / GLES', probe.startGl(id));
+        })
+        Button('停 GL').onClick(() => this.append('停止 GL', probe.stopGl()))
       }
       Row({ space: 8 }) {
         Button('运行时链路').onClick(() => {

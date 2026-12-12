@@ -33,8 +33,10 @@ public:
      * @brief 取一张图片（异步）
      * @param absoluteUrl 图片完整地址（相对路径请先用 ForumAccountService::absoluteUrl 拼好）
      * @param onDone 图片就绪回调；下载失败时回传空 QImage（不会反复重试）
+     * @param referer 防盗链站点要带的 Referer（Reden 的图床不带会被 403）；为空表示不带
      */
-    void requestImage(const QString &absoluteUrl, std::function<void(const QImage &)> onDone);
+    void requestImage(const QString &absoluteUrl, std::function<void(const QImage &)> onDone,
+                      const QString &referer = QString());
 
     /** 丢弃全部缓存与失败记录（刷新帖子时调用，让图片有机会重新加载） */
     void clearCache();

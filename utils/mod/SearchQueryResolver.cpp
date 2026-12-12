@@ -20,6 +20,8 @@
 
 #include <climits>
 
+#include <algorithm>
+
 namespace {
 
 constexpr int kAcceptScore = 780;          // 候选名称的接受阈值（低于此分视为不相关）
@@ -327,6 +329,68 @@ QString SearchQueryResolver::translateLocally(const QString &normalized, QString
     if (matchedName)
         *matchedName = best->chinese;
     return best->english;
+}
+
+QVector<SearchQueryResolver::NameSuggestion>
+SearchQueryResolver::suggestNames(const QString &text, int limit) const
+{
+    QVector<NameSuggestion> out;
+    const QString query = normalize(text);
+    if (query.isEmpty() || limit <= 0 || m_entries.isEmpty())
+        return out;
+
+    struct Scored
+    {
+        int rank = 0;      // 0 完全相同 / 1 前缀命中 / 2 片段命中
+        int length = 0;
+        NameSuggestion item;
+    };
+
+    QVector<Scored> scored;
+    for (const Entry &entry : m_entries) {
+        if (isMeaninglessName(entry.english))
+            continue;
+        const QString chinese = normalize(entry.chinese);
+        const QString english = normalize(entry.english);
+        int rank = -1;
+        if (chinese == query || english == query)
+            rank = 0;
+        else if (chinese.startsWith(query) || english.startsWith(query))
+            rank = 1;
+        else if (chinese.contains(query) || english.contains(query))
+            rank = 2;
+        if (rank < 0)
+            continue;
+
+        Scored candidate;
+        candidate.rank = rank;
+        candidate.length = entry.chinese.size();
+        candidate.item.chinese = entry.chinese;
+        candidate.item.english = entry.english;
+        scored.append(candidate);
+        if (scored.size() >= 400)   // 兜底：单字输入命中太多时不必全收
+            break;
+    }
+
+    std::sort(scored.begin(), scored.end(), [](const Scored &a, const Scored &b) {
+        if (a.rank != b.rank)
+            return a.rank < b.rank;
+        if (a.length != b.length)
+            return a.length < b.length;
+        return a.item.chinese < b.item.chinese;
+    });
+
+    QSet<QString> seen;
+    for (const Scored &candidate : scored) {
+        const QString key = normalize(candidate.item.chinese);
+        if (key.isEmpty() || seen.contains(key))
+            continue;
+        seen.insert(key);
+        out.append(candidate.item);
+        if (out.size() >= limit)
+            break;
+    }
+    return out;
 }
 
 bool SearchQueryResolver::isCategoryWord(const QString &normalized, const QString &category)

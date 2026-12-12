@@ -83,8 +83,58 @@ FabricDownloadSource FabricInstaller::downloadSource() const
     return m_downloadSource;
 }
 
+void FabricInstaller::setLoaderFlavor(LoaderFlavor flavor)
+{
+    m_flavor = flavor;
+}
+
+FabricInstaller::LoaderFlavor FabricInstaller::loaderFlavor() const
+{
+    return m_flavor;
+}
+
+QString FabricInstaller::flavorIdPrefix() const
+{
+    switch (m_flavor) {
+    case LoaderFlavor::Quilt:
+        return QStringLiteral("quilt-loader");
+    case LoaderFlavor::LegacyFabric:
+        return QStringLiteral("legacyfabric-loader");
+    case LoaderFlavor::Fabric:
+    default:
+        return QStringLiteral("fabric-loader");
+    }
+}
+
+QString FabricInstaller::flavorMainClass() const
+{
+    switch (m_flavor) {
+    case LoaderFlavor::Quilt:
+        // Quilt Loader 的 Knot 入口（包名与 Fabric 不同）
+        return QStringLiteral("org.quiltmc.loader.impl.launch.knot.KnotClient");
+    case LoaderFlavor::LegacyFabric:
+        return QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient");
+    case LoaderFlavor::Fabric:
+    default:
+        return QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient");
+    }
+}
+
+QString FabricInstaller::flavorApiVersion() const
+{
+    // Quilt 的 Meta 是 v3，Fabric / Legacy Fabric 是 v2
+    return m_flavor == LoaderFlavor::Quilt ? QStringLiteral("v3") : QStringLiteral("v2");
+}
+
 QString FabricInstaller::getBaseUrl() const
 {
+    // Quilt / Legacy Fabric 没有国内镜像，直接走官方 Meta
+    if (m_flavor == LoaderFlavor::Quilt) {
+        return QStringLiteral("https://meta.quiltmc.org");
+    }
+    if (m_flavor == LoaderFlavor::LegacyFabric) {
+        return QStringLiteral("https://meta.legacyfabric.net");
+    }
     switch (m_downloadSource) {
     case FabricDownloadSource::Official:
         return "https://meta.fabricmc.cn";
@@ -98,6 +148,12 @@ QString FabricInstaller::getBaseUrl() const
 
 QString FabricInstaller::getMavenBaseUrl() const
 {
+    if (m_flavor == LoaderFlavor::Quilt) {
+        return QStringLiteral("https://maven.quiltmc.org/repository/release/");
+    }
+    if (m_flavor == LoaderFlavor::LegacyFabric) {
+        return QStringLiteral("https://maven.legacyfabric.net/");
+    }
     switch (m_downloadSource) {
     case FabricDownloadSource::Official:
         return "https://maven.fabricmc.net/";
@@ -149,16 +205,18 @@ QList<FabricVersionInfo> FabricInstaller::getFabricVersions(const QString &mcVer
     // 首选当前配置的镜像源，失败时依次回退，保证列表可获取
     QStringList baseUrls;
     baseUrls << getBaseUrl();
-    if (!baseUrls.contains("https://bmclapi2.bangbang93.com/fabric-meta"))
-        baseUrls << "https://bmclapi2.bangbang93.com/fabric-meta";
-    if (!baseUrls.contains("https://meta.fabricmc.net"))
-        baseUrls << "https://meta.fabricmc.net";
+    if (m_flavor == LoaderFlavor::Fabric) {
+        if (!baseUrls.contains("https://bmclapi2.bangbang93.com/fabric-meta"))
+            baseUrls << "https://bmclapi2.bangbang93.com/fabric-meta";
+        if (!baseUrls.contains("https://meta.fabricmc.net"))
+            baseUrls << "https://meta.fabricmc.net";
+    }
 
     QList<FabricVersionInfo> versions;
     QString lastError;
 
     for (const QString &base : baseUrls) {
-        const QString url = QString("%1/v2/versions/loader/%2").arg(base, mcVersion);
+        const QString url = QString("%1/%2/versions/loader/%3").arg(base, flavorApiVersion(), mcVersion);
         bool ok = false;
         const QByteArray responseData = fetchUrl(url, &ok);
 
@@ -606,8 +664,8 @@ QJsonObject FabricInstaller::fetchLoaderProfile(const QString &mcVersion, const 
         bases << "https://meta.fabricmc.net";
 
     for (const QString &base : bases) {
-        const QString url = QString("%1/v2/versions/loader/%2/%3/profile/json")
-                                .arg(base, mcVersion, loaderVersion);
+        const QString url = QString("%1/%4/versions/loader/%2/%3/profile/json")
+                                .arg(base, mcVersion, loaderVersion, QStringLiteral("v2"));
         bool ok = false;
         const QByteArray data = fetchUrl(url, &ok);
         if (!ok) {
@@ -634,7 +692,7 @@ QJsonObject FabricInstaller::versionJsonFromProfile(const QJsonObject &profile,
     const QString mavenBase = getMavenBaseUrl();
 
     QJsonObject versionJson;
-    versionJson["id"] = QString("fabric-loader-%1-%2").arg(loaderVersion, mcVersion);
+    versionJson["id"] = QString("%1-%2-%3").arg(flavorIdPrefix(), loaderVersion, mcVersion);
     versionJson["type"] = "release";
     versionJson["releaseTime"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     versionJson["time"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
@@ -642,7 +700,7 @@ QJsonObject FabricInstaller::versionJsonFromProfile(const QJsonObject &profile,
 
     QString mainClass = profile.value("mainClass").toString();
     if (mainClass.isEmpty()) {
-        mainClass = QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient");
+        mainClass = flavorMainClass();
     }
     versionJson["mainClass"] = mainClass;
 
@@ -667,7 +725,7 @@ QJsonObject FabricInstaller::generateVersionJson(const FabricVersionInfo &versio
 
     const QString mcVersion = !version.minecraftVersion.isEmpty()
                                   ? version.minecraftVersion : m_currentMcVersion;
-    const QString versionId = QString("fabric-loader-%1-%2").arg(version.fabricVersion, mcVersion);
+    const QString versionId = QString("%1-%2-%3").arg(flavorIdPrefix(), version.fabricVersion, mcVersion);
 
     versionJson["id"] = versionId;
     versionJson["type"] = "release";
@@ -680,7 +738,7 @@ QJsonObject FabricInstaller::generateVersionJson(const FabricVersionInfo &versio
     const QJsonObject mainClassObj = version.launcherMeta.value("mainClass").toObject();
     QString mainClass = mainClassObj.value("client").toString();
     if (mainClass.isEmpty()) {
-        mainClass = QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient");
+        mainClass = flavorMainClass();
     }
     versionJson["mainClass"] = mainClass;
 
@@ -693,7 +751,7 @@ QJsonObject FabricInstaller::generateVersionJson(const FabricVersionInfo &versio
 
     if (version.launcherMeta.isEmpty()) {
         // 兜底: 老版 Meta 未返回 launcherMeta，至少补齐 loader 与 intermediary
-        const QString loaderName = QString("net.fabricmc:fabric-loader:%1").arg(version.fabricVersion);
+        const QString loaderName = (m_flavor == LoaderFlavor::Quilt ? QStringLiteral("org.quiltmc:quilt-loader:%1") : QStringLiteral("net.fabricmc:fabric-loader:%1")).arg(version.fabricVersion);
         QJsonObject loaderLib;
         loaderLib["name"] = loaderName;
         loaderLib = libraryToMojangFormat(loaderLib, mavenBase);
@@ -751,7 +809,7 @@ QJsonObject FabricInstaller::generateVersionJson(const FabricVersionInfo &versio
     }
     if (!hasLoaderLib) {
         QJsonObject loaderLib;
-        loaderLib["name"] = QString("net.fabricmc:fabric-loader:%1").arg(version.fabricVersion);
+        loaderLib["name"] = (m_flavor == LoaderFlavor::Quilt ? QStringLiteral("org.quiltmc:quilt-loader:%1") : QStringLiteral("net.fabricmc:fabric-loader:%1")).arg(version.fabricVersion);
         loaderLib = libraryToMojangFormat(loaderLib, mavenBase);
         if (!loaderLib.isEmpty()) {
             libraries.append(loaderLib);
@@ -942,8 +1000,8 @@ bool FabricInstaller::repairIncompleteVersionJson(const QString &instancePath,
 
     QJsonObject profile;
     for (const QString &base : metaBases) {
-        const QString url = QString("%1/v2/versions/loader/%2/%3/profile/json")
-                                .arg(base, mcVersion, loaderVersion);
+        const QString url = QString("%1/%4/versions/loader/%2/%3/profile/json")
+                                .arg(base, mcVersion, loaderVersion, QStringLiteral("v2"));
         bool ok = false;
 
         // 静态方法没有单例的网络管理器，用当前线程的复用管理器
@@ -1257,3 +1315,8 @@ QString FabricInstaller::getMinecraftLibrariesPath(const QString &instancePath) 
 {
     return instancePath + "/libraries";
 }
+
+
+
+
+

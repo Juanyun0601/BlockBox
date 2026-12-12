@@ -8,6 +8,7 @@
 #include "ForumContentService.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -16,6 +17,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QTextDocument>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -74,8 +76,16 @@ void appendWorkSource(QJsonObject &body, const ForumWorkSource &source)
     body.insert(QStringLiteral("source_note"), source.note);
 }
 
-/** 轮播条目 → 请求体 JSON 数组：图床图带 upload_id、外链图带完整地址，B 站视频带规范化链接 */
-QJsonArray carouselItemsToJson(const QVector<ForumCarouselItem> &items)
+/** 作品合集 → 请求体：选了已有合集给 id，选了「新建」给标题，都不选就不带字段 */
+void appendCollectionPick(QJsonObject &body, const ForumCollectionPick &collection)
+{
+    if (collection.id > 0)
+        body.insert(QStringLiteral("collection_id"), collection.id);
+    else if (!collection.title.trimmed().isEmpty())
+        body.insert(QStringLiteral("collection_title"), collection.title.trimmed());
+}
+
+/** 轮播条目 → 请求体 JSON 数组：图床图带 upload_id、外链图带完整地址，B 站视频带规范化链接 */QJsonArray carouselItemsToJson(const QVector<ForumCarouselItem> &items)
 {
     QJsonArray array;
     for (const ForumCarouselItem &item : items)
@@ -438,7 +448,8 @@ void ForumContentService::fetchUserFollows(
 
 void ForumContentService::createThread(const QString &boardSlug, const QString &title,
                                        const QString &content, const QStringList &tags,
-                                       std::function<void(int threadId)> onOk, FailHandler onFail)
+                                       std::function<void(int threadId)> onOk, FailHandler onFail,
+                                       const ForumCollectionPick &collection)
 {
     QJsonObject body;
     if (!boardSlug.isEmpty())
@@ -452,6 +463,7 @@ void ForumContentService::createThread(const QString &boardSlug, const QString &
             tagArray.append(tag);
         body.insert(QStringLiteral("tags"), tagArray);
     }
+    appendCollectionPick(body, collection);
 
     ForumAccountService::instance()->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,
@@ -470,11 +482,12 @@ void ForumContentService::createPluginThread(const QString &boardSlug, const QSt
                                              const QVector<ForumCarouselItem> &carousel,
                                              int coverUploadId,
                                              std::function<void(int threadId)> onOk,
-                                             FailHandler onFail)
+                                             FailHandler onFail,
+                                             const ForumCollectionPick &collection)
 {
     if (pluginUploadId <= 0)
     {
-        createThread(boardSlug, title, content, tags, std::move(onOk), std::move(onFail));
+        createThread(boardSlug, title, content, tags, std::move(onOk), std::move(onFail), collection);
         return;
     }
     QJsonObject body;
@@ -495,6 +508,7 @@ void ForumContentService::createPluginThread(const QString &boardSlug, const QSt
     body.insert(QStringLiteral("carousel"), carouselItemsToJson(carousel));
     if (coverUploadId > 0)
         body.insert(QStringLiteral("cover_upload_id"), coverUploadId);
+    appendCollectionPick(body, collection);
 
     ForumAccountService::instance()->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,
@@ -513,7 +527,8 @@ void ForumContentService::createSchematicThread(const QString &boardSlug, const 
                                                 const QVector<ForumCarouselItem> &carousel,
                                                 int coverUploadId,
                                                 std::function<void(int threadId)> onOk,
-                                                FailHandler onFail)
+                                                FailHandler onFail,
+                                                const ForumCollectionPick &collection)
 {
     // 只留真正上传成功的那些（发布页会在上传未完成时先拦下来）
     QJsonArray uploadArray;
@@ -529,7 +544,7 @@ void ForumContentService::createSchematicThread(const QString &boardSlug, const 
     }
     if (uploadArray.isEmpty())
     {
-        createThread(boardSlug, title, content, tags, std::move(onOk), std::move(onFail));
+        createThread(boardSlug, title, content, tags, std::move(onOk), std::move(onFail), collection);
         return;
     }
     QJsonObject body;
@@ -550,6 +565,7 @@ void ForumContentService::createSchematicThread(const QString &boardSlug, const 
     body.insert(QStringLiteral("carousel"), carouselItemsToJson(carousel));
     if (coverUploadId > 0)
         body.insert(QStringLiteral("cover_upload_id"), coverUploadId);
+    appendCollectionPick(body, collection);
 
     ForumAccountService::instance()->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,
@@ -613,7 +629,8 @@ void ForumContentService::createTutorialThread(const QString &title, const QStri
                                                const QVector<int> &attachmentUploadIds,
                                                int coverUploadId,
                                                std::function<void(int threadId)> onOk,
-                                               FailHandler onFail)
+                                               FailHandler onFail,
+                                               const ForumCollectionPick &collection)
 {
     QJsonObject body;
     // 教程固定发进「教程分享」板块，网页版同一口径
@@ -637,6 +654,7 @@ void ForumContentService::createTutorialThread(const QString &title, const QStri
     }
     if (coverUploadId > 0)
         body.insert(QStringLiteral("cover_upload_id"), coverUploadId);
+    appendCollectionPick(body, collection);
 
     ForumAccountService::instance()->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,
@@ -650,7 +668,8 @@ void ForumContentService::createTutorialThread(const QString &title, const QStri
 void ForumContentService::createQuestionThread(const QString &title, const QString &content,
                                                const QStringList &tags, int bounty,
                                                std::function<void(int threadId)> onOk,
-                                               FailHandler onFail)
+                                               FailHandler onFail,
+                                               const ForumCollectionPick &collection)
 {
     QJsonObject body;
     // 问答固定发进「有奖问答」板块，板块由服务端兜底指定，这里不用传
@@ -665,6 +684,7 @@ void ForumContentService::createQuestionThread(const QString &title, const QStri
     }
     body.insert(QStringLiteral("question"), true);
     body.insert(QStringLiteral("bounty"), bounty);
+    appendCollectionPick(body, collection);
 
     ForumAccountService::instance()->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,
@@ -681,7 +701,8 @@ void ForumContentService::createNavigationThread(const QString &kind, const QStr
                                                  const QVector<ForumCarouselItem> &carousel,
                                                  int coverUploadId,
                                                  std::function<void(int threadId)> onOk,
-                                                 FailHandler onFail)
+                                                 FailHandler onFail,
+                                                 const ForumCollectionPick &collection)
 {
     QJsonObject body;
     // 导航固定发进「网站导航 / 服务器导航」板块，板块由服务端按类型指定，这里不用传
@@ -700,12 +721,150 @@ void ForumContentService::createNavigationThread(const QString &kind, const QStr
     body.insert(QStringLiteral("carousel"), carouselItemsToJson(carousel));
     if (coverUploadId > 0)
         body.insert(QStringLiteral("cover_upload_id"), coverUploadId);
+    appendCollectionPick(body, collection);
 
     ForumAccountService::instance()->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,
         [onOk](const QJsonObject &root) {
             if (onOk)
                 onOk(root.value(QStringLiteral("id")).toInt());
+        },
+        std::move(onFail));
+}
+
+// ────────────────────────────────────────────────────────────── 作品合集
+
+void ForumContentService::fetchMyCollections(
+    std::function<void(const QVector<ForumCollectionInfo> &)> onOk, FailHandler onFail)
+{
+    ForumAccountService::instance()->getJson(
+        QStringLiteral("/api/collections/mine"),
+        [onOk](const QJsonObject &root) {
+            QVector<ForumCollectionInfo> collections;
+            const QJsonArray array = root.value(QStringLiteral("collections")).toArray();
+            for (const QJsonValue &value : array)
+            {
+                const ForumCollectionInfo collection = parseCollectionInfo(value.toObject());
+                if (collection.isValid())
+                    collections.append(collection);
+            }
+            if (onOk)
+                onOk(collections);
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::fetchCollection(
+    int collectionId,
+    std::function<void(const ForumCollectionInfo &, const QVector<ForumThreadInfo> &)> onOk,
+    FailHandler onFail)
+{
+    if (collectionId <= 0)
+    {
+        if (onFail)
+            onFail(tr("这个合集不存在"), 0);
+        return;
+    }
+    ForumAccountService::instance()->getJson(
+        QStringLiteral("/api/collections/%1").arg(collectionId),
+        [onOk](const QJsonObject &root) {
+            const ForumCollectionInfo collection =
+                parseCollectionInfo(root.value(QStringLiteral("collection")).toObject());
+            QVector<ForumThreadInfo> threads;
+            const QJsonArray array = root.value(QStringLiteral("threads")).toArray();
+            for (const QJsonValue &value : array)
+            {
+                const ForumThreadInfo thread = parseThreadInfo(value.toObject());
+                if (thread.isValid())
+                    threads.append(thread);
+            }
+            if (onOk)
+                onOk(collection, threads);
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::createCollection(const QString &title, const QString &summary,
+                                           std::function<void(const ForumCollectionInfo &)> onOk,
+                                           FailHandler onFail)
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("title"), title.trimmed());
+    if (!summary.trimmed().isEmpty())
+        body.insert(QStringLiteral("summary"), summary.trimmed());
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("POST"), QStringLiteral("/api/collections"), body,
+        [onOk](const QJsonObject &root) {
+            if (onOk)
+                onOk(parseCollectionInfo(root.value(QStringLiteral("collection")).toObject()));
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::updateCollection(int collectionId, const QString &title,
+                                           const QString &summary,
+                                           std::function<void(const ForumCollectionInfo &)> onOk,
+                                           FailHandler onFail)
+{
+    if (collectionId <= 0)
+    {
+        if (onFail)
+            onFail(tr("这个合集不存在"), 0);
+        return;
+    }
+    QJsonObject body;
+    if (!title.trimmed().isEmpty())
+        body.insert(QStringLiteral("title"), title.trimmed());
+    // 简介始终带上：空串表示清空，不带则服务端不动
+    body.insert(QStringLiteral("summary"), summary.trimmed());
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("PATCH"), QStringLiteral("/api/collections/%1").arg(collectionId), body,
+        [onOk](const QJsonObject &root) {
+            if (onOk)
+                onOk(parseCollectionInfo(root.value(QStringLiteral("collection")).toObject()));
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::deleteCollection(int collectionId, std::function<void()> onOk,
+                                           FailHandler onFail)
+{
+    if (collectionId <= 0)
+    {
+        if (onFail)
+            onFail(tr("这个合集不存在"), 0);
+        return;
+    }
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("DELETE"), QStringLiteral("/api/collections/%1").arg(collectionId),
+        QJsonObject(),
+        [onOk](const QJsonObject &) {
+            if (onOk)
+                onOk();
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::setThreadCollection(int threadId, int collectionId,
+                                              const QString &newTitle,
+                                              std::function<void()> onOk, FailHandler onFail)
+{
+    if (threadId <= 0)
+    {
+        if (onFail)
+            onFail(tr("作品不存在"), 0);
+        return;
+    }
+    QJsonObject body;
+    if (!newTitle.trimmed().isEmpty())
+        body.insert(QStringLiteral("collection_title"), newTitle.trimmed());
+    else
+        body.insert(QStringLiteral("collection_id"), qMax(0, collectionId));
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("PATCH"), QStringLiteral("/api/threads/%1").arg(threadId), body,
+        [onOk](const QJsonObject &) {
+            if (onOk)
+                onOk();
         },
         std::move(onFail));
 }
@@ -1003,6 +1162,249 @@ void ForumContentService::fetchAttachmentDownload(int threadId, int attachmentId
             download.filename = root.value(QStringLiteral("filename")).toString();
             if (onOk)
                 onOk(download);
+        },
+        std::move(onFail));
+}
+
+// ────────────────────────────────────────────────────────────── 资源分享
+
+void ForumContentService::searchForumResources(
+    const QString &query, const QString &kind, const QString &gameVersion,
+    const QString &loader, const QString &sort, int page, int perPage,
+    std::function<void(const QVector<ForumResourceInfo> &, const ForumPagination &)> onOk,
+    FailHandler onFail)
+{
+    QString path = QStringLiteral("/api/forum-resources?page=%1&per_page=%2")
+                       .arg(qMax(1, page))
+                       .arg(qBound(1, perPage, 60));
+    if (!sort.isEmpty())
+        path += QStringLiteral("&sort=") + QString::fromLatin1(QUrl::toPercentEncoding(sort));
+    const QString keyword = query.trimmed();
+    if (!keyword.isEmpty())
+        path += QStringLiteral("&q=") + QString::fromLatin1(QUrl::toPercentEncoding(keyword));
+    if (!kind.isEmpty())
+        path += QStringLiteral("&kind=") + QString::fromLatin1(QUrl::toPercentEncoding(kind));
+    if (!gameVersion.isEmpty())
+        path += QStringLiteral("&game_version=") + QString::fromLatin1(QUrl::toPercentEncoding(gameVersion));
+    if (!loader.isEmpty())
+        path += QStringLiteral("&loader=") + QString::fromLatin1(QUrl::toPercentEncoding(loader));
+
+    ForumAccountService::instance()->getJson(
+        path,
+        [onOk](const QJsonObject &root) {
+            QVector<ForumResourceInfo> resources;
+            const QJsonArray array = root.value(QStringLiteral("resources")).toArray();
+            for (const QJsonValue &value : array)
+            {
+                ForumResourceInfo resource = parseResourceInfo(value.toObject());
+                if (resource.isValid())
+                    resources.append(resource);
+            }
+            if (onOk)
+                onOk(resources, parsePagination(root.value(QStringLiteral("pagination")).toObject()));
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::fetchForumResource(int resourceId,
+                                             std::function<void(const ForumResourceInfo &)> onOk,
+                                             FailHandler onFail)
+{
+    if (resourceId <= 0)
+    {
+        if (onFail)
+            onFail(tr("资源不存在"), 0);
+        return;
+    }
+    ForumAccountService::instance()->getJson(
+        QStringLiteral("/api/forum-resources/%1").arg(resourceId),
+        [onOk](const QJsonObject &root) {
+            const ForumResourceInfo resource =
+                parseResourceInfo(root.value(QStringLiteral("resource")).toObject());
+            if (onOk)
+                onOk(resource);
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::uploadResourceFile(
+    const QString &kind, const QString &filePath, std::function<void(int percent)> onProgress,
+    std::function<void(const ForumResourceUpload &)> onOk, FailHandler onFail)
+{
+    static const QStringList kKinds = {
+        QStringLiteral("mod"), QStringLiteral("resourcepack"),
+        QStringLiteral("shader"), QStringLiteral("datapack"),
+    };
+    if (!kKinds.contains(kind))
+    {
+        if (onFail)
+            onFail(tr("资源类型不正确"), 0);
+        return;
+    }
+
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        if (onFail)
+            onFail(tr("资源文件读不出来，文件可能被占用"), 0);
+        return;
+    }
+    const QByteArray data = file.readAll();
+    const QString fileName = QFileInfo(filePath).fileName();
+    file.close();
+    if (data.isEmpty())
+    {
+        if (onFail)
+            onFail(tr("资源文件是空的"), 0);
+        return;
+    }
+
+    static QNetworkAccessManager *s_manager = nullptr;
+    if (!s_manager)
+        s_manager = new QNetworkAccessManager();
+
+    QNetworkRequest request{QUrl(ForumAccountService::instance()->absoluteUrl(
+        QStringLiteral("/api/upload/resource?kind=%1").arg(kind)))};
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/octet-stream"));
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
+    // 服务端按扩展名 / 文件头校验类型，原文件名靠这个头带过去
+    request.setRawHeader("X-File-Name", QUrl::toPercentEncoding(fileName));
+    request.setRawHeader("Accept", "application/json");
+    request.setTransferTimeout(600000);
+    const QString token = ForumAccountService::instance()->token();
+    if (!token.isEmpty())
+        request.setRawHeader("Cookie", QStringLiteral("bbf_sid=%1").arg(token).toUtf8());
+    const QString humanToken = ForumAccountService::instance()->humanCheckToken();
+    if (!humanToken.isEmpty())
+        request.setRawHeader("X-Human-Token", humanToken.toUtf8());
+
+    QNetworkReply *reply = s_manager->post(request, data);
+    QObject::connect(reply, &QNetworkReply::uploadProgress, reply,
+                     [onProgress](qint64 sent, qint64 total) {
+                         if (onProgress && total > 0)
+                             onProgress(int(sent * 100 / total));
+                     });
+    QObject::connect(reply, &QNetworkReply::finished, reply,
+                     [reply, fileName, onOk, onFail]() {
+                         reply->deleteLater();
+                         const QByteArray raw = reply->readAll();
+                         if (reply->error() != QNetworkReply::NoError)
+                         {
+                             QJsonParseError parseError{};
+                             const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
+                             QString message = parseError.error == QJsonParseError::NoError
+                                                   ? doc.object().value(QStringLiteral("error")).toString()
+                                                   : QString();
+                             if (message.isEmpty())
+                                 message = tr("资源上传失败，请稍后再试");
+                             if (onFail)
+                                 onFail(message,
+                                        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt());
+                             return;
+                         }
+                         const QJsonObject root = QJsonDocument::fromJson(raw).object();
+                         ForumResourceUpload upload;
+                         upload.uploadId = root.value(QStringLiteral("upload_id")).toInt();
+                         upload.kind = root.value(QStringLiteral("kind")).toString();
+                         upload.fileName = root.value(QStringLiteral("file_name")).toString();
+                         if (upload.fileName.isEmpty())
+                             upload.fileName = fileName;
+                         upload.fileSize = static_cast<qint64>(root.value(QStringLiteral("file_size")).toDouble());
+                         upload.fileHash = root.value(QStringLiteral("file_hash")).toString();
+                         upload.url = root.value(QStringLiteral("url")).toString();
+                         if (!upload.isValid())
+                         {
+                             if (onFail)
+                                 onFail(tr("资源上传失败，请稍后再试"), 0);
+                             return;
+                         }
+                         if (onOk)
+                             onOk(upload);
+                     });
+}
+
+void ForumContentService::createResourceThread(const ForumResourcePublishRequest &request,
+                                               std::function<void(int threadId)> onOk,
+                                               FailHandler onFail)
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("board"), QStringLiteral("resource-share"));
+    body.insert(QStringLiteral("title"), request.title);
+    body.insert(QStringLiteral("content"), request.content);
+    if (!request.tags.isEmpty())
+    {
+        QJsonArray tagArray;
+        for (const QString &tag : request.tags)
+            tagArray.append(tag);
+        body.insert(QStringLiteral("tags"), tagArray);
+    }
+    body.insert(QStringLiteral("links"), resourceLinksToJson(request.links));
+    appendWorkSource(body, request.source);
+    body.insert(QStringLiteral("carousel"), carouselItemsToJson(request.carousel));
+    if (request.coverUploadId > 0)
+        body.insert(QStringLiteral("cover_upload_id"), request.coverUploadId);
+    appendCollectionPick(body, request.collection);
+
+    // 资源作品（Modrinth 项目 + 首个版本）
+    body.insert(QStringLiteral("resource_kind"), request.kind);
+    body.insert(QStringLiteral("resource_upload_id"), request.uploadId);
+    if (!request.summary.trimmed().isEmpty())
+        body.insert(QStringLiteral("resource_summary"), request.summary.trimmed());
+    if (!request.categories.isEmpty())
+    {
+        QJsonArray categoryArray;
+        for (const QString &category : request.categories)
+            categoryArray.append(category);
+        body.insert(QStringLiteral("resource_categories"), categoryArray);
+    }
+    if (!request.license.trimmed().isEmpty())
+        body.insert(QStringLiteral("resource_license"), request.license.trimmed());
+    if (request.iconUploadId > 0)
+        body.insert(QStringLiteral("resource_icon_upload_id"), request.iconUploadId);
+
+    QJsonObject version;
+    version.insert(QStringLiteral("name"), request.version.name);
+    version.insert(QStringLiteral("version"), request.version.version);
+    version.insert(QStringLiteral("game_versions"), QJsonArray::fromStringList(request.version.gameVersions));
+    version.insert(QStringLiteral("loaders"), QJsonArray::fromStringList(request.version.loaders));
+    version.insert(QStringLiteral("release_type"),
+                   request.version.releaseType.isEmpty() ? QStringLiteral("release")
+                                                         : request.version.releaseType);
+    version.insert(QStringLiteral("changelog"), request.version.changelog);
+    body.insert(QStringLiteral("resource_version"), version);
+
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,
+        [onOk](const QJsonObject &root) {
+            if (onOk)
+                onOk(root.value(QStringLiteral("id")).toInt());
+        },
+        std::move(onFail));
+}
+
+void ForumContentService::addResourceVersion(
+    int resourceId, int uploadId, const ForumResourceVersionInfo &version,
+    std::function<void(const ForumResourceVersionInfo &)> onOk, FailHandler onFail)
+{
+    QJsonObject versionBody;
+    versionBody.insert(QStringLiteral("name"), version.name);
+    versionBody.insert(QStringLiteral("version"), version.version);
+    versionBody.insert(QStringLiteral("game_versions"), QJsonArray::fromStringList(version.gameVersions));
+    versionBody.insert(QStringLiteral("loaders"), QJsonArray::fromStringList(version.loaders));
+    versionBody.insert(QStringLiteral("release_type"),
+                       version.releaseType.isEmpty() ? QStringLiteral("release") : version.releaseType);
+    versionBody.insert(QStringLiteral("changelog"), version.changelog);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("upload_id"), uploadId);
+    body.insert(QStringLiteral("version"), versionBody);
+
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("POST"),
+        QStringLiteral("/api/forum-resources/%1/versions").arg(resourceId), body,
+        [onOk](const QJsonObject &root) {
+            if (onOk)
+                onOk(parseResourceVersionInfo(root.value(QStringLiteral("version")).toObject()));
         },
         std::move(onFail));
 }
@@ -1816,6 +2218,7 @@ ForumThreadInfo ForumContentService::parseThreadInfo(const QJsonObject &object)
     info.authorAvatar = author.value(QStringLiteral("avatar")).toString();
     info.plugin = parsePluginInfo(object.value(QStringLiteral("plugin")).toObject());
     info.schematic = parseSchematicInfo(object.value(QStringLiteral("schematic")).toObject());
+    info.resource = parseResourceInfo(object.value(QStringLiteral("resource")).toObject());
     info.tutorial = object.value(QStringLiteral("tutorial")).toBool();
     info.question = parseQuestionInfo(object.value(QStringLiteral("question")).toObject());
     info.navigation = parseNavigationInfo(object.value(QStringLiteral("navigation")).toObject());
@@ -1850,6 +2253,10 @@ ForumThreadInfo ForumContentService::parseThreadInfo(const QJsonObject &object)
     info.source.type = source.value(QStringLiteral("type")).toString();
     info.source.url = source.value(QStringLiteral("url")).toString();
     info.source.note = source.value(QStringLiteral("note")).toString();
+    // 作品合集：只有进了合集的帖子才带 collection 对象
+    const QJsonObject collection = object.value(QStringLiteral("collection")).toObject();
+    info.collectionId = collection.value(QStringLiteral("id")).toInt();
+    info.collectionTitle = collection.value(QStringLiteral("title")).toString();
     // 转载认领：只有转载帖的详情接口才带 claim（列表接口不带）
     const QJsonObject claimObject = object.value(QStringLiteral("claim")).toObject();
     if (!claimObject.isEmpty())
@@ -1910,6 +2317,23 @@ ForumNavigationInfo ForumContentService::parseNavigationInfo(const QJsonObject &
     navigation.kind = object.value(QStringLiteral("kind")).toString();
     navigation.url = object.value(QStringLiteral("url")).toString();
     return navigation;
+}
+
+ForumCollectionInfo ForumContentService::parseCollectionInfo(const QJsonObject &object)
+{
+    ForumCollectionInfo collection;
+    collection.id = object.value(QStringLiteral("id")).toInt();
+    collection.title = object.value(QStringLiteral("title")).toString();
+    collection.summary = object.value(QStringLiteral("summary")).toString();
+    collection.threadCount = object.value(QStringLiteral("thread_count")).toInt();
+    collection.createdAt = static_cast<qint64>(object.value(QStringLiteral("created_at")).toDouble());
+    collection.updatedAt = static_cast<qint64>(object.value(QStringLiteral("updated_at")).toDouble());
+    const QJsonObject cover = object.value(QStringLiteral("cover")).toObject();
+    collection.cover.url = cover.value(QStringLiteral("url")).toString();
+    collection.cover.thumb = cover.value(QStringLiteral("thumb")).toString();
+    collection.cover.cdn = cover.value(QStringLiteral("cdn")).toString();
+    collection.author = parseAuthor(object.value(QStringLiteral("author")).toObject());
+    return collection;
 }
 
 ForumAttachmentInfo ForumContentService::parseAttachmentInfo(const QJsonObject &object)
@@ -1979,6 +2403,64 @@ QVector<ForumSchematicFileInfo> ForumContentService::parseSchematicFiles(const Q
             files.append(file);
     }
     return files;
+}
+
+ForumResourceVersionInfo ForumContentService::parseResourceVersionInfo(const QJsonObject &object)
+{
+    ForumResourceVersionInfo version;
+    version.id = object.value(QStringLiteral("id")).toInt();
+    version.uploadId = static_cast<qint64>(object.value(QStringLiteral("upload_id")).toDouble());
+    version.name = object.value(QStringLiteral("name")).toString();
+    version.version = object.value(QStringLiteral("version")).toString();
+    version.gameVersions = parseTags(object.value(QStringLiteral("game_versions")));
+    version.loaders = parseTags(object.value(QStringLiteral("loaders")));
+    const QString releaseType = object.value(QStringLiteral("release_type")).toString();
+    if (!releaseType.isEmpty())
+        version.releaseType = releaseType;
+    version.changelog = object.value(QStringLiteral("changelog")).toString();
+    version.fileName = object.value(QStringLiteral("file_name")).toString();
+    version.fileSize = static_cast<qint64>(object.value(QStringLiteral("file_size")).toDouble());
+    version.fileHash = object.value(QStringLiteral("file_hash")).toString();
+    version.downloads = object.value(QStringLiteral("downloads")).toInt();
+    version.createdAt = static_cast<qint64>(object.value(QStringLiteral("created_at")).toDouble());
+    version.downloadUrl = object.value(QStringLiteral("download_url")).toString();
+    return version;
+}
+
+ForumResourceInfo ForumContentService::parseResourceInfo(const QJsonObject &object)
+{
+    ForumResourceInfo resource;
+    resource.id = object.value(QStringLiteral("id")).toInt();
+    resource.threadId = object.value(QStringLiteral("thread_id")).toInt();
+    resource.kind = object.value(QStringLiteral("kind")).toString();
+    resource.name = object.value(QStringLiteral("name")).toString();
+    resource.summary = object.value(QStringLiteral("summary")).toString();
+    resource.description = object.value(QStringLiteral("description")).toString();
+    resource.categories = parseTags(object.value(QStringLiteral("categories")));
+    resource.license = object.value(QStringLiteral("license")).toString();
+    resource.icon = object.value(QStringLiteral("icon")).toString();
+    resource.gallery = parseTags(object.value(QStringLiteral("gallery")));
+    resource.links = parseResourceLinks(object.value(QStringLiteral("links")));
+    resource.downloads = static_cast<qint64>(object.value(QStringLiteral("downloads")).toDouble());
+    resource.versionCount = object.value(QStringLiteral("version_count")).toInt();
+    resource.createdAt = static_cast<qint64>(object.value(QStringLiteral("created_at")).toDouble());
+    resource.threadTitle = object.value(QStringLiteral("title")).toString();
+    resource.author = parseAuthor(object.value(QStringLiteral("author")).toObject());
+    if (object.contains(QStringLiteral("latest_version")))
+        resource.latestVersion =
+            parseResourceVersionInfo(object.value(QStringLiteral("latest_version")).toObject());
+    const QJsonArray versions = object.value(QStringLiteral("versions")).toArray();
+    for (const QJsonValue &entry : versions)
+    {
+        const ForumResourceVersionInfo version = parseResourceVersionInfo(entry.toObject());
+        if (version.isValid())
+            resource.versions.append(version);
+    }
+    if (resource.versions.isEmpty() && resource.latestVersion.isValid())
+        resource.versions.append(resource.latestVersion);
+    if (resource.versionCount <= 0)
+        resource.versionCount = resource.versions.size();
+    return resource;
 }
 
 ForumPost ForumContentService::parsePost(const QJsonObject &object)
@@ -2060,3 +2542,113 @@ ForumUser ForumContentService::parseAuthor(const QJsonObject &author)
     user.createdAt = joined;
     return user;
 }
+
+// ────────────────────────────────────────────────────────────── 论坛资源 → 在线资源
+
+ModInfo forumResourceToModInfo(const ForumResourceInfo &resource, bool withVersions)
+{
+    ModInfo info;
+    if (!resource.isValid())
+        return info;
+
+    const auto absolute = [](const QString &path) {
+        return path.isEmpty() ? QString() : ForumAccountService::instance()->absoluteUrl(path);
+    };
+
+    info.id = QString::number(resource.id);
+    info.name = resource.name.isEmpty() ? resource.threadTitle : resource.name;
+    info.description = resource.summary;
+    if (!resource.description.isEmpty())
+    {
+        // 正文是 Markdown，详情页的「详细信息」按 HTML 显示，和 Modrinth 的 body 同一处理
+        QTextDocument document;
+        document.setMarkdown(resource.description);
+        info.detailedDescription = document.toHtml();
+    }
+    info.author = resource.author.displayName.isEmpty() ? resource.author.username
+                                                        : resource.author.displayName;
+    info.iconUrl = absolute(resource.icon);
+    info.pageUrl = absolute(QStringLiteral("/thread.html?id=%1").arg(resource.threadId));
+    info.source = QStringLiteral("blockbox");
+    info.contentKind = resource.kind;
+    info.categories = resource.categories;
+    info.downloadCount = resource.downloads;
+    info.projectStatus = QStringLiteral("approved");
+    if (resource.createdAt > 0)
+    {
+        const QDateTime published = QDateTime::fromSecsSinceEpoch(resource.createdAt);
+        info.datePublished = published;
+        info.dateModified = published;
+    }
+
+    // 画廊 = 详情页的截图轮播；封面优先用第一张展示图
+    for (const QString &url : resource.gallery)
+    {
+        ModScreenshot shot;
+        shot.url = absolute(url);
+        if (!shot.url.isEmpty())
+            info.screenshots.append(shot);
+    }
+    info.coverUrl = info.screenshots.isEmpty() ? info.iconUrl
+                                               : info.screenshots.first().url;
+
+    for (const ForumResourceLink &link : resource.links)
+        info.externalLinks.append({link.label, link.url});
+
+    const ForumResourceVersionInfo latest = resource.latestVersion.isValid()
+                                                ? resource.latestVersion
+                                                : (resource.versions.isEmpty()
+                                                       ? ForumResourceVersionInfo()
+                                                       : resource.versions.first());
+    if (latest.isValid())
+    {
+        info.latestVersion = latest.name.isEmpty() ? latest.version : latest.name;
+        info.gameVersions = latest.gameVersions;
+        info.loaders = latest.loaders;
+        info.downloadUrl = absolute(latest.downloadUrl);
+    }
+
+    // 左侧版本 / 加载器筛选要覆盖全部版本（和 Modrinth 项目字段的口径一致），
+    // 列表接口只带最新版，详情接口带全部版本时再并一次
+    for (const ForumResourceVersionInfo &version : resource.versions)
+    {
+        for (const QString &gameVersion : version.gameVersions)
+        {
+            if (!info.gameVersions.contains(gameVersion))
+                info.gameVersions.append(gameVersion);
+        }
+        for (const QString &loader : version.loaders)
+        {
+            if (!info.loaders.contains(loader))
+                info.loaders.append(loader);
+        }
+    }
+
+    if (withVersions)
+    {
+        for (const ForumResourceVersionInfo &version : resource.versions)
+        {
+            ModVersionFile file;
+            file.version = version.name.isEmpty() ? version.version : version.name;
+            if (file.version.isEmpty())
+                file.version = version.fileName;
+            file.gameVersions = version.gameVersions;
+            file.loaders = version.loaders;
+            file.downloadUrl = absolute(version.downloadUrl);
+            file.fileName = version.fileName;
+            file.datePublished = version.createdAt > 0
+                                     ? QDateTime::fromSecsSinceEpoch(version.createdAt)
+                                     : QDateTime();
+            file.fileSize = version.fileSize;
+            file.releaseType = version.releaseType.isEmpty()
+                                   ? QStringLiteral("release")
+                                   : version.releaseType;
+            file.projectId = info.id;
+            if (file.version.isEmpty() && file.downloadUrl.isEmpty())
+                continue;
+            info.versionFiles.append(file);
+        }
+    }
+    return info;
+}
+

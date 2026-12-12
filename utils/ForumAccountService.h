@@ -150,6 +150,21 @@ public:
     /** 是否正在等待浏览器完成授权 */
     bool oauthLoginBusy() const { return m_oauthBusy; }
 
+    /**
+     * @brief 现在等着的这次授权，是从上次进程被系统回收前接过来的
+     *
+     * 安卓上切成浏览器 / 微信去授权的这几分钟里，方块盒子的进程经常被系统回收。
+     * 设备码和到期时间都会存到本地，重开软件后接着等：在微信里点过的授权不会白费，
+     * 回来一两秒就自动登上了。这种情况下界面要保留等待态，别当成「用户已放弃」。
+     */
+    bool oauthResumedFromDisk() const { return m_oauthResumed; }
+
+    /** 正在等的第三方方式 id（wechat / qq / github / web…，空 = 没在等） */
+    QString pendingOAuthProvider() const { return m_oauthProvider; }
+
+    /** 那次授权页的地址（界面「重新打开浏览器」用，重开软件后也认得） */
+    QString pendingOAuthUrl() const { return m_oauthVerificationUrl; }
+
     // ── 第三方账号绑定（账号设置里绑定 / 解绑 GitHub、LittleSkin、微信等） ──
 
     /** 拉取当前账号已绑定的第三方账号清单（进入账号设置时调用） */
@@ -224,10 +239,10 @@ public:
     /** 拉取当前账号资料（进入页面 / 点刷新时调用） */
     void refreshProfile();
 
-    /** 把入站答题通过成绩上报到论坛，记到当前账号上（发帖 / 评论资格跟着账号走） */
+    /** 把入站答题通过成绩上报到论坛，记到当前账号上（点亮答题勋章，不再影响发帖资格） */
     void reportQuizPass(int score);
 
-    /** 是否已通过入站答题：账号有记录、或本机通过（上报成功前）都算通过 */
+    /** 是否已通过入站答题（答题成绩仍会记在账号上，只用于勋章展示） */
     bool hasPassedQuiz() const;
 
     // ── 人机验证（滑块拼图） ──
@@ -498,6 +513,24 @@ private:
     /** 停掉设备码轮询并清掉本次登录状态 */
     void stopOAuthPolling();
 
+    /**
+     * @brief 记下这次设备码流程的参数，并立刻写进本地
+     *
+     * 手机端点开浏览器 / 微信之后，进程随时可能被系统回收；设备码只存内存的话，
+     * 用户回来时软件是个全新的进程，那次授权就随进程一起没了。
+     */
+    void rememberDeviceCode(const QString &provider, const QString &deviceCode,
+                            const QString &verificationUrl, int intervalMs, int expiresInSeconds);
+
+    /** 把等待中的设备码流程写进本地（换进程还能接着等） */
+    void persistPendingOAuth();
+
+    /** 抹掉本地那次等待（取消 / 成功 / 失败 / 过期时调） */
+    void clearPendingOAuth();
+
+    /** 启动时把上次没等到的设备码流程接回来，接着轮询 */
+    void restorePendingOAuth();
+
     /** 设备码流程失败收尾：按这次是登录还是绑定，把失败发到对应的信号上 */
     void failOAuth(const QString &message);
 
@@ -530,10 +563,13 @@ private:
     QTimer *m_oauthTimer = nullptr;    int m_oauthGeneration = 0;
     QString m_oauthProvider;
     QString m_oauthDeviceCode;
+    QString m_oauthVerificationUrl;    ///< 授权页地址（重开软件后给「重新打开浏览器」用）
+    qint64 m_oauthExpiresAtMs = 0;     ///< 设备码到期时间（毫秒级时间戳）
     int m_oauthIntervalMs = 3000;
     int m_oauthRemainingPolls = 0;
     bool m_oauthBusy = false;
     bool m_oauthBindMode = false;   ///< true = 这次设备码流程是「绑定」而不是登录
+    bool m_oauthResumed = false;    ///< 这次等待是从上次进程里接过来的
     int m_oauthNetworkRetries = 0;
 
     // 手机扫码登录（电脑端等手机扫 / 手机端扫完确认）

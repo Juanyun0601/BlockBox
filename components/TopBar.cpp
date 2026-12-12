@@ -65,7 +65,11 @@ void TopBar::initUI()
 
     this->setFixedHeight(56);
 
+#ifndef Q_OS_ANDROID
+    // 安卓端没有「最小化 / 最大化 / 关闭」这回事（退出走系统返回键与手势），
+    // 按钮连创建都不创建，顶栏右侧自然也不会留出空位；桌面端与鸿蒙保持原样。
     initWindowControls();
+#endif
 
     // ---- Left section: function buttons (inside func card) ----
     m_backButton = new QPushButton();
@@ -156,7 +160,9 @@ void TopBar::initUI()
     m_topLayout->addWidget(m_gameCard);
 
     // Window controls card (far right)
-    m_topLayout->addWidget(m_windowControlCard);
+    // 安卓端 createWindowControlCard() 返回空，直接跳过（不留空位、不建按钮）
+    if (m_windowControlCard)
+        m_topLayout->addWidget(m_windowControlCard);
 
     // Load search icon into the title card
     {
@@ -192,9 +198,13 @@ void TopBar::initUI()
     connect(m_forumNotifyBtn, &QPushButton::clicked, this, &TopBar::forumNotificationsClicked);
     connect(m_forumChatBtn, &QPushButton::clicked, this, &TopBar::forumChatClicked);
 
-    connect(m_minimizeBtn, &QPushButton::clicked, this, &TopBar::minimizeWindowRequested);
-    connect(m_maximizeBtn, &QPushButton::clicked, this, &TopBar::maximizeWindowRequested);
-    connect(m_closeBtn, &QPushButton::clicked, this, &TopBar::closeWindowRequested);
+    // 安卓端这三枚按钮不存在，指针为空时直接跳过
+    if (m_minimizeBtn)
+        connect(m_minimizeBtn, &QPushButton::clicked, this, &TopBar::minimizeWindowRequested);
+    if (m_maximizeBtn)
+        connect(m_maximizeBtn, &QPushButton::clicked, this, &TopBar::maximizeWindowRequested);
+    if (m_closeBtn)
+        connect(m_closeBtn, &QPushButton::clicked, this, &TopBar::closeWindowRequested);
 
     // Refresh icons when theme text color changes
     connect(ThemeManager::instance(), &ThemeManager::textColorChanged, this, [this]() {
@@ -219,10 +229,13 @@ void TopBar::initUI()
         m_forumNotifyBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/topbar_notify.svg"));
         m_forumChatBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/topbar_chat.svg"));
 
-        // 窗口控制按钮图标也需要随主题刷新
-        m_minimizeBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/window_minimize.svg"));
-        m_maximizeBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/window_maximize.svg"));
-        m_closeBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/window_close.svg"));
+        // 窗口控制按钮图标也需要随主题刷新（安卓端没有这三枚按钮）
+        if (m_minimizeBtn)
+            m_minimizeBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/window_minimize.svg"));
+        if (m_maximizeBtn)
+            m_maximizeBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/window_maximize.svg"));
+        if (m_closeBtn)
+            m_closeBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/window_close.svg"));
 
         QPixmap searchPix = ResourceManager::instance()->loadThemedIcon(ResourceManager::IconType::Search).pixmap(18, 18);
         m_searchIcon->setPixmap(searchPix);
@@ -475,6 +488,19 @@ void TopBar::setBackButtonVisible(bool visible)
         m_backButton->setVisible(visible);
 }
 
+void TopBar::triggerBack()
+{
+    // 与点返回按钮发出的信号完全一致：安卓返回手势借此走到各页面自己的返回逻辑，
+    // 而不是绕过它们直接回首页（安装页、任务页、论坛页的返回去处各不相同）
+    emit backClicked();
+}
+
+bool TopBar::hasBackHandler() const
+{
+    // 信号有没有接收者：指针式 / 字符串式连接都算在信号的方法索引上，这里一并能看到
+    return receivers(SIGNAL(backClicked())) > 0;
+}
+
 void TopBar::animateEditionSwitch(GameEdition from, GameEdition to)
 {
     Q_UNUSED(from);
@@ -683,6 +709,10 @@ QWidget* TopBar::createGameCard()
 
 QWidget* TopBar::createWindowControlCard()
 {
+#ifdef Q_OS_ANDROID
+    // 安卓端直接不建：不建卡片、不建按钮，也不给主窗口留位置
+    return nullptr;
+#else
     QWidget *card = new QWidget();
     card->setObjectName("windowControlCard");
     card->setFixedHeight(40);
@@ -696,6 +726,7 @@ QWidget* TopBar::createWindowControlCard()
     layout->addWidget(m_closeBtn);
 
     return card;
+#endif
 }
 
 void TopBar::initWindowControls()
@@ -784,6 +815,13 @@ void TopBar::setBedrockInstanceName(const QString &name)
         updateGameCardForEdition();
 }
 
+void TopBar::setRustInstanceName(const QString &name)
+{
+    m_rustInstanceName = name;
+    if (m_edition == GameEdition::Rust)
+        updateGameCardForEdition();
+}
+
 void TopBar::updateGameCardForEdition()
 {
     if (!m_gameCard)
@@ -791,17 +829,32 @@ void TopBar::updateGameCardForEdition()
 
     const bool java = (m_edition == GameEdition::Java);
     const bool bedrock = (m_edition == GameEdition::Bedrock);
+    const bool rust = (m_edition == GameEdition::Rust);
 
     if (m_instanceSelectBtn) {
-        m_instanceSelectBtn->setVisible(java || bedrock);
-        m_instanceSelectBtn->setToolTip(java ? tr("选择实例") : tr("选择基岩版实例"));
+        m_instanceSelectBtn->setVisible(java || bedrock || rust);
+        m_instanceSelectBtn->setToolTip(java ? tr("选择实例")
+                                             : (bedrock ? tr("选择基岩版实例")
+                                                        : tr("选择 Rust 版实例")));
     }
     if (m_instanceSettingsBtn) {
-        m_instanceSettingsBtn->setVisible(java || bedrock);
-        m_instanceSettingsBtn->setToolTip(java ? tr("实例设置") : tr("基岩版实例设置"));
+        m_instanceSettingsBtn->setVisible(java || bedrock || rust);
+        m_instanceSettingsBtn->setToolTip(java ? tr("实例设置")
+                                               : (bedrock ? tr("基岩版实例设置")
+                                                          : tr("Rust 版实例设置")));
     }
     if (m_launchGameBtn)
-        m_launchGameBtn->setVisible(java || bedrock);
+        m_launchGameBtn->setVisible(java || bedrock || rust);
+
+    if (m_instanceAssistantBtn) {
+#ifdef PLATFORM_ANDROID
+        // 安卓：入口在游戏内悬浮图标上（见 MainWindow 中的 GameFloatingIcon）
+        m_instanceAssistantBtn->setVisible(false);
+#else
+        // Java 版助手入口已挪到底部「启动游戏」任务卡上；基岩版没有启动任务卡，顶栏保留
+        m_instanceAssistantBtn->setVisible(bedrock);
+#endif
+    }
 
     if (java) {
         if (m_instanceNameLabel) {
@@ -816,9 +869,9 @@ void TopBar::updateGameCardForEdition()
             m_instanceNameLabel->setToolTip(text);
         }
     } else {
-        // Rust 版：实验性预览，没有可管理的实例
+        // Rust 版：显示当前激活的 Rust 实例名，没有实例时退回版本名
         if (m_instanceNameLabel) {
-            const QString text = tr("Rust 版（实验性预览）");
+            const QString text = m_rustInstanceName.isEmpty() ? tr("Rust 版") : m_rustInstanceName;
             m_instanceNameLabel->setText(text);
             m_instanceNameLabel->setToolTip(text);
         }
@@ -1136,15 +1189,10 @@ void TopBar::setAccountCardVisible(bool visible)
 
 void TopBar::setWindowControlCardVisible(bool visible)
 {
+    // 安卓端压根没建这张卡片（见 createWindowControlCard），各页面的调用在这里
+    // 自然变成空操作，不会再出现「某个页面又把按钮请回来」的情况
     if (!m_windowControlCard) return;
-#ifdef Q_OS_ANDROID
-    // 触屏没有最小化/最大化/关闭的概念（退出走系统返回/手势），手机端
-    // 无论页面怎么要求都不显示窗口控制按钮
-    Q_UNUSED(visible);
-    m_windowControlCard->hide();
-#else
     m_windowControlCard->setVisible(visible);
-#endif
 }
 
 void TopBar::setForumCardVisible(bool visible)

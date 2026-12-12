@@ -147,8 +147,11 @@ Skin3DWidget::Skin3DWidget(QWidget* parent)
   // 请求 OpenGL 3.3 Core Profile（桌面）；移动端只有 OpenGL ES，请求 3.3 Core
   // 会让 EGL 直接失败（EGL_BAD_MATCH），表现为 3D 预览空白 + 日志刷爆
   // "QOpenGLWidget: Failed to create context"，所以手机上改要 GLES 3.0。
+  // 注意：GlslCompat.h 无论桌面还是移动端都会定义 BLOCKBOX_GLES（桌面定义为 0），
+  // 这里必须判断宏的「值」，用 defined(...) 会让桌面端也去要 GLES 上下文、
+  // 在 Windows 上直接拿不到上下文（皮肤 3D 预览整片空白）。
   QSurfaceFormat fmt;
-#if defined(BLOCKBOX_GLES)
+#if BLOCKBOX_GLES
   fmt.setRenderableType(QSurfaceFormat::OpenGLES);
   fmt.setVersion(3, 0);
   fmt.setProfile(QSurfaceFormat::NoProfile);

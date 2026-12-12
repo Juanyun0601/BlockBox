@@ -65,8 +65,71 @@ QString metaFile();
 /** 下载临时目录 */
 QString downloadsRoot();
 
+// ── 实例内的常用目录（全部落在 HORIZON_HOME 下）──
+
+/** 存档目录：<实例>/saves */
+QString savesDir(const QString &instanceId);
+
+/** 日志目录：<实例>/logs */
+QString logsDir(const QString &instanceId);
+
+/** 崩溃报告目录：<实例>/crash-reports */
+QString crashReportsDir(const QString &instanceId);
+
+/** 资源包目录：<实例>/resourcepacks */
+QString resourcePacksDir(const QString &instanceId);
+
+/** 光影包目录：<实例>/shaderpacks */
+QString shaderPacksDir(const QString &instanceId);
+
+/** 数据包目录：<实例>/datapacks */
+QString datapacksDir(const QString &instanceId);
+
+/** 模组目录：<实例>/mods（Horizon 模组与 Java mod 不通用） */
+QString modsDir(const QString &instanceId);
+
+/** 方块盒子给实例做的本地备份：<实例>/backups */
+QString backupsDir(const QString &instanceId);
+
+/** 官方镜像根地址（默认 https://dl.playhorizon.dev，可在设置里改） */
+QString mirrorBase();
+
+/** 方块盒子自己的 Horizon 镜像根地址（CDN；默认开启） */
+QString blockboxMirrorBase();
+
+/** 是否优先尝试方块盒子镜像（设置项 horizon/useBlockboxMirror，默认开启） */
+bool useBlockboxMirror();
+
+/**
+ * @brief 给一个官方/上游文件地址生成下载候选列表
+ *
+ * 方块盒子镜像沿用官方目录结构（objects/<sha>、<版本>/<文件>），
+ * 镜像地址在前、原地址在后；不是 Horizon 源的文件原样返回。
+ */
+QStringList downloadCandidates(const QString &url);
+
+/** 官方目录 / 版本清单地址（跟随镜像设置） */
+QString catalogUrl();
+QString releasesJsonUrl();
+QString releasesPageUrl();
+
+/** 版本目录候选：方块盒子镜像优先，官方地址兜底 */
+QStringList catalogUrls();
+
 /** 启动器可执行文件（找不到时返回默认位置，不保证存在） */
 QString launcherExe();
+
+/**
+ * @brief 某个版本的游戏客户端（horizon-client）
+ *
+ * 官方 `play` 启动时用的就是它。离线 / 第三方账户要绕开官方的正版校验，
+ * 方块盒子会直接拉起这个客户端并自己递一份会话文件过去。
+ * @return 首选路径（Windows 上带 .exe）；macOS 的应用包内路径也算候选
+ */
+QString clientExe(const QString &tag);
+
+/** 方块盒子自己生成的会话文件目录：<数据目录>/horizon/sessions */
+QString sessionsDir();
 
 /** 某个版本 tag 的目录 */
 QString versionDir(const QString &tag);

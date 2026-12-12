@@ -60,6 +60,7 @@ QString taskTypeDisplayName(TaskType type)
     case TaskType::InstanceInstall:   return QObject::tr("安装新实例");
     case TaskType::LoaderInstall:     return QObject::tr("安装加载器");
     case TaskType::ContentDownload:   return QObject::tr("资源下载");
+    case TaskType::ModpackInstall:    return QObject::tr("安装整合包");
     case TaskType::JavaDownload:      return QObject::tr("下载 Java");
     case TaskType::LanTransfer:       return QObject::tr("局域网传输");
     case TaskType::ChatP2P:           return QObject::tr("聊天直传");
@@ -67,6 +68,7 @@ QString taskTypeDisplayName(TaskType type)
     case TaskType::SystemTool:        return QObject::tr("系统组件");
     case TaskType::DirectDownload:    return QObject::tr("直链下载");
     case TaskType::RuntimeDependency: return QObject::tr("运行依赖");
+    case TaskType::RustInstall:       return QObject::tr("安装 Rust 版实例");
     case TaskType::Generic:           break;
     }
     return QObject::tr("下载任务");
@@ -79,10 +81,7 @@ QString DownloadTaskManager::addTask(const QString &instanceName, const QString 
 
 QString DownloadTaskManager::addTaskWithType(const QString &instanceName, const QString &instancePath, const QString &mcVersion, const QStringList &loaders, TaskType type)
 {
-    QString taskId = generateTaskId();
-    
     DownloadTask task;
-    task.taskId = taskId;
     task.instanceName = instanceName;
     task.instancePath = instancePath;
     task.mcVersion = mcVersion;
@@ -95,14 +94,60 @@ QString DownloadTaskManager::addTaskWithType(const QString &instanceName, const 
     task.totalStages = 7;
     task.maxRetries = 3;
     task.startTime = QDateTime::currentSecsSinceEpoch();
-    
+
+    return registerTask(task);
+}
+
+QString DownloadTaskManager::addContentTask(const QString &instanceName, const QString &instancePath,
+                                            const QString &contentLabel, const QString &contentName,
+                                            const QString &fileName)
+{
+    DownloadTask task;
+    task.instanceName = instanceName;
+    task.instancePath = instancePath;
+    task.type = TaskType::ContentDownload;
+    task.contentLabel = contentLabel;
+    task.contentName = contentName;
+    task.currentFile = fileName;
+    task.progress = 0;
+    task.status = DownloadTaskStatus::Downloading;
+    if (contentLabel.isEmpty())
+    {
+        task.statusMessage = contentName.isEmpty()
+                                 ? tr("下载资源")
+                                 : tr("下载资源：%1").arg(contentName);
+    }
+    else
+    {
+        task.statusMessage = contentName.isEmpty()
+                                 ? tr("下载%1").arg(contentLabel)
+                                 : tr("下载%1：%2").arg(contentLabel, contentName);
+    }
+    task.currentStep = task.statusMessage;
+    task.stage = DownloadStage::ManifestFetch;
+    // 资源任务只有「下载文件 → 完成」两步，与实例安装的 7 个阶段无关
+    task.totalStages = 2;
+    task.maxRetries = 3;
+    task.startTime = QDateTime::currentSecsSinceEpoch();
+
+    return registerTask(task);
+}
+
+QString DownloadTaskManager::registerTask(DownloadTask &task)
+{
+    if (task.taskId.isEmpty())
+    {
+        task.taskId = generateTaskId();
+    }
+
+    const QString taskId = task.taskId;
     {
         QMutexLocker locker(&m_tasksMutex);
         m_tasks[taskId] = task;
     }
     emit taskAdded(taskId);
     emitActiveTaskCountChanged();
-    
+
     return taskId;
 }
 
@@ -194,6 +239,33 @@ void DownloadTaskManager::updateTaskStep(const QString &taskId, const QString &s
     
     DownloadTask &task = m_tasks[taskId];
     task.currentStep = step;
+}
+
+void DownloadTaskManager::updateTaskMeta(const QString &taskId, const QString &mcVersion,
+                                        const QStringList &loaders, const QString &instancePath)
+{
+    double progress = 0.0;
+    {
+        QMutexLocker locker(&m_tasksMutex);
+        if (!m_tasks.contains(taskId)) {
+            return;
+        }
+
+        DownloadTask &task = m_tasks[taskId];
+        if (!mcVersion.isEmpty()) {
+            task.mcVersion = mcVersion;
+        }
+        if (!loaders.isEmpty()) {
+            task.loaders = loaders;
+        }
+        if (!instancePath.isEmpty()) {
+            task.instancePath = instancePath;
+        }
+        progress = task.progressDouble;
+    }
+
+    // 复用进度信号让打开着的详情页 / 任务卡片重新读一遍任务（那里顺手刷新元信息）
+    emit taskProgressUpdated(taskId, progress);
 }
 
 void DownloadTaskManager::updateTaskSpeed(const QString &taskId, qint64 speed)

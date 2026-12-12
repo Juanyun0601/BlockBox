@@ -1,6 +1,6 @@
 /**
  * @file   OnboardingWizard.h
- * @brief  新手引导页面声明（首次运行配置：语言 → [下载源] → 引导方式 → 账户/导入 → Java → 文件夹 → 样式 → 登录账户）
+ * @brief  新手引导页面声明（首次运行配置：语言 → 使用协议 → [下载源] → 引导方式 → 账户/导入 → Java → 文件夹 → 样式 → 登录账户）
  * @author BlockBox Team
  * @date   2026-08-13
  */
@@ -26,19 +26,23 @@ class QStackedWidget;
 class QWidget;
 class QLineEdit;
 class QFrame;
+class QCheckBox;
+class QComboBox;
 class QHBoxLayout;
 class QTimer;
 class ForumAccountService;
 struct LauncherDetect;
 
 /**
- * @brief 首次运行新手引导（整页，占满主窗口内容区）：语言设置 → 引导方式 → 账户/导入 → Java → 实例文件夹 → 样式 → 登录账户
+ * @brief 首次运行新手引导（整页，占满主窗口内容区）：语言设置 → 使用协议 → 引导方式 → 账户/导入 → Java → 实例文件夹 → 样式 → 登录账户
  *
  * 作为一个独立页面放进 MainWindow 的页面栈（PageIndex::OnboardingPage），
  * 进入时隐藏侧边栏，顶部品牌 + 步骤条 + 底部导航铺满内容区。
  * 完成或跳过后写入 SettingsManager 的 onboarding/completed 标记，并发出 finished()，
  * 由主窗口决定回到首页还是设置页。
  * 第 1 步语言设置为多语言页面（用户在选定语言前需看到多语言提示）。
+ * 语言之后是「使用协议」步骤：未勾选同意时「下一步」不可用、也隐藏「跳过引导」，
+ * 用户无法绕开协议直接进完成页（替代以前启动时单独弹出的协议确认窗）。
  * 下载源联动：选择非中文（English / Español）时自动切到官方源；
  * 选择繁體中文时，引导中会新增一步「下载源选择」由用户自行决定。
  * 登录步骤在样式之后：左栏扫码、右栏登录卡（登录 / 注册 / 找回密码），
@@ -70,6 +74,8 @@ signals:
 
 private slots:
     void onPickLanguage(int index);
+    /// 「使用协议」步骤：勾选后立刻记下同意状态并放行下一步
+    void onAgreementToggled(bool checked);
     void onMethodPicked(int method);
     void onPickDownloadSource(int index);
     void onNextClicked();
@@ -113,7 +119,7 @@ private slots:
     /// 二维码过期 / 申请失败时的过期态：给出刷新入口
     void showLoginQrFailure(const QString &detail);
 
-    // Step3 Java 下载（引导页内直接下载并安装官方 Java）
+    // Step5 Java 下载（引导页内直接下载并安装官方 Java）
     void onJavaVersionListFetched(const QVector<JavaBinaryInfo> &binaries);
     void onJavaFetchError(const QString &error);
     void onJavaDownloadProgress(const QString &fileName, int percent);
@@ -126,6 +132,7 @@ private:
     void initUI();
     void buildStepper(QWidget *parent);
     void buildStep0();
+    void buildStepAgreement();
     void buildStepDlSource();
     void buildStep1();
     void buildStep2Import();
@@ -133,6 +140,8 @@ private:
     void buildStep3();
     void buildStep4();
     void buildStep5();
+    /// 安卓专属：安装图形层（窗口层 + GL 翻译层 + LWJGL 原生库）
+    void buildStepGraphics();
     void buildStepLogin();
     void buildDonePage();
     QWidget *buildFooter(QWidget *parent);
@@ -142,15 +151,23 @@ private:
 protected:
     void resizeEvent(QResizeEvent *event) override;
 
-    /** 显示逻辑步骤：0=语言 1=引导方式 2=导入/账户 3=Java 4=文件夹 5=样式 6=完成；
-     *  导入方式跳过 Java(3)/文件夹(4)：0=语言 1=引导方式 2=导入 3=样式 4=完成；
-     *  选择繁體中文时在语言之后插入下载源步骤（各流程逻辑步骤整体 +1）。 */
+    /** 显示逻辑步骤：0=语言 1=使用协议 2=引导方式 3=导入/账户 4=Java 5=文件夹 6=样式 7=完成；
+     *  导入方式跳过 Java(4)/文件夹(5)：0=语言 1=使用协议 2=导入 3=样式 4=完成；
+     *  选择繁體中文时在协议之后插入下载源步骤（各流程逻辑步骤整体 +1）。 */
     void showStep(int logicalStep);
     /** 由逻辑步骤映射到 stack 索引 */
     int stackIndexForStep(int logicalStep) const;
-    /** 完成页逻辑步骤（导入=5/6，手动=7/8，繁体中文多一步下载源） */
+    /** 这次引导里有没有「安装图形层」这一步（仅安卓有） */
+    bool hasGraphicsStep() const { return m_graphicsPage != nullptr; }
+    /** 重新检测图形层，刷新引导页上的状态 / 按钮文字 */
+    void refreshOnboardingGraphics();
+    /** 「安装 / 准备图形层」按钮：能下载就下载，不能就地把内置图形层加载校验一遍 */
+    void installOnboardingGraphics();
+    /** 「引导方式」所在的逻辑步骤（繁體中文多一步下载源时整体后移一位） */
+    int guideStep() const;
+    /** 完成页逻辑步骤（导入=6/7，手动=8/9，繁体中文多一步下载源） */
     int doneStep() const;
-    /** 步骤条进度（导入方式只计 5 步，跳过的步骤不计入） */
+    /** 步骤条进度（导入方式跳过 Java / 文件夹，只计可见步骤） */
     int stepperProgress() const;
     void goDone();
     void updateFooterState();
@@ -202,14 +219,14 @@ protected:
 
     // 步骤条
     QWidget *m_stepperWidget = nullptr;
-    QList<QWidget *> m_stepNodes;     ///< 8 个步骤节点（导入方式隐藏 Java/文件夹，非繁体隐藏下载源，剩 5/7 个）
-    QList<QLabel *> m_stepDots;       ///< 7 个步骤圆点
-    QList<QLabel *> m_stepLabels;     ///< 7 个步骤文字
-    QList<QFrame *> m_stepLines;      ///< 6 条连接线
+    QList<QWidget *> m_stepNodes;     ///< 9 个步骤节点（导入方式隐藏 Java/文件夹，非繁体隐藏下载源，剩 6/8 个）
+    QList<QLabel *> m_stepDots;       ///< 9 个步骤圆点
+    QList<QLabel *> m_stepLabels;     ///< 9 个步骤文字
+    QList<QFrame *> m_stepLines;      ///< 8 条连接线
 
     // 内容
     QStackedWidget *m_stack = nullptr;
-    QList<QWidget *> m_pages;         ///< stack 页面：0 语言 1 下载源 2 引导 3 导入 4 账户 5 Java 6 文件夹 7 样式 8 登录 9 完成
+    QList<QWidget *> m_pages;         ///< stack 页面：0 语言 1 使用协议 2 下载源 3 引导 4 导入 5 账户 6 Java 7 文件夹 8 样式 9 登录 10 完成
 
     // 底部
     QLabel *m_footerHint = nullptr;
@@ -224,11 +241,14 @@ protected:
     int m_languagePackLangIndex = -1;
     void startLanguagePackDownload(int langIndex);
 
-    // Step1 引导方式
+    // Step1 使用协议（未勾选同意时无法进入下一步）
+    QCheckBox *m_agreementCheck = nullptr;
+
+    // Step3 引导方式
     QWidget *m_methodCards[3] = {nullptr, nullptr, nullptr};
     QList<QLabel *> m_methodChecks;   ///< Step1 卡片右上角对勾徽章
 
-    // Step2 导入（桌面 4 张卡：PCL / HMCL / MultiMC / BakaXL；安卓 2 张卡：FCL / ZL2）
+    // Step4 导入（桌面 4 张卡：PCL / HMCL / MultiMC / BakaXL；安卓 2 张卡：FCL / ZL2）
     QList<QString> m_launcherKeys;    ///< 启动器 key（与卡片顺序一致，随平台变化）
     QList<QWidget *> m_launcherCards; ///< 启动器卡片（固定等宽）
     QHBoxLayout *m_launcherCardsLayout = nullptr; ///< 卡片行布局（用来按可用宽度算固定宽度）
@@ -237,7 +257,7 @@ protected:
     QList<QLabel *> m_launcherStatusText;     ///< 每张卡的检测摘要
     QList<QPushButton *> m_launcherImportBtn; ///< 每张卡的「导入」按钮（未检测到时置灰）
 
-    // Step2 账户
+    // Step4 账户
     QWidget *m_accountListWidget = nullptr;
     QWidget *m_addAccountPanel = nullptr;
     QWidget *m_formMicrosoft = nullptr;
@@ -245,7 +265,7 @@ protected:
     QWidget *m_formLegacy = nullptr;
     QLineEdit *m_offlineNameInput = nullptr;
 
-    // Step3 Java
+    // Step5 Java
     QWidget *m_javaListWidget = nullptr;
     QPushButton *m_scanJavaBtn = nullptr;
     QLabel *m_scanJavaText = nullptr;
@@ -256,13 +276,21 @@ protected:
     int m_javaDlMajor = 0;                   ///< 正在下载的 Java 主版本号（0=空闲）
     bool m_javaDlRetried = false;            ///< 镜像源失败后是否已回落官方源重试
 
-    // Step4 文件夹
-    QWidget *m_folderListWidget = nullptr;
-    QWidget *m_addFolderPanel = nullptr;
+    // 安卓专属：安装图形层步骤（非安卓不建这一页）
+    QWidget *m_graphicsPage = nullptr;       ///< stack 里的图形层页（非安卓为空）
+    QLabel *m_obGfxStatus = nullptr;         ///< 图形层状态文字
+    QLabel *m_obGfxDetail = nullptr;         ///< 图形层目录 / 缺哪些库
+    QLabel *m_obGfxProgress = nullptr;       ///< 安装 / 检测进度提示
+    QComboBox *m_obGfxRendererCombo = nullptr; ///< 渲染层选择（自动 / GL4ES / MobileGlues）
+    QPushButton *m_obGfxPrimaryBtn = nullptr;  ///< 安装 / 准备图形层
+    bool m_obGfxBusy = false;                ///< 正在安装或检测
+
+    // Step6 文件夹
+    QWidget *m_folderListWidget = nullptr;    QWidget *m_addFolderPanel = nullptr;
     QLineEdit *m_newFolderName = nullptr;
     QLineEdit *m_newFolderPath = nullptr;
 
-    // Step5 样式
+    // Step7 样式
     QStackedWidget *m_bgSubStack = nullptr;           ///< 背景子项（经典/纯色/图片）
     QList<QPushButton *> m_colorSwatches;             ///< 纯色预设色块
     QLabel *m_imagePreview = nullptr;                 ///< 图片模式预览

@@ -1331,6 +1331,11 @@ bool JavaScanWorker::isVersionLikeDirectory(const QString& dirName) const
 bool JavaScanWorker::validateJavaPath(const QString& path, QString& outVersion)
 {
 #if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID)
+    // 外部存储里的 JRE 加载不了（libjvm.so 被 linker namespace 拒绝），判为无效
+    if (path.startsWith(QLatin1String("/storage/")) || path.startsWith(QLatin1String("/sdcard/")))
+        return false;
+#endif
     // 鸿蒙 / 安卓不允许 exec 应用数据目录里的二进制：`java -version` 跑不通，
     // 改用和进程内 JVM 宿主一致的文件级判据，否则扫到的 JDK 会被全部误判为无效
     QString version;
@@ -1390,6 +1395,11 @@ bool JavaScanWorker::validateJavaPathDetailed(const QString& path, JavaInstallIn
     outInfo.valid = false;
 
 #if defined(HARMONY_OS) || defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID)
+    // 同 validateJavaPath：外部存储里的 JRE 无法被进程内 JVM 加载
+    if (path.startsWith(QLatin1String("/storage/")) || path.startsWith(QLatin1String("/sdcard/")))
+        return false;
+#endif
     // 同 validateJavaPath：移动端不 exec，只做文件级校验；架构按本机 CPU 给结论
     QString version;
     if (bb::harmony::ValidateJavaOnHarmony(path, &version)) {

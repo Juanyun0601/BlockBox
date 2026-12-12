@@ -128,9 +128,9 @@ components/ProgressDialog.cpp \
      components/WorldBackupDialog.cpp \
      components/WorldBackupCenterDialog.cpp \
      components/HighRiskConfirmDialog.cpp \
+     components/AiAskUserDialog.cpp \
      components/HumanCheckDialog.cpp \
      components/AppInputDialog.cpp \
-     components/AiComposeDialog.cpp \
      components/AppColorDialog.cpp \
      components/OnlineResourceDialog.cpp \
       components/ScreenshotViewer.cpp \
@@ -171,6 +171,7 @@ components/ProgressDialog.cpp \
      components/MigrationWizardDialog.cpp \
      components/NetworkCheckDialog.cpp \
      components/SourceSwitchBar.cpp \
+     components/SearchSuggestPopup.cpp \
      components/MasonryContentCard.cpp \
      components/CardSelectionOverlay.cpp \
      components/TranslateSwitchCard.cpp \
@@ -209,6 +210,8 @@ components/ProjectionBuildGuideDialog.cpp \
      utils/horizon/HorizonGameInstaller.cpp \
      utils/horizon/HorizonInstanceManager.cpp \
      utils/horizon/HorizonSession.cpp \
+     utils/horizon/HorizonInstallFlow.cpp \
+     utils/horizon/HorizonAndroidApp.cpp \
      components/UniversalDropDialog.cpp \
      pages/ShaderPackSettingsPage.cpp \
      utils/shader/ShaderPackParser.cpp \
@@ -231,6 +234,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     pages/settings/SettingsRustPage.cpp \
     pages/settings/RustInstanceSettingsPage.cpp \
      pages/settings/SettingsControlPage.cpp \
+     pages/settings/SettingsGraphicsPage.cpp \
      pages/settings/BedrockInstanceSettingsPage.cpp \
      pages/settings/SettingsAiAssistantPage.cpp \
      pages/settings/SettingsAboutPage.cpp \
@@ -275,6 +279,8 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/SettingsManager.cpp \
     utils/QuickLaunchManager.cpp \
     utils/MobileControlSettings.cpp \
+    utils/MobileGraphicsSettings.cpp \
+    utils/android/AndroidGraphicsLayer.cpp \
     utils/FclLayout.cpp \
     utils/ForumAccountService.cpp \
     utils/HomeCarouselStore.cpp \
@@ -341,6 +347,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/net/HttpMetaCache.cpp \
     utils/DownloadTaskManager.cpp \
     utils/LocalSearchProvider.cpp \
+    utils/SearchSuggestSource.cpp \
     utils/DownloadUtils.cpp \
     utils/StartupProgressWidget.cpp \
     utils/AsyncInitializer.cpp \
@@ -517,6 +524,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     pages/ForumPluginListPage.cpp \
     pages/ForumSchematicListPage.cpp \
     pages/ShimuPostDetailPage.cpp \
+    pages/ExternalSchematicDetailPage.cpp \
     pages/CommunitySkinPage.cpp \
     pages/CommunitySkinDetailPage.cpp \
     pages/MultiplayerLobbyPage.cpp \
@@ -533,6 +541,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/Lobby/LobbyShareLink.cpp \
     utils/ForumChatService.cpp \
     utils/ForumPlayerStatsService.cpp \
+    utils/ForumDraftStore.cpp \
     utils/ChatUiStore.cpp \
     utils/ChatPrefs.cpp \
     utils/ChatBookmarkStore.cpp \
@@ -542,6 +551,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/ForumImageStore.cpp \
     utils/CoverImageCache.cpp \
     components/ForumKit.cpp \
+    components/SchematicDetailShell.cpp \
     components/PlayerCountChart.cpp \
     components/ForumLinkRowsEditor.cpp \
     components/ForumTagEditor.cpp \
@@ -607,9 +617,9 @@ components/ProgressDialog.h \
        components/WorldBackupDialog.h \
        components/WorldBackupCenterDialog.h \
        components/HighRiskConfirmDialog.h \
+       components/AiAskUserDialog.h \
        components/HumanCheckDialog.h \
        components/AppInputDialog.h \
-       components/AiComposeDialog.h \
        components/AppColorDialog.h \
        components/OnlineResourceDialog.h \
       components/ScreenshotViewer.h \
@@ -653,6 +663,7 @@ components/ProgressDialog.h \
          components/MigrationWizardDialog.h \
          components/NetworkCheckDialog.h \
          components/SourceSwitchBar.h \
+         components/SearchSuggestPopup.h \
          components/MasonryContentCard.h \
              components/CardSelectionOverlay.h \
          components/TranslateSwitchCard.h \
@@ -688,6 +699,8 @@ components/ProjectionBuildGuideDialog.h \
          utils/horizon/HorizonGameInstaller.h \
          utils/horizon/HorizonInstanceManager.h \
          utils/horizon/HorizonSession.h \
+         utils/horizon/HorizonInstallFlow.h \
+         utils/horizon/HorizonAndroidApp.h \
          components/UniversalDropDialog.h \
         pages/ShaderPackSettingsPage.h \
        utils/shader/ShaderPackParser.h \
@@ -720,6 +733,8 @@ components/ProjectionBuildGuideDialog.h \
     utils/SettingsManager.h \
     utils/QuickLaunchManager.h \
     utils/MobileControlSettings.h \
+    utils/MobileGraphicsSettings.h \
+    utils/android/AndroidGraphicsLayer.h \
     utils/FclLayout.h \
     utils/ForumAccountService.h \
     utils/HomeCarouselStore.h \
@@ -780,6 +795,8 @@ components/ProjectionBuildGuideDialog.h \
     utils/VersionDownloader.h \
     utils/DownloadTaskManager.h \
     utils/LocalSearchProvider.h \
+    utils/SearchSuggestSource.h \
+    utils/SearchSuggestTypes.h \
     utils/search/SearchMatch.h \
     utils/DownloadUtils.h \
     utils/net/Task.h \
@@ -1001,6 +1018,7 @@ pages/ProjectionManagePage.h \
     pages/ForumPluginListPage.h \
     pages/ForumSchematicListPage.h \
     pages/ShimuPostDetailPage.h \
+    pages/ExternalSchematicDetailPage.h \
     pages/CommunitySkinPage.h \
     pages/CommunitySkinDetailPage.h \
     pages/SkinLibraryItem.h \
@@ -1018,6 +1036,7 @@ pages/ProjectionManagePage.h \
     utils/Lobby/LobbyShareLink.h \
     utils/ForumChatService.h \
     utils/ForumPlayerStatsService.h \
+    utils/ForumDraftStore.h \
     utils/ChatUiStore.h \
     utils/ChatPrefs.h \
     utils/ChatBookmarkStore.h \
@@ -1027,6 +1046,8 @@ pages/ProjectionManagePage.h \
     utils/ForumImageStore.h \
     utils/CoverImageCache.h \
     components/ForumKit.h \
+    components/ForumHeroFrame.h \
+    components/SchematicDetailShell.h \
     components/PlayerCountChart.h \
     components/ForumLinkRowsEditor.h \
     components/ForumTagEditor.h \
@@ -1183,6 +1204,11 @@ android: {
     # 要一块 ANativeWindow 和键鼠事件。这个桥由本工程自己实现（android/native/
     # boat_shim.c，用 NDK 编成 libboat.so），放在 APK 的 lib/<abi>/ 里才能被加载。
     BOAT_SHIM_SO = $$PWD/android/native/libboat.so
+    # 分进程游戏启动器（可执行 ELF，放在 lib/<abi>/ 里才能 exec）
+    BBEXEC_SO = $$PWD/android/native/bbexec/$${ANDROID_ABIS}/libbbexec.so
+    exists($$BBEXEC_SO) {
+        ANDROID_EXTRA_LIBS += $$BBEXEC_SO
+    }
     exists($$BOAT_SHIM_SO) {
         ANDROID_EXTRA_LIBS += $$BOAT_SHIM_SO
     } else {
@@ -1192,18 +1218,33 @@ android: {
     # ── ZL2 运行组件（GL 翻译层 / SDL3 / LWJGL 安卓原生库）──
     # 见 third_party/zalith/NOTICE.txt：取自 Zalith Launcher 2（同为 GPL-3.0）。
     # 这些库要随包进 lib/<abi>/，游戏启动时由 LWJGL / 渲染层直接加载。
-    # 显式列出来（qmake 的 files() 在部分环境里对 *.so 通配不生效，实测会静默漏掉）
-    ZL2_LIBS_DIR = $$PWD/third_party/zalith/libs
-    # 只带 GL 翻译层：SDL3 与 ZL2 自编的 liblwjgl 需要配套的 org.libsdl.app Java 胶水，
-    # 直接塞进包里会被 JNI_OnLoad 反向查找 SDLActivity 而整进程 abort（真机实测）。
-    # 等把 SDL 的 Java 层一起搬进来再启用这两组。
+    # 按 ABI 分目录（libs/<abi>/），否则 x86_64 包里会混进 arm64 的 .so。
+    ZL2_LIBS_DIR = $$PWD/third_party/zalith/libs/$${ANDROID_ABIS}
     ZL2_LIBS = \
         libng_gl4es.so \
         libgl4es_114.so \
-        libshaderconv.so
+        libshaderconv.so \
+        libopenal.so
+    # 注意：libSDL3.so 和 liblwjgl*.so 不能放进 ANDROID_EXTRA_LIBS。
+    # androiddeployqt 会把它们写进 libs.xml，Qt 启动时立刻 System.loadLibrary 一遍，
+    # 而 libSDL3.so 的 JNI_OnLoad 会去查 org.libsdl.app.SDLActivity（我们没有这个类），
+    # 直接 abort —— 真机上表现就是「白闪一下回桌面、连日志都没有」。
     for (zl2_lib, ZL2_LIBS) {
         exists($$ZL2_LIBS_DIR/$$zl2_lib) {
             ANDROID_EXTRA_LIBS += $$ZL2_LIBS_DIR/$$zl2_lib
+        }
+    }
+
+    # ── 图形层窗口层（libglfw.so）──
+    # LWJGL 的 GLFW 绑定只认这个名字。源码与鸿蒙版共用一份
+    # （harmony/glfw/src/bb_glfw.cpp，安卓后端走 ANativeWindow + libboat 自带的事件队列），
+    # 由 android/glfw/build-glfw-so.ps1 用 NDK 编出来。缺了它游戏会在建窗口那一步失败。
+    for (abi, ANDROID_ABIS) {
+        GFX_GLFW_SO = $$PWD/android/glfw/out/$$abi/libglfw.so
+        exists($$GFX_GLFW_SO) {
+            ANDROID_EXTRA_LIBS += $$GFX_GLFW_SO
+        } else {
+            warning("android/glfw/out/$$abi/libglfw.so 缺失：安卓端游戏画不出画面（先跑 android/glfw/build-glfw-so.ps1）")
         }
     }
 
@@ -1411,3 +1452,6 @@ SOURCES += \
 HEADERS += \
     utils/Saves/DataPackManager.h \
     components/DataPackManagerDialog.h
+
+
+

@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QNetworkAccessManager>
 #include <QMap>
+#include <QStringList>
 #include "../utils/mod/CurseForgeAPI.h"
 #include "../utils/mod/ModrinthAPI.h"
 #include "../components/ContentViewSwitch.h"
@@ -18,13 +19,16 @@
 #include "../components/TranslateSwitchCard.h"
 #include "../components/CardListTranslator.h"
 #include "../utils/content/ContentData.h"
+#include "../utils/horizon/HorizonModsService.h"
 #include "../utils/PageFilter.h"
 
 class BlurLoadingOverlay;
 class ContentCategoryFilterDialog;
 class MCModAPI;
 class SearchQueryResolver;
+class SearchSuggestPopup;
 class FlowLayout;
+class QTimer;
 
 struct ContentInstanceFilterData
 {
@@ -46,6 +50,11 @@ public:
     void loadInitialMods();
     void applyMCIMSetting();
     void setCurrentInstancePath(const QString &path);
+    /** Rust 版模式：搜索/安装都走官方启动器，实例下拉换成 Rust 实例 */
+    void setRustMode(bool rust);
+    bool isRustMode() const { return m_rustMode; }
+    void setRustInstanceId(const QString &id);
+    QString rustInstanceId() const { return m_rustInstanceId; }
     /** 设置搜索框文本并自动触发搜索（用于从本地搜索无结果跳转） */
     void setSearchText(const QString &text);
     QString selectedGameVersion() const;
@@ -86,6 +95,8 @@ private slots:
     void onLastPage();
     void onSearchCompleted(const ModSearchResult &result);
     void onSearchFailed(const QString &error);
+    void onRustSearchFinished(bool ok, const QVector<HorizonModItem> &items,
+                              const QString &message);
     void onCategoriesLoaded(const QList<ModCategory> &categories);
     /** 分类请求失败：弹窗开着时在弹窗栏里提示，否则走页面加载失败提示 */
     void onCategoriesFailed(const QString &error);
@@ -103,8 +114,12 @@ private:
     void initUI();
     void initAPI();
     void performSearch(bool append = false);
+    /** Rust 版：交给 Horizon 官方启动器搜索 */
+    void searchRust(const QString &keyword);
     /** 关键词可能已由中文解析成英文，这里才真正请求下载源 */
     void issueSearchRequests(const QString &keyword);
+    /** 方块盒子源：搜论坛「资源分享」里对应类型的资源帖 */
+    void searchBlockBox(const QString &keyword);
     /** 全部来源模式：两源结果齐后按名称合并同名资源并刷出卡片 */
     void flushAllSourceResults();
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -122,6 +137,8 @@ private:
     int columnCount() const;
     void showLoading(bool show);
     void setupConnections();
+    /** 卡片购物车按钮：加入 / 移出购物车并提示 */
+    void toggleCartItem(const ModInfo &info);
     void populateSortCombo(int source);
     void populateVersionLoaderFilter();
     void setFilterCombosVisible(bool visible);
@@ -134,14 +151,27 @@ private:
     /** 第一页磁盘缓存的附加键：把当前分类筛选计入（未筛选时为空） */
     QString categoryFilterCacheKey() const;
 
+    // ── 搜索联想词 ──
+    /** 把联想词弹窗挂到搜索框上（initUI 里调用一次） */
+    void setupSearchSuggestions();
+    /** 按当前输入重建候选：最近搜索 → 当前列表 → 内置名称表 */
+    void refreshSearchSuggestions();
+    /** 记一条搜索词（最近搜索落盘用的设置键按内容类型分开） */
+    void rememberSearchKeyword(const QString &keyword);
+    QString recentKeywordsKey() const;
+
     static constexpr const char *MCIM_BASE = "https://mod.mcimirror.top";
     static constexpr const char *CF_BASE = "https://api.curseforge.com";
     static constexpr const char *MODRINTH_BASE = "https://api.modrinth.com";
 
-    enum SourceType { CurseForge = 0, Modrinth = 1, AllSources = 2 };
+    enum SourceType { CurseForge = 0, Modrinth = 1, AllSources = 2, BlockBox = 3, Horizon = 4 };
     enum InstanceComboType { InstanceAny = -1, InstanceCustom = -2 };
 
     QLineEdit *m_searchEdit;
+    /** 搜索框的联想词下拉（最近搜索 / 当前列表 / 内置名称表） */
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
+    QStringList m_recentSearches;
     QComboBox *m_sourceCombo;
     QComboBox *m_instanceCombo;
     QComboBox *m_sortCombo;
@@ -200,6 +230,10 @@ private:
 
     ContentType m_contentType;
     ContentTypeConfig m_config;
+    bool m_rustMode = false;
+    QString m_rustInstanceId;
+    /** Rust 版当前一次搜索走的来源（modrinth / horizon），用来给结果打来源标记 */
+    QString m_rustSearchSource;
 
     // ── 右下角悬浮翻译卡片（EN 原文 / 中 AI 翻译） ──
     void onListTranslateModeChanged(bool chinese);

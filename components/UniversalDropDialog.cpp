@@ -9,6 +9,7 @@
 #include "InstanceSelectDialog.h"
 #include "utils/UiMetrics.h"
 
+#include <QCheckBox>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -20,18 +21,21 @@ UniversalDropDialog::UniversalDropDialog(QWidget *parent, const Request &request
     : AppDialogBase(parent)
     , m_request(request)
     , m_instancePath(request.instancePath)
+    , m_checkboxChecked(request.checkboxChecked)
 {
     initUI();
 }
 
 bool UniversalDropDialog::confirm(QWidget *parent, const Request &request,
-                                  QString *instancePath)
+                                  QString *instancePath, bool *checkboxChecked)
 {
     UniversalDropDialog dialog(parent, request);
     if (dialog.exec() != QDialog::Accepted)
         return false;
     if (instancePath)
         *instancePath = dialog.m_instancePath;
+    if (checkboxChecked)
+        *checkboxChecked = dialog.m_checkboxChecked;
     return true;
 }
 
@@ -39,7 +43,7 @@ void UniversalDropDialog::initUI()
 {
     QWidget *card = new QWidget(this);
     card->setObjectName(QStringLiteral("appDialogCard"));
-    card->setFixedSize(UiMetrics::fitToScreen(this, QSize(560, 520)));
+    card->setFixedSize(UiMetrics::fitToScreen(this, QSize(600, 540)));
 
     auto *cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(24, 20, 24, 20);
@@ -87,10 +91,20 @@ void UniversalDropDialog::initUI()
     m_list->setFocusPolicy(Qt::NoFocus);
     for (const Row &row : m_request.rows) {
         auto *item = new QListWidgetItem(m_list);
-        item->setText(row.detail.isEmpty() ? row.title
-                                           : row.title + QLatin1Char('\n') + row.detail);
-        item->setToolTip(row.title + QLatin1Char('\n') + row.detail);
-        item->setSizeHint(QSize(0, row.detail.isEmpty() ? 34 : 52));
+        QString title = row.title;
+        // 颜色之外再给个符号：提醒 / 做不了都要一眼看到，不只靠颜色区分
+        if (row.severity == 1)
+            title.prepend(tr("⚠ "));
+        else if (row.severity >= 2)
+            title.prepend(tr("✕ "));
+
+        item->setText(row.detail.isEmpty() ? title : title + QLatin1Char('\n') + row.detail);
+        item->setToolTip(title + QLatin1Char('\n') + row.detail);
+        item->setSizeHint(QSize(0, row.detail.isEmpty() ? 34 : 56));
+        if (row.severity == 1)
+            item->setForeground(QColor(QStringLiteral("#E6A23C")));
+        else if (row.severity >= 2)
+            item->setForeground(QColor(QStringLiteral("#F56C6C")));
     }
     cardLayout->addWidget(m_list, 1);
 
@@ -99,6 +113,20 @@ void UniversalDropDialog::initUI()
         warningLabel->setWordWrap(true);
         warningLabel->setStyleSheet(QStringLiteral("color: #E6A23C; font-size: 12px;"));
         cardLayout->addWidget(warningLabel);
+    }
+
+    if (!m_request.checkboxText.isEmpty()) {
+        m_checkbox = new QCheckBox(m_request.checkboxText, card);
+        m_checkbox->setChecked(m_request.checkboxChecked);
+        m_checkbox->setCursor(Qt::PointingHandCursor);
+        cardLayout->addWidget(m_checkbox);
+    }
+
+    if (!m_request.hint.isEmpty()) {
+        auto *hintLabel = new QLabel(m_request.hint, card);
+        hintLabel->setWordWrap(true);
+        hintLabel->setStyleSheet(QStringLiteral("color: palette(mid); font-size: 12px;"));
+        cardLayout->addWidget(hintLabel);
     }
 
     auto *btnLayout = new QHBoxLayout();
@@ -117,9 +145,13 @@ void UniversalDropDialog::initUI()
         m_request.primaryText.isEmpty() ? tr("继续") : m_request.primaryText, card);
     primaryBtn->setObjectName(QStringLiteral("appDialogBtnPrimary"));
     primaryBtn->setCursor(Qt::PointingHandCursor);
-    primaryBtn->setFixedSize(112, 34);
+    primaryBtn->setFixedSize(120, 34);
     primaryBtn->setDefault(true);
-    connect(primaryBtn, &QPushButton::clicked, this, &QDialog::accept);
+    connect(primaryBtn, &QPushButton::clicked, this, [this]() {
+        if (m_checkbox)
+            m_checkboxChecked = m_checkbox->isChecked();
+        accept();
+    });
     btnLayout->addWidget(primaryBtn);
 
     cardLayout->addLayout(btnLayout);

@@ -14,16 +14,20 @@
 #include <QStyle>
 
 #include "components/ForumKit.h"
+#include "components/SearchSuggestPopup.h"
 #include "layouts/FlowLayout.h"
 #include "utils/AiSearchSummary.h"
 #include "utils/ForumAccountService.h"
 #include "utils/IconHelper.h"
+#include "utils/CartManager.h"
+#include "components/NotificationManager.h"
 #include "utils/McimHelper.h"
 #include "utils/SettingsManager.h"
 #include "utils/ThemeManager.h"
 #include "utils/UiMetrics.h"
 #include "utils/mod/SearchQueryResolver.h"
 #include "utils/search/SearchMatch.h"
+#include "utils/SearchSuggestSource.h"
 
 namespace {
 
@@ -37,6 +41,8 @@ constexpr int kLocalDebounceMs = 120;
 /** 联网部分超时兜底：超过这个时间就不再等，先把现有结果收尾 */
 constexpr int kSearchWatchdogMs = 15000;
 constexpr int kMaxRecentKeywords = 6;  // 最近搜索记几条
+/** 联想词一次给几条：再多就盖住结果区，反而不好挑 */
+constexpr int kMaxSuggestEntries = 8;
 constexpr int kMaxHighlightRanges = 32;
 /** AI 总结：结果稳定一会儿再请求，且结果太少（补全提示就能解决）时不值得花一次模型调用 */
 constexpr int kSummaryDelayMs = 700;
@@ -110,6 +116,7 @@ void localIconColors(const LocalSearchHit &hit, const QColor &themeColor,
         break;
     case LocalSearchHit::JavaInstance:
     case LocalSearchHit::BedrockInstance:
+    case LocalSearchHit::RustInstance:
         c1 = QColor(0x3B, 0xA5, 0x3F);
         c2 = QColor(0x2B, 0x7A, 0x2E);
         break;
@@ -341,6 +348,10 @@ void SearchPage::clearSearch()
         m_localTimer->stop();
     if (m_watchdogTimer)
         m_watchdogTimer->stop();
+    if (m_suggestTimer)
+        m_suggestTimer->stop();
+    if (m_suggest)
+        m_suggest->dismiss();
     ++m_queryToken;
     m_searchActive = false;
     m_pendingRequests = 0;
@@ -379,11 +390,30 @@ QWidget *SearchPage::createSearchBar()
     // 键盘选择结果（↑↓ 移动、回车打开、Esc 清空）走输入框的事件过滤器
     m_searchInput->installEventFilter(this);
 
+    // 联想词：停顿一下就在输入框下面挂候选，↑↓ 选、回车或点一下就搜
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchInput);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        applyQuickKeyword(text);
+    });
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(kLocalDebounceMs);
+    connect(m_suggestTimer, &QTimer::timeout, this, &SearchPage::refreshSuggestions);
+
+    connect(m_searchInput, &QLineEdit::textEdited, this, [this](const QString &) {
+        m_suggestTimer->start();
+    });
+
     connect(m_searchInput, &QLineEdit::textChanged, this, [this](const QString &text) {
         const QString trimmed = text.trimmed();
         if (trimmed.isEmpty()) {
             m_debounceTimer->stop();
             m_localTimer->stop();
+            m_suggestTimer->stop();
+            if (m_suggest)
+                m_suggest->dismiss();
             performSearch(QString());
             return;
         }
@@ -393,6 +423,10 @@ QWidget *SearchPage::createSearchBar()
         m_debounceTimer->start();
     });
     connect(m_searchInput, &QLineEdit::returnPressed, this, [this]() {
+        if (m_suggestTimer)
+            m_suggestTimer->stop();
+        if (m_suggest)
+            m_suggest->dismiss();
         m_debounceTimer->stop();
         performSearch(m_searchInput->text().trimmed());
     });
@@ -821,6 +855,11 @@ void SearchPage::searchLocalOnly(const QString &keyword)
         bar->setValue(scrollPos);
     m_statusLabel->hide();
     updateEmptyState();
+
+    // 本地结果已经在手上了：顺手刷新一次联想词（此时候选最贴近真实结果）
+    if (m_suggestTimer)
+        m_suggestTimer->stop();
+    refreshSuggestions();
 }
 
 void SearchPage::runLocalSearch(const QString &keyword)
@@ -1070,6 +1109,7 @@ SearchPage::SectionId SearchPage::sectionForHit(const LocalSearchHit &hit) const
         return SectionFeatures;
     case LocalSearchHit::JavaInstance:
     case LocalSearchHit::BedrockInstance:
+    case LocalSearchHit::RustInstance:
         return SectionInstances;
     case LocalSearchHit::LocalMod:
     case LocalSearchHit::InstanceContent:
@@ -1290,6 +1330,23 @@ QWidget *SearchPage::buildResultCard(const SearchResultItem &item, int index)
         rightColumn->addWidget(statLabel, 0, Qt::AlignRight);
     }
 
+    // 在线资源：右上角多一颗「加入购物车」，可以攒一批后到购物车批量下载
+    if (!isForum && !isUser && !isLocal) {
+        auto *cartButton = new QPushButton(card);
+        cartButton->setObjectName("modCardActionBtn");
+        cartButton->setProperty("cardRole", "actionBtn");
+        cartButton->setFixedSize(32, 32);
+        cartButton->setCursor(Qt::PointingHandCursor);
+        cartButton->setToolTip(tr("加入购物车（可批量下载）"));
+        cartButton->setIcon(IconHelper::loadColoredIcon(
+            QStringLiteral(":/Images/Icons/shopping_cart.svg"), themeColor, 18));
+        cartButton->setIconSize(QSize(18, 18));
+        connect(cartButton, &QPushButton::clicked, card, [this, item]() {
+            toggleCartItem(item.modInfo, item.contentType);
+        });
+        rightColumn->addWidget(cartButton, 0, Qt::AlignRight);
+    }
+
     auto *openButton = new QPushButton(card);
     openButton->setObjectName("modCardActionBtn");
     openButton->setProperty("cardRole", "actionBtn");
@@ -1319,6 +1376,24 @@ QWidget *SearchPage::buildResultCard(const SearchResultItem &item, int index)
         loadCardIcon(iconLabel, item.iconUrl);
 
     return card;
+}
+
+void SearchPage::toggleCartItem(const ModInfo &info, ContentType contentType)
+{
+    switch (CartManager::instance()->toggleItem(info, contentType))
+    {
+    case CartManager::ToggleResult::Added:
+        NotificationManager::showSuccess(
+            this, tr("已加入购物车（共 %1 件）：到账户页打开购物车就能批量下载")
+                      .arg(CartManager::instance()->count()));
+        break;
+    case CartManager::ToggleResult::Removed:
+        NotificationManager::showInfo(this, tr("已从购物车移除"));
+        break;
+    case CartManager::ToggleResult::Invalid:
+        NotificationManager::showInfo(this, tr("当前资源信息不完整，无法加入购物车"));
+        break;
+    }
 }
 
 QPixmap SearchPage::makeLetterIcon(const QString &text, const QColor &c1, const QColor &c2,
@@ -1634,9 +1709,77 @@ void SearchPage::applyQuickKeyword(const QString &keyword)
     if (keyword.isEmpty() || !m_searchInput)
         return;
     m_debounceTimer->stop();
+    if (m_suggestTimer)
+        m_suggestTimer->stop();
+    if (m_suggest)
+        m_suggest->dismiss();
     m_searchInput->setText(keyword);   // 触发 textChanged：本地结果立刻重建
     m_searchInput->setFocus();
     performSearch(keyword);
+}
+
+void SearchPage::refreshSuggestions()
+{
+    if (!m_suggest || !m_searchInput)
+        return;
+
+    const QString text = m_searchInput->text().trimmed();
+    if (text.isEmpty() || !m_searchInput->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    QVector<SearchSuggestEntry> entries;
+    QSet<QString> seen;
+    auto push = [&](const QString &value, const QString &hint) {
+        const QString key = value.trimmed().toLower();
+        if (key.isEmpty() || seen.contains(key))
+            return;
+        seen.insert(key);
+        SearchSuggestEntry entry;
+        entry.text = value;
+        entry.display = value;
+        entry.hint = hint;
+        entries.append(entry);
+    };
+    auto full = [&entries]() { return entries.size() >= kMaxSuggestEntries; };
+
+    // 1) 最近搜索过的词
+    for (const QString &keyword : recentKeywords()) {
+        if (full())
+            break;
+        if (keyword.contains(text, Qt::CaseInsensitive))
+            push(keyword, tr("最近搜索"));
+    }
+
+    // 2) 本轮已经搜出来的本地结果（功能 / 实例 / 模组 / 存档 / 设置项 / 教程…）
+    for (const SearchResultItem &item : m_items) {
+        if (full())
+            break;
+        if (item.kind == SearchResultItem::ForumUser)
+            continue;
+        if (!item.title.contains(text, Qt::CaseInsensitive))
+            continue;
+        push(item.title, item.kindLabel.isEmpty() ? item.sourceLabel : item.kindLabel);
+    }
+
+    // 3) 内置名称表：常见资源的中英文名（中文敲进来也能找到对应英文项目）
+    if (!full()) {
+        const QVector<SearchSuggestEntry> names =
+            SearchSuggest::nameTableEntries(m_queryResolver, text,
+                                            kMaxSuggestEntries - entries.size());
+        for (const SearchSuggestEntry &entry : names) {
+            if (full())
+                break;
+            const QString key = entry.text.trimmed().toLower();
+            if (key.isEmpty() || seen.contains(key))
+                continue;
+            seen.insert(key);
+            entries.append(entry);
+        }
+    }
+
+    m_suggest->showEntries(entries, text);
 }
 
 // ── 键盘选择 ──────────────────────────────────────────────────────────────
@@ -1849,6 +1992,9 @@ bool SearchPage::eventFilter(QObject *obj, QEvent *event)
     // 输入框按键：↑↓ 移动选择，回车打开选中项，Esc 清空
     if (obj == m_searchInput && event->type() == QEvent::KeyPress) {
         auto *keyEvent = static_cast<QKeyEvent *>(event);
+        // 联想词弹窗开着时，方向键 / 回车 / Esc 先归它处理
+        if (m_suggest && m_suggest->handleKeyPress(keyEvent))
+            return true;
         switch (keyEvent->key()) {
         case Qt::Key_Down:
             moveKbdSelection(1);

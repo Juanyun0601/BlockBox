@@ -45,6 +45,9 @@ bool isExperimental(GameEdition edition);
 /** QSS 属性值：java / bedrock / rust */
 QString key(GameEdition edition);
 
+/** key() 的反向解析：认不出来的（历史数据 / 空串）一律按 Java 版处理 */
+GameEdition fromKey(const QString &key);
+
 } // namespace GameEditionInfo
 
 #endif // GAMEEDITION_H

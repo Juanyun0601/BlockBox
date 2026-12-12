@@ -60,7 +60,10 @@ bool CommunityAgreementDialog::ensureAccepted(QWidget *parent)
         return true;
 
     CommunityAgreementDialog dialog(parent);
-    if (dialog.exec() != QDialog::Accepted)
+    const int execResult = dialog.exec();
+    // 与《使用协议》同样处理：以 done() 的 result 为准，避免 exec() 结果码
+    // 丢失时用户已经点了「同意并继续」，下次发布还接着弹社区规范。
+    if (execResult != QDialog::Accepted && dialog.result() != QDialog::Accepted)
         return false;
 
     SettingsManager::instance()->setCommunityAgreementAccepted(true);
