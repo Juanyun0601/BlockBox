@@ -6,6 +6,7 @@
 
 #include "BedrockVersionDetailPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QClipboard>
 #include <QDesktopServices>
@@ -991,11 +992,11 @@ void BedrockVersionDetailPage::populateLinks()
 
         QHBoxLayout *chipsLayout = new QHBoxLayout();
         chipsLayout->setContentsMargins(0, 0, 0, 0);
-        chipsLayout->setSpacing(6);
+        chipsLayout->setSpacing(14);
         if (!link.password.isEmpty()) {
-            QLabel *codeChip = new QLabel(tr("提取码: %1").arg(link.password), card);
-            codeChip->setObjectName("modChip");
-            codeChip->setProperty("cardRole", "chip");
+            auto *codeChip = new CardMetaLabel(
+                CardMetaIcons::link(),
+                tr("提取码: %1").arg(link.password), card);
             chipsLayout->addWidget(codeChip);
         }
         chipsLayout->addStretch();

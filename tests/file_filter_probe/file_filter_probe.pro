@@ -18,6 +18,8 @@ SOURCES += file_filter_probe.cpp \
            ../../components/FavoriteFolderDialog.cpp \
            ../../components/LocalCategoryDialog.cpp \
            ../../components/MasonryContentCard.cpp \
+           ../../components/CardHoverReveal.cpp \
+           ../../components/CardMetaLabel.cpp \
            ../../components/AppMessageBox.cpp \
            ../../components/AppDialogBase.cpp \
            ../../components/ContentViewSwitch.cpp \
@@ -47,6 +49,8 @@ HEADERS += ../../pages/InstanceFilePage.h \
            ../../components/FavoriteFolderDialog.h \
            ../../components/LocalCategoryDialog.h \
            ../../components/MasonryContentCard.h \
+           ../../components/CardHoverReveal.h \
+           ../../components/CardMetaLabel.h \
            ../../components/AppMessageBox.h \
            ../../components/AppDialogBase.h \
            ../../components/ContentViewSwitch.h \

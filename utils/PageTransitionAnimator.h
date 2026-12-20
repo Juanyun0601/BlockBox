@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QEasingCurve>
 #include <QGraphicsOpacityEffect>
+#include <QPointer>
 #include <QPropertyAnimation>
 #include <QParallelAnimationGroup>
 #include <QStackedWidget>
@@ -49,6 +50,17 @@ private:
     QEasingCurve m_easingCurve;
     bool m_enabled;
     bool m_animating;
+
+    // 当前正在播放的切换动画及其两端页面：用于快速连续点击时立刻收尾、
+    // 以及动画结束后统一清理透明度效果。
+    QPointer<QParallelAnimationGroup> m_activeGroup;
+    QPointer<QWidget> m_activeFrom;
+    QPointer<QWidget> m_activeTo;
+    bool m_activeFromHadEffect = false;
+    bool m_activeToHadEffect = false;
+
+    void finishActiveAnimation(bool notify);
+    void cleanupActiveEffects();
 
     QParallelAnimationGroup* createFadeAnimation(QWidget *from, QWidget *to);
     QParallelAnimationGroup* createSlideAnimation(QWidget *from, QWidget *to, Qt::Orientation orientation, int direction);

@@ -1856,9 +1856,6 @@ void ContentDetailPage::buildDescriptionBlock(QVBoxLayout *parentLayout)
         ? m_modInfo.description
         : m_modInfo.detailedDescription;
 
-    if (desc.isEmpty())
-        return;
-
     QWidget *section = new QWidget();
     section->setObjectName("modDetailSection");
     QVBoxLayout *sectionLayout = new QVBoxLayout(section);
@@ -1878,6 +1875,10 @@ void ContentDetailPage::buildDescriptionBlock(QVBoxLayout *parentLayout)
     m_descriptionBrowser->setHtml(desc);
     sectionLayout->addWidget(m_descriptionBrowser);
 
+    // 列表接口可能不带简介/正文（例如方块盒子资源），先建好这一块并藏起来，
+    // 等详情回包后再填内容、显示出来，避免详细信息整块缺席
+    m_descriptionContainer = section;
+    section->setVisible(!desc.isEmpty());
     parentLayout->addWidget(section);
 }
 
@@ -2403,11 +2404,24 @@ void ContentDetailPage::receiveDetail(const ModInfo &detail)
         }
     }
 
+    // 简介 / 正文：列表卡片可能只有一句话简介，甚至简介和正文都为空
+    // （方块盒子资源列表接口不带正文），详情回来后再把「详细信息」填上并显示。
+    if (!detail.description.isEmpty() && m_modInfo.description.isEmpty()) {
+        m_modInfo.description = detail.description;
+        if (m_descriptionLabel && m_descriptionLabel->text().isEmpty())
+            m_descriptionLabel->setText(detail.description);
+    }
+    QString detailHtml;
     if (!detail.detailedDescription.isEmpty()) {
         m_modInfo.detailedDescription = detail.detailedDescription;
-        if (m_descriptionBrowser) {
-            m_descriptionBrowser->setHtml(detail.detailedDescription);
-        }
+        detailHtml = detail.detailedDescription;
+    } else if (m_modInfo.detailedDescription.isEmpty()) {
+        detailHtml = detail.description.isEmpty() ? m_modInfo.description : detail.description;
+    }
+    if (!detailHtml.isEmpty() && m_descriptionBrowser) {
+        m_descriptionBrowser->setHtml(detailHtml);
+        if (m_descriptionContainer)
+            m_descriptionContainer->setVisible(true);
     }
 
     // 详情接口带来了作者设置的链接：合并进当前信息并刷新「相关链接」

@@ -85,4 +85,5 @@ JNIEXPORT void JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeBbSetMainReady(J
         bb_log(buf);
     }
 
-   
+}
+

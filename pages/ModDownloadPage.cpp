@@ -1,5 +1,7 @@
 #include "ModDownloadPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
+#include "utils/ResourceMeta.h"
 #include "../layouts/FlowLayout.h"
 #include "../layouts/MasonryLayout.h"
 #include "../utils/McimHelper.h"
@@ -93,7 +95,12 @@ ModDownloadPage::ModDownloadPage(QWidget *parent)
     setupConnections();
     loadInstances();
 
-    QTimer::singleShot(0, this, &ModDownloadPage::loadInitialMods);
+    // 首次进入时主窗口通常会在建好页面后立刻调用 loadInitialMods()；
+    // 这里延迟一拍再补一次，只给没有调用方的路径兜底，避免同一份列表加载两次。
+    QTimer::singleShot(0, this, [this]() {
+        if (!m_initialLoadRequested)
+            loadInitialMods();
+    });
 }
 
 ModDownloadPage::~ModDownloadPage()
@@ -826,6 +833,7 @@ void ModDownloadPage::onLastPage()
 
 void ModDownloadPage::loadInitialMods()
 {
+    m_initialLoadRequested = true;
     applyMCIMSetting();
     m_currentQuery.clear();
     m_effectiveQuery.clear();
@@ -1311,18 +1319,19 @@ void ModDownloadPage::addListCard(const ModInfo &info)
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(18);
 
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("modChip");
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
+    auto addMetaTag = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
     };
-    if (!info.gameVersions.isEmpty()) addChip(info.gameVersions.first());
-    if (!info.loaders.isEmpty()) addChip(info.loaders.first());
-    if (!info.categories.isEmpty()) addChip(info.categories.first());
-    if (info.dateModified.isValid()) addChip(info.dateModified.toString("yyyy-MM-dd"));
+    addMetaTag(CardMetaIcons::loader(), ResourceMeta::loaderVersionText(info));
+    if (!info.categories.isEmpty())
+        addMetaTag(CardMetaIcons::category(), info.categories.first());
+    addMetaTag(CardMetaIcons::download(), ResourceMeta::downloadCount(info.downloadCount));
+    addMetaTag(CardMetaIcons::time(), ResourceMeta::relativeTime(info.dateModified));
+    addMetaTag(CardMetaIcons::source(), ResourceMeta::sourceName(info));
 
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);

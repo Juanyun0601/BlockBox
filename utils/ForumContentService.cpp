@@ -8,6 +8,7 @@
 #include "ForumContentService.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
@@ -20,6 +21,9 @@
 #include <QTextDocument>
 #include <QUrl>
 #include <QUrlQuery>
+
+#include <algorithm>
+#include <memory>
 
 namespace {
 
@@ -1227,6 +1231,47 @@ void ForumContentService::fetchForumResource(int resourceId,
         std::move(onFail));
 }
 
+namespace {
+
+/** 服务端 JSON 错误里的 error 字段；没有就退回通用文案 */
+QString r2UploadErrorText(const QByteArray &raw, const QString &fallback)
+{
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    const QString message = doc.isObject() ? doc.object().value(QStringLiteral("error")).toString() : QString();
+    return message.isEmpty() ? fallback : message;
+}
+
+ForumResourceUpload parseResourceUploadReply(const QJsonObject &root, const QString &fallbackName)
+{
+    ForumResourceUpload upload;
+    upload.uploadId = root.value(QStringLiteral("upload_id")).toInt();
+    upload.kind = root.value(QStringLiteral("kind")).toString();
+    upload.fileName = root.value(QStringLiteral("file_name")).toString();
+    if (upload.fileName.isEmpty())
+        upload.fileName = fallbackName;
+    upload.fileSize = static_cast<qint64>(root.value(QStringLiteral("file_size")).toDouble());
+    upload.fileHash = root.value(QStringLiteral("file_hash")).toString();
+    upload.url = root.value(QStringLiteral("url")).toString();
+    return upload;
+}
+
+/** 资源文件分片直传时的中间状态：顺序读文件、逐片上传并累计 SHA-256 */
+struct R2ResourceUploadState
+{
+    QFile file;
+    qint64 totalBytes = 0;
+    qint64 partSize = 0;
+    qint64 doneBytes = 0;
+    int nextIndex = 0;
+    QVector<QPair<int, QString>> parts; // partNumber, 预签名地址
+    QVector<QJsonObject> uploaded;      // {part_number, etag}
+    QString uploadToken;
+    QCryptographicHash hash{QCryptographicHash::Sha256};
+    std::function<void()> uploadNext;
+};
+
+} // namespace
+
 void ForumContentService::uploadResourceFile(
     const QString &kind, const QString &filePath, std::function<void(int percent)> onProgress,
     std::function<void(const ForumResourceUpload &)> onOk, FailHandler onFail)
@@ -1242,17 +1287,16 @@ void ForumContentService::uploadResourceFile(
         return;
     }
 
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly))
+    const QFileInfo info(filePath);
+    const QString fileName = info.fileName();
+    const qint64 fileSize = info.size();
+    if (!info.exists() || !info.isReadable())
     {
         if (onFail)
             onFail(tr("资源文件读不出来，文件可能被占用"), 0);
         return;
     }
-    const QByteArray data = file.readAll();
-    const QString fileName = QFileInfo(filePath).fileName();
-    file.close();
-    if (data.isEmpty())
+    if (fileSize <= 0)
     {
         if (onFail)
             onFail(tr("资源文件是空的"), 0);
@@ -1263,64 +1307,254 @@ void ForumContentService::uploadResourceFile(
     if (!s_manager)
         s_manager = new QNetworkAccessManager();
 
-    QNetworkRequest request{QUrl(ForumAccountService::instance()->absoluteUrl(
-        QStringLiteral("/api/upload/resource?kind=%1").arg(kind)))};
-    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/octet-stream"));
-    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
-    // 服务端按扩展名 / 文件头校验类型，原文件名靠这个头带过去
-    request.setRawHeader("X-File-Name", QUrl::toPercentEncoding(fileName));
-    request.setRawHeader("Accept", "application/json");
-    request.setTransferTimeout(600000);
-    const QString token = ForumAccountService::instance()->token();
-    if (!token.isEmpty())
-        request.setRawHeader("Cookie", QStringLiteral("bbf_sid=%1").arg(token).toUtf8());
-    const QString humanToken = ForumAccountService::instance()->humanCheckToken();
-    if (!humanToken.isEmpty())
-        request.setRawHeader("X-Human-Token", humanToken.toUtf8());
+    // 原有的整包上传：小文件、未配置 R2、或论坛还是老版本时走这条
+    auto legacyUpload = [kind, filePath, fileName, onProgress, onOk, onFail]() {
+        QFile file(filePath);
+        if (!file.open(QIODevice::ReadOnly))
+        {
+            if (onFail)
+                onFail(ForumContentService::tr("资源文件读不出来，文件可能被占用"), 0);
+            return;
+        }
+        const QByteArray data = file.readAll();
+        file.close();
+        if (data.isEmpty())
+        {
+            if (onFail)
+                onFail(ForumContentService::tr("资源文件是空的"), 0);
+            return;
+        }
 
-    QNetworkReply *reply = s_manager->post(request, data);
-    QObject::connect(reply, &QNetworkReply::uploadProgress, reply,
-                     [onProgress](qint64 sent, qint64 total) {
-                         if (onProgress && total > 0)
-                             onProgress(int(sent * 100 / total));
-                     });
-    QObject::connect(reply, &QNetworkReply::finished, reply,
-                     [reply, fileName, onOk, onFail]() {
-                         reply->deleteLater();
-                         const QByteArray raw = reply->readAll();
-                         if (reply->error() != QNetworkReply::NoError)
-                         {
-                             QJsonParseError parseError{};
-                             const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
-                             QString message = parseError.error == QJsonParseError::NoError
-                                                   ? doc.object().value(QStringLiteral("error")).toString()
-                                                   : QString();
-                             if (message.isEmpty())
-                                 message = tr("资源上传失败，请稍后再试");
-                             if (onFail)
-                                 onFail(message,
-                                        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt());
-                             return;
-                         }
-                         const QJsonObject root = QJsonDocument::fromJson(raw).object();
-                         ForumResourceUpload upload;
-                         upload.uploadId = root.value(QStringLiteral("upload_id")).toInt();
-                         upload.kind = root.value(QStringLiteral("kind")).toString();
-                         upload.fileName = root.value(QStringLiteral("file_name")).toString();
-                         if (upload.fileName.isEmpty())
-                             upload.fileName = fileName;
-                         upload.fileSize = static_cast<qint64>(root.value(QStringLiteral("file_size")).toDouble());
-                         upload.fileHash = root.value(QStringLiteral("file_hash")).toString();
-                         upload.url = root.value(QStringLiteral("url")).toString();
-                         if (!upload.isValid())
-                         {
-                             if (onFail)
-                                 onFail(tr("资源上传失败，请稍后再试"), 0);
-                             return;
-                         }
-                         if (onOk)
-                             onOk(upload);
-                     });
+        QNetworkRequest request{QUrl(ForumAccountService::instance()->absoluteUrl(
+            QStringLiteral("/api/upload/resource?kind=%1").arg(kind)))};
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/octet-stream"));
+        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
+        // 服务端按扩展名 / 文件头校验类型，原文件名靠这个头带过去
+        request.setRawHeader("X-File-Name", QUrl::toPercentEncoding(fileName));
+        request.setRawHeader("Accept", "application/json");
+        request.setTransferTimeout(600000);
+        const QString token = ForumAccountService::instance()->token();
+        if (!token.isEmpty())
+            request.setRawHeader("Cookie", QStringLiteral("bbf_sid=%1").arg(token).toUtf8());
+        const QString humanToken = ForumAccountService::instance()->humanCheckToken();
+        if (!humanToken.isEmpty())
+            request.setRawHeader("X-Human-Token", humanToken.toUtf8());
+
+        QNetworkReply *reply = s_manager->post(request, data);
+        QObject::connect(reply, &QNetworkReply::uploadProgress, reply,
+                         [onProgress](qint64 sent, qint64 total) {
+                             if (onProgress && total > 0)
+                                 onProgress(int(sent * 100 / total));
+                         });
+        QObject::connect(reply, &QNetworkReply::finished, reply,
+                         [reply, fileName, onOk, onFail]() {
+                             const int status =
+                                 reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                             const QByteArray raw = reply->readAll();
+                             const QNetworkReply::NetworkError error = reply->error();
+                             reply->deleteLater();
+                             if (error != QNetworkReply::NoError)
+                             {
+                                 const QString message = r2UploadErrorText(
+                                     raw, ForumContentService::tr("资源上传失败，请稍后再试"));
+                                 if (onFail)
+                                     onFail(message, status);
+                                 return;
+                             }
+                             const ForumResourceUpload upload = parseResourceUploadReply(
+                                 QJsonDocument::fromJson(raw).object(), fileName);
+                             if (!upload.isValid())
+                             {
+                                 if (onFail)
+                                     onFail(ForumContentService::tr("资源上传失败，请稍后再试"), 0);
+                                 return;
+                             }
+                             if (onOk)
+                                 onOk(upload);
+                         });
+    };
+
+    // 先问服务端：文件大于阈值且配置了 R2 时走分片直传，否则回 mode=direct
+    QJsonObject prepareBody;
+    prepareBody.insert(QStringLiteral("kind"), kind);
+    prepareBody.insert(QStringLiteral("file_name"), fileName);
+    prepareBody.insert(QStringLiteral("size"), static_cast<double>(fileSize));
+
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("POST"), QStringLiteral("/api/upload/resource/direct/start"), prepareBody,
+        [legacyUpload, onProgress, onOk, onFail, fileName, filePath, fileSize](
+            const QJsonObject &root) {
+            if (root.value(QStringLiteral("mode")).toString() != QLatin1String("r2"))
+            {
+                legacyUpload();
+                return;
+            }
+
+            auto state = std::make_shared<R2ResourceUploadState>();
+            state->file.setFileName(filePath);
+            if (!state->file.open(QIODevice::ReadOnly))
+            {
+                if (onFail)
+                    onFail(ForumContentService::tr("资源文件读不出来，文件可能被占用"), 0);
+                return;
+            }
+            state->totalBytes = fileSize;
+            state->partSize = static_cast<qint64>(root.value(QStringLiteral("part_size")).toDouble());
+            state->uploadToken = root.value(QStringLiteral("upload_token")).toString();
+            const QJsonArray partArray = root.value(QStringLiteral("parts")).toArray();
+            for (const QJsonValue &value : partArray)
+            {
+                const QJsonObject item = value.toObject();
+                const int number = item.value(QStringLiteral("part_number")).toInt();
+                const QString url = item.value(QStringLiteral("url")).toString();
+                if (number > 0 && !url.isEmpty() && QUrl(url).isValid())
+                    state->parts.append(qMakePair(number, url));
+            }
+            std::sort(state->parts.begin(), state->parts.end(),
+                      [](const QPair<int, QString> &a, const QPair<int, QString> &b) {
+                          return a.first < b.first;
+                      });
+
+            const int expectedParts =
+                state->partSize > 0 ? int((state->totalBytes + state->partSize - 1) / state->partSize)
+                                    : 0;
+            bool partsOk = state->uploadToken.size() >= 16 && state->partSize > 0 &&
+                           expectedParts > 0 && state->parts.size() == expectedParts;
+            for (int i = 0; partsOk && i < state->parts.size(); ++i)
+                partsOk = state->parts.at(i).first == i + 1;
+            if (!partsOk)
+            {
+                if (onFail)
+                    onFail(ForumContentService::tr("云存储返回的分片信息不正确，请稍后再试"), 0);
+                return;
+            }
+
+            std::weak_ptr<R2ResourceUploadState> weak = state;
+            state->uploadNext = [weak, onProgress, onOk, onFail, fileName]() {
+                const auto current = weak.lock();
+                if (!current || current->nextIndex >= current->parts.size())
+                    return;
+                const int partNumber = current->parts.at(current->nextIndex).first;
+                const QString partUrl = current->parts.at(current->nextIndex).second;
+                const qint64 offset = static_cast<qint64>(partNumber - 1) * current->partSize;
+                if (!current->file.seek(offset))
+                {
+                    if (onFail)
+                        onFail(ForumContentService::tr("资源文件读不出来，文件可能被占用"), 0);
+                    return;
+                }
+                const QByteArray chunk = current->file.read(current->partSize);
+                if (chunk.isEmpty())
+                {
+                    if (onFail)
+                        onFail(ForumContentService::tr("资源文件读不出来，文件可能被占用"), 0);
+                    return;
+                }
+                current->hash.addData(chunk);
+
+                QNetworkRequest request{QUrl(partUrl)};
+                request.setHeader(QNetworkRequest::ContentTypeHeader,
+                                  QStringLiteral("application/octet-stream"));
+                request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBoxLauncher"));
+                request.setTransferTimeout(600000);
+                QNetworkReply *reply = s_manager->put(request, chunk);
+                QObject::connect(reply, &QNetworkReply::uploadProgress, reply,
+                                 [weak, onProgress](qint64 sent, qint64) {
+                                     const auto state = weak.lock();
+                                     if (state && onProgress && state->totalBytes > 0)
+                                     {
+                                         const qint64 sofar = state->doneBytes + sent;
+                                         qint64 percent = sofar * 100 / state->totalBytes;
+                                         if (percent < 0)
+                                             percent = 0;
+                                         if (percent > 100)
+                                             percent = 100;
+                                         onProgress(int(percent));
+                                     }
+                                 });
+                QObject::connect(reply, &QNetworkReply::finished, reply,
+                                 [reply, weak, chunkSize = chunk.size(), fileName, onOk, onFail]() {
+                                     const int status = reply->attribute(
+                                         QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                                     const QByteArray raw = reply->readAll();
+                                     const QNetworkReply::NetworkError error = reply->error();
+                                     QString etag = QString::fromLatin1(reply->rawHeader("ETag")).trimmed();
+                                     reply->deleteLater();
+                                     const auto state = weak.lock();
+                                     if (!state)
+                                         return;
+                                     if (error != QNetworkReply::NoError || status < 200 || status >= 300)
+                                     {
+                                         if (onFail)
+                                             onFail(r2UploadErrorText(
+                                                        raw, ForumContentService::tr("分片上传失败，请检查网络后重试")),
+                                                    status);
+                                         return;
+                                     }
+                                     if (etag.startsWith(QLatin1Char('"')) &&
+                                         etag.endsWith(QLatin1Char('"')) && etag.size() >= 2)
+                                         etag = etag.mid(1, etag.size() - 2);
+                                     if (etag.isEmpty())
+                                     {
+                                         if (onFail)
+                                             onFail(ForumContentService::tr(
+                                                        "云存储没有返回分片校验值，请稍后再试"),
+                                                    0);
+                                         return;
+                                     }
+                                     QJsonObject part;
+                                     part.insert(QStringLiteral("part_number"),
+                                                 state->parts.at(state->nextIndex).first);
+                                     part.insert(QStringLiteral("etag"), etag);
+                                     state->uploaded.append(part);
+                                     state->doneBytes += chunkSize;
+                                     state->nextIndex += 1;
+                                     if (state->nextIndex < state->parts.size())
+                                     {
+                                         state->uploadNext();
+                                         return;
+                                     }
+
+                                     QJsonArray partsArray;
+                                     for (const QJsonObject &item : state->uploaded)
+                                         partsArray.append(item);
+                                     QJsonObject body;
+                                     body.insert(QStringLiteral("upload_token"), state->uploadToken);
+                                     body.insert(QStringLiteral("parts"), partsArray);
+                                     body.insert(QStringLiteral("sha256"),
+                                                 QString::fromLatin1(state->hash.result().toHex()));
+                                     ForumAccountService::instance()->sendJson(
+                                         QByteArrayLiteral("POST"),
+                                         QStringLiteral("/api/upload/resource/direct/complete"), body,
+                                         [fileName, onOk, onFail](const QJsonObject &response) {
+                                             const ForumResourceUpload upload =
+                                                 parseResourceUploadReply(response, fileName);
+                                             if (!upload.isValid())
+                                             {
+                                                 if (onFail)
+                                                     onFail(ForumContentService::tr(
+                                                                "资源上传失败，请稍后再试"),
+                                                            0);
+                                                 return;
+                                             }
+                                             if (onOk)
+                                                 onOk(upload);
+                                         },
+                                         onFail);
+                                 });
+            };
+            state->uploadNext();
+        },
+        [legacyUpload, onFail](const QString &message, int status) {
+            // 老论坛还没有直传接口：退回整包上传
+            if (status == 404 || status == 405 || status == 501)
+            {
+                legacyUpload();
+                return;
+            }
+            if (onFail)
+                onFail(message, status);
+        });
 }
 
 void ForumContentService::createResourceThread(const ForumResourcePublishRequest &request,

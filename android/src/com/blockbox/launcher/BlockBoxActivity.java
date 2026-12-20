@@ -42,7 +42,28 @@ public class BlockBoxActivity extends QtActivity {
         } catch (Throwable t) {
             android.util.Log.w("BlockBox", "SDL java init failed", t);
         }
+        // 给还没跑过 JNI_OnLoad 的那份 libSDL3 补跑一次（用 ART 的 JavaVM、App 类加载器上下文），
+        // 让 SDL 的 Android 后端能回调 org.libsdl.app.SDLActivity。
+        // 轮询：libSDL3 一般要等游戏启动时才被加载出来，等它出现后再补跑 JNI_OnLoad。
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    for (int i = 0; i < 600; i++) {
+                        if (nativeFixSdl()) {
+                            break;
+                        }
+                        Thread.sleep(200);
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("BlockBox", "nativeFixSdl failed", t);
+                }
+            }
+        }, "bb-sdlfix").start();
     }
+
+    /** 实现在 libBlockBoxAndroid.so 里（HarmonyJvmHost.cpp）。返回 true 表示已处理过。 */
+    public static native boolean nativeFixSdl();
 
     @Override
     public void onNewIntent(Intent intent) {
@@ -156,6 +177,8 @@ public class BlockBoxActivity extends QtActivity {
         super.onBackPressed();
     }
 }
+
+
 
 
 

@@ -94,6 +94,7 @@ SOURCES += \
     components/UpdateProgressButton.cpp \
     components/CardActionBar.cpp \
     components/CardHoverReveal.cpp \
+    components/CardMetaLabel.cpp \
     components/TaskBar.cpp \
     components/SideBar.cpp \
     components/SystemTray.cpp \
@@ -335,6 +336,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/PanoramaThemeManager.cpp \
     utils/ThemeManager.cpp \
     utils/StyleKit.cpp \
+    utils/ResourceMeta.cpp \
     utils/GameLauncher.cpp \
     utils/BedrockLauncher.cpp \
     utils/launcher/GameLauncherJava.cpp \
@@ -596,6 +598,7 @@ HEADERS += \
     components/UpdateProgressButton.h \
     components/CardActionBar.h \
     components/CardHoverReveal.h \
+    components/CardMetaLabel.h \
     components/TaskBar.h \
     components/SideBar.h \
     components/SystemTray.h \
@@ -807,6 +810,7 @@ components/ProjectionBuildGuideDialog.h \
     utils/PanoramaThemeManager.h \
     utils/ThemeManager.h \
     utils/StyleKit.h \
+    utils/ResourceMeta.h \
     utils/GameLauncher.h \
     utils/BedrockLauncher.h \
     utils/ErrorAnalyzer.h \

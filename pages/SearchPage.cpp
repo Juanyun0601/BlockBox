@@ -1,5 +1,6 @@
 #include "SearchPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <algorithm>
 
@@ -1292,17 +1293,64 @@ QWidget *SearchPage::buildResultCard(const SearchResultItem &item, int index)
 
     auto *chipsRow = new QHBoxLayout();
     chipsRow->setContentsMargins(0, 0, 0, 0);
-    chipsRow->setSpacing(6);
-    QStringList chips;
-    chips << item.kindLabel << item.sourceLabel << item.chips;
-    for (const QString &chip : chips) {
-        if (chip.isEmpty())
-            continue;
-        auto *chipLabel = new QLabel(chip, card);
-        chipLabel->setObjectName("modChip");
-        chipLabel->setProperty("cardRole", "chip");
-        chipsRow->addWidget(chipLabel);
+    chipsRow->setSpacing(14);
+
+    QString kindIcon = CardMetaIcons::type();
+    if (item.kind == SearchResultItem::OnlineResource) {
+        switch (item.contentType) {
+        case ContentType::Mod:
+            kindIcon = QStringLiteral(":/Images/Icons/nav_mods.svg");
+            break;
+        case ContentType::DataPack:
+            kindIcon = QStringLiteral(":/Images/Icons/nav_datapacks.svg");
+            break;
+        case ContentType::ResourcePack:
+            kindIcon = QStringLiteral(":/Images/Icons/nav_resourcepacks.svg");
+            break;
+        case ContentType::ShaderPack:
+            kindIcon = QStringLiteral(":/Images/Icons/nav_shaders.svg");
+            break;
+        case ContentType::World:
+            kindIcon = QStringLiteral(":/Images/Icons/nav_worlds.svg");
+            break;
+        case ContentType::Modpack:
+            kindIcon = QStringLiteral(":/Images/Icons/nav_resources.svg");
+            break;
+        }
+    } else if (item.kind == SearchResultItem::ForumThread) {
+        kindIcon = QStringLiteral(":/Images/Icons/nav_forum.svg");
+    } else if (item.kind == SearchResultItem::ForumUser) {
+        kindIcon = QStringLiteral(":/Images/Icons/nav_account.svg");
     }
+
+    auto iconForChip = [](const QString &chip) {
+        const QString lower = chip.toLower();
+        if (lower.contains(QStringLiteral("fabric")) || lower.contains(QStringLiteral("forge"))
+            || lower.contains(QStringLiteral("quilt")) || lower.contains(QStringLiteral("liteloader")))
+            return CardMetaIcons::loader();
+        if (chip.length() == 10 && chip.count(QLatin1Char('-')) == 2)
+            return CardMetaIcons::time();
+        if (chip.contains(QStringLiteral("前")) || chip == QStringLiteral("刚刚"))
+            return CardMetaIcons::time();
+        if (!chip.isEmpty() && chip.at(0).isDigit())
+            return CardMetaIcons::version();
+        return CardMetaIcons::type();
+    };
+
+    QStringList chips;
+    QStringList chipIcons;
+    auto appendChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chips << text;
+        chipIcons << iconPath;
+    };
+    appendChip(kindIcon, item.kindLabel);
+    appendChip(CardMetaIcons::source(), item.sourceLabel);
+    for (const QString &chip : item.chips)
+        appendChip(iconForChip(chip), chip);
+    for (int i = 0; i < chips.size(); ++i)
+        chipsRow->addWidget(new CardMetaLabel(chipIcons.at(i), chips.at(i), card));
     chipsRow->addStretch(1);
     infoColumn->addLayout(chipsRow);
 

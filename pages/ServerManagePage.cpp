@@ -1,4 +1,5 @@
 #include "ServerManagePage.h"
+#include "components/CardMetaLabel.h"
 #include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
 #include "utils/LocalCategoryManager.h"
@@ -608,9 +609,7 @@ void ServerManagePage::placeCards()
         nameRow->addWidget(nameLabel, 1);
         if (!catName.isEmpty())
         {
-            QLabel *catChip = new QLabel(catName, card);
-            catChip->setObjectName("modChip");
-            catChip->setProperty("cardRole", "chip");
+            auto *catChip = new CardMetaLabel(CardMetaIcons::category(), catName, card);
             nameRow->addWidget(catChip);
         }
         QLabel *statusLabel = new QLabel(tr("● 检测中…"), card);

@@ -532,7 +532,7 @@ bool WebPageWindow::open(const QUrl &url, const QString &title, QWidget *parentW
         trText("这个网页在方块盒子内置窗口中打开"),
         accentColor().name(),
         callbacks,
-        stayHosts.join(QLatin1Char(',')));
+        stayHosts);
     m_impl->open = started;
     return started;
 #else

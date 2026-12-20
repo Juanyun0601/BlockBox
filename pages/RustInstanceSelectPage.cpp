@@ -6,6 +6,7 @@
  */
 #include "RustInstanceSelectPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <algorithm>
 
@@ -854,25 +855,28 @@ void RustInstanceSelectPage::addListCard(const HorizonInstance &inst, QListWidge
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
+    chipsLayout->setSpacing(14);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
+    };
+    auto addStatusChip = [&](const QString &text) {
+        QLabel *chip = new QLabel(text, chipsWidget);
         chip->setObjectName("modChip");
         chip->setProperty("cardRole", "chip");
         chipsLayout->addWidget(chip);
     };
 
-    addChip(inst.tag.isEmpty() ? tr("未绑定版本") : inst.tag);
-    addChip(stateText(inst));
+    addChip(CardMetaIcons::version(), inst.tag.isEmpty() ? tr("未绑定版本") : inst.tag);
+    addStatusChip(stateText(inst));
     if (!inst.category.isEmpty())
-        addChip(inst.category);
-    addChip(inst.lastPlayed.isValid()
+        addChip(CardMetaIcons::category(), inst.category);
+    addChip(CardMetaIcons::time(), inst.lastPlayed.isValid()
                 ? inst.lastPlayed.toString(QStringLiteral("yyyy-MM-dd HH:mm"))
                 : tr("从未游玩"));
 
-    QLabel *sizeChip = new QLabel(sizeText(inst.id));
-    sizeChip->setObjectName("modChip");
-    sizeChip->setProperty("cardRole", "chip");
+    auto *sizeChip = new CardMetaLabel(CardMetaIcons::size(), sizeText(inst.id), chipsWidget);
     chipsLayout->addWidget(sizeChip);
     m_sizeLabels[inst.id].append(sizeChip);
 

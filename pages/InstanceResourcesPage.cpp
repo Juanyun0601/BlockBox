@@ -6,6 +6,7 @@
  */
 #include "InstanceResourcesPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 #include "ResourcesPage.h"
 #include "components/AppInputDialog.h"
 #include "components/BlurLoadingOverlay.h"
@@ -840,24 +841,24 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
     QWidget *chipsWidget = new QWidget(card);
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(4);
+    chipsLayout->setSpacing(14);
 
     if (!info.latestVersion.isEmpty())
     {
-        QLabel *verChip = new QLabel(info.latestVersion, chipsWidget);
-        verChip->setObjectName("modChip");
+        auto *verChip = new CardMetaLabel(CardMetaIcons::version(),
+                                          info.latestVersion, chipsWidget);
         chipsLayout->addWidget(verChip);
     }
     if (!info.loaderType.isEmpty())
     {
-        QLabel *loaderChip = new QLabel(info.loaderType, chipsWidget);
-        loaderChip->setObjectName("modChip");
+        auto *loaderChip = new CardMetaLabel(CardMetaIcons::loader(),
+                                             info.loaderType, chipsWidget);
         chipsLayout->addWidget(loaderChip);
     }
     if (info.fileSize > 0)
     {
-        QLabel *sizeChip = new QLabel(formatFileSize(info.fileSize), chipsWidget);
-        sizeChip->setObjectName("modChip");
+        auto *sizeChip = new CardMetaLabel(CardMetaIcons::size(),
+                                           formatFileSize(info.fileSize), chipsWidget);
         chipsLayout->addWidget(sizeChip);
     }
     if (!info.enabled)
@@ -870,8 +871,7 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
         chipsLayout->addWidget(disabledChip);
     }
     // 分类标签（手动分类，默认隐藏，样式见 style.qss categoryChip="true"）
-    QLabel *categoryChip = new QLabel(chipsWidget);
-    categoryChip->setObjectName("modChip");
+    auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(), QString(), chipsWidget);
     categoryChip->setProperty("categoryChip", true);
     categoryChip->hide();
     chipsLayout->addWidget(categoryChip);
@@ -1133,26 +1133,27 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
     QWidget *chipsWidget = new QWidget(card);
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(4);
+    chipsLayout->setSpacing(14);
 
     // 存档显示"文件夹"，其他显示文件大小
     if (entry.isDir)
     {
-        QLabel *sizeChip = new QLabel(tr("文件夹"), chipsWidget);
-        sizeChip->setObjectName("modChip");
+        auto *sizeChip = new CardMetaLabel(CardMetaIcons::category(),
+                                           tr("文件夹"), chipsWidget);
         chipsLayout->addWidget(sizeChip);
     }
     else if (entry.fileSize > 0)
     {
-        QLabel *sizeChip = new QLabel(formatFileSize(entry.fileSize), chipsWidget);
-        sizeChip->setObjectName("modChip");
+        auto *sizeChip = new CardMetaLabel(CardMetaIcons::size(),
+                                           formatFileSize(entry.fileSize), chipsWidget);
         chipsLayout->addWidget(sizeChip);
     }
 
     if (entry.lastModified.isValid())
     {
-        QLabel *dateChip = new QLabel(entry.lastModified.toString("yyyy-MM-dd"), chipsWidget);
-        dateChip->setObjectName("modChip");
+        auto *dateChip = new CardMetaLabel(
+            CardMetaIcons::time(),
+            entry.lastModified.toString("yyyy-MM-dd"), chipsWidget);
         chipsLayout->addWidget(dateChip);
     }
     // 已禁用芯片（.disabled 后缀项）
@@ -1166,8 +1167,7 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
         chipsLayout->addWidget(disabledChip);
     }
     // 分类标签（手动分类，默认隐藏，样式见 style.qss categoryChip="true"）
-    QLabel *categoryChip = new QLabel(chipsWidget);
-    categoryChip->setObjectName("modChip");
+    auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(), QString(), chipsWidget);
     categoryChip->setProperty("categoryChip", true);
     categoryChip->hide();
     chipsLayout->addWidget(categoryChip);

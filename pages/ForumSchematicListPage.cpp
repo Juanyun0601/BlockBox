@@ -7,6 +7,7 @@
 
 #include "ForumSchematicListPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QAction>
 #include <QComboBox>
@@ -222,6 +223,7 @@ ProjectionCardParts createProjectionCard(QWidget *host,
                                          const QString &previewReferer,
                                          const QString &tooltip)
 {
+    Q_UNUSED(sourceTone);
     auto *card = new ForumKit::ClickableCard(host);
     card->setObjectName(QStringLiteral("modCardListItem"));
     card->setProperty("cardRole", "container");
@@ -267,8 +269,10 @@ ProjectionCardParts createProjectionCard(QWidget *host,
     auto *titleRow = new QHBoxLayout();
     titleRow->setSpacing(8);
     titleRow->setContentsMargins(0, 0, 0, 0);
-    titleRow->addWidget(makeProjectionChip(card, sourceName, sourceTone), 0,
-                        Qt::AlignVCenter);
+    if (!sourceName.trimmed().isEmpty()) {
+        titleRow->addWidget(new CardMetaLabel(CardMetaIcons::source(), sourceName, card), 0,
+                            Qt::AlignVCenter);
+    }
 
     auto *name = new ForumKit::ElidedLabel(card);
     name->setObjectName(QStringLiteral("modCardName"));

@@ -6,6 +6,7 @@
  */
 #include "InstanceFilePage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 #include "ResourcesPage.h"
 #include "components/BlurLoadingOverlay.h"
 #include "components/CardActionBar.h"
@@ -759,25 +760,23 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
     if (fileSize > 0 || m_fileType != Save)
     {
         QString sizeText = (m_fileType == Save)
             ? tr("文件夹")
             : formatFileSize(fileSize);
-        QLabel *sizeChip = new QLabel(sizeText);
-        sizeChip->setObjectName("modChip");
-        sizeChip->setProperty("cardRole", "chip");
+        auto *sizeChip = new CardMetaLabel(
+            m_fileType == Save ? CardMetaIcons::category() : CardMetaIcons::size(),
+            sizeText, chipsWidget);
         chipsLayout->addWidget(sizeChip);
     }
 
     if (lastModified.isValid())
     {
         QString dateText = lastModified.toString("yyyy-MM-dd");
-        QLabel *dateChip = new QLabel(dateText);
-        dateChip->setObjectName("modChip");
-        dateChip->setProperty("cardRole", "chip");
+        auto *dateChip = new CardMetaLabel(CardMetaIcons::time(), dateText, chipsWidget);
         chipsLayout->addWidget(dateChip);
     }
 
@@ -808,14 +807,17 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
     }
 
     // 分类标签（手动分类，默认隐藏，样式见 style.qss categoryChip="true"）
-    QLabel *categoryChip = new QLabel();
-    categoryChip->setObjectName("modChip");
+    auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(), QString(), chipsWidget);
     categoryChip->setProperty("categoryChip", true);
     const QString listCatName = m_categoryManager->categoryNameOf(fileName);
     if (!listCatName.isEmpty())
     {
         categoryChip->setText(listCatName);
         categoryChip->show();
+    }
+    else
+    {
+        categoryChip->hide();
     }
     chipsLayout->addWidget(categoryChip);
 

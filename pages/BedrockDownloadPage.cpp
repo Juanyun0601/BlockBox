@@ -6,6 +6,7 @@
 
 #include "BedrockDownloadPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QFont>
 #include <QHBoxLayout>
@@ -305,18 +306,17 @@ QWidget *BedrockDownloadPage::createVersionCard(const BedrockVersionEntry &entry
     QWidget *chipsWidget = new QWidget(card);
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text, chipsWidget);
-        chip->setObjectName("modChip");
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
     };
 
     if (!entry.date.isEmpty())
-        addChip(entry.date);
-    addChip(versionTypeName(entry.type));
+        addChip(CardMetaIcons::time(), entry.date);
+    addChip(CardMetaIcons::type(), versionTypeName(entry.type));
     chipsLayout->addStretch();
 
     infoLayout->addWidget(chipsWidget);

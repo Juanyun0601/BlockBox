@@ -6,6 +6,7 @@
  */
 
 #include "ContentCartDialog.h"
+#include "components/CardMetaLabel.h"
 
 #include "utils/IconHelper.h"
 #include "utils/McimHelper.h"
@@ -260,22 +261,41 @@ QWidget *ContentCartDialog::createItemRow(const CartItem &item, int index)
 
     auto *chipRow = new QHBoxLayout();
     chipRow->setContentsMargins(0, 0, 0, 0);
-    chipRow->setSpacing(6);
+    chipRow->setSpacing(14);
 
-    auto addChip = [&](const QString &text) {
-        if (text.isEmpty())
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
             return;
-        auto *chip = new QLabel(text, row);
-        chip->setObjectName(QStringLiteral("modChip"));
-        chipRow->addWidget(chip);
+        chipRow->addWidget(new CardMetaLabel(iconPath, text, row));
     };
-    addChip(item.displayType());
+    QString typeIcon = CardMetaIcons::type();
+    switch (item.contentType) {
+    case ContentType::Mod:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_mods.svg");
+        break;
+    case ContentType::DataPack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_datapacks.svg");
+        break;
+    case ContentType::ResourcePack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_resourcepacks.svg");
+        break;
+    case ContentType::ShaderPack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_shaders.svg");
+        break;
+    case ContentType::World:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_worlds.svg");
+        break;
+    case ContentType::Modpack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_resources.svg");
+        break;
+    }
+    addChip(typeIcon, item.displayType());
     if (!item.info.gameVersions.isEmpty())
-        addChip(item.info.gameVersions.first());
+        addChip(CardMetaIcons::version(), item.info.gameVersions.first());
     if (!item.info.loaders.isEmpty())
-        addChip(item.info.loaders.first());
+        addChip(CardMetaIcons::loader(), item.info.loaders.first());
     if (!item.info.latestVersion.isEmpty())
-        addChip(item.info.latestVersion);
+        addChip(CardMetaIcons::version(), item.info.latestVersion);
     chipRow->addStretch();
     infoColumn->addLayout(chipRow);
 

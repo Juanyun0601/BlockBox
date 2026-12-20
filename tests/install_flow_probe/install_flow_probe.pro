@@ -16,6 +16,8 @@ INCLUDEPATH += $$PWD/fake $$PWD/../..
 
 SOURCES += install_flow_probe.cpp \
            ../../pages/LoaderDetailPage.cpp \
+           ../../components/CardHoverReveal.cpp \
+           ../../components/CardMetaLabel.cpp \
            ../../components/MasonryContentCard.cpp \
            ../../components/CustomCheckBox.cpp \
            ../../components/NotificationManager.cpp \
@@ -30,6 +32,8 @@ SOURCES += install_flow_probe.cpp \
            ../../platform.cpp
 
 HEADERS += ../../pages/LoaderDetailPage.h \
+           ../../components/CardHoverReveal.h \
+           ../../components/CardMetaLabel.h \
            ../../components/MasonryContentCard.h \
            ../../components/CustomCheckBox.h \
            ../../components/NotificationManager.h \

@@ -804,3 +804,82 @@ std::string JvmHost::GetSystemProperty(const std::string&)
 }  // namespace bb
 
 #endif  // HARMONY_OS
+
+#if defined(ANDROID_OS)
+// 由 BlockBoxActivity(ART 线程 + App 类加载器) 调用：
+// 对每个还没跑过 JNI_OnLoad 的 libSDL3 映射，用 ART 的 JavaVM 补跑一次它的 JNI_OnLoad。
+// 关键点：必须在 ART 的 Java 线程里调用（FindClass 要用 App 类加载器找 org.libsdl.app.*）。
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_blockbox_launcher_BlockBoxActivity_nativeFixSdl(JNIEnv *env, jclass)
+{
+    JavaVM *vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK || vm == nullptr) {
+        return JNI_FALSE;
+    }
+    FILE *f = ::fopen("/proc/self/maps", "r");
+    if (!f) {
+        return JNI_FALSE;
+    }
+    unsigned long bases[8];
+    int nbases = 0;
+    char line[2048];
+    while (::fgets(line, sizeof(line), f)) {
+        if (!::strstr(line, "libSDL3.so")) {
+            continue;
+        }
+        unsigned long start = 0, end = 0, offset = 0;
+        char perms[8] = {0};
+        if (::sscanf(line, "%lx-%lx %7s %lx", &start, &end, perms, &offset) != 4) {
+            continue;
+        }
+        if (offset != 0 || perms[0] != 'r' || perms[2] != 'x') {
+            continue;
+        }
+        bool dup = false;
+        for (int i = 0; i < nbases; ++i) {
+            if (bases[i] == start) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup && nbases < 8) {
+            bases[nbases++] = start;
+        }
+    }
+    ::fclose(f);
+    bool fixed = false;
+    for (int i = 0; i < nbases; ++i) {
+        void *curVm = nullptr;
+        ::memcpy(&curVm, reinterpret_cast<void *>(bases[i] + 0x20cbe0UL), sizeof(curVm));
+        if (curVm != nullptr) {
+            continue;
+        }
+        typedef jint (*JniOnLoadFn)(JavaVM *, void *);
+        JniOnLoadFn onLoad = reinterpret_cast<JniOnLoadFn>(bases[i] + 0xb2c9cUL);
+        jint r = onLoad(vm, nullptr);
+        char msg[256];
+        ::snprintf(msg, sizeof(msg), "[bb_fix_sdl] JNI_OnLoad @%p base=%p -> %d\n",
+                   reinterpret_cast<void *>(onLoad), reinterpret_cast<void *>(bases[i]), static_cast<int>(r));
+        ::fwrite(msg, 1, ::strlen(msg), stderr);
+        FILE *lf = ::fopen("/sdcard/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
+        if (!lf) {
+            lf = ::fopen("/storage/emulated/0/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
+        }
+        if (lf) {
+            ::fputs(msg, lf);
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            if (lf) ::fputs("[bb_fix_sdl] cleared pending exception after JNI_OnLoad\n", lf);
+        } else {
+            if (lf) ::fputs("[bb_fix_sdl] no pending exception after JNI_OnLoad\n", lf);
+        }
+        if (lf) ::fclose(lf);
+        fixed = true;
+    }
+    // 返回 true 表示「已经处理过了」（无论成功失败都不必反复轮询）
+    return fixed ? JNI_TRUE : JNI_FALSE;
+}
+#endif
+
+

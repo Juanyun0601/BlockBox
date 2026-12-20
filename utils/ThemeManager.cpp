@@ -449,6 +449,7 @@ QMap<QString, QString> ThemeManager::buildTokenTable() const
 
         T["@TEXT_SECONDARY@"]  = "#666666";
         T["@TEXT_TERTIARY@"]   = "#888888";
+        T["@TEXT_META@"]       = "#7c8794";
         T["@TEXT_DISABLED@"]   = "#bbbbbb";
 
         T["@DANGER_BG@"]       = "#ffebee";
@@ -484,6 +485,7 @@ QMap<QString, QString> ThemeManager::buildTokenTable() const
 
         T["@TEXT_SECONDARY@"]  = "#b0b0b0";
         T["@TEXT_TERTIARY@"]   = "#808080";
+        T["@TEXT_META@"]       = "#9ca3af";
         T["@TEXT_DISABLED@"]   = "#808080";
 
         T["@DANGER_BG@"]       = "#5d2d2d";
@@ -519,6 +521,7 @@ QMap<QString, QString> ThemeManager::buildTokenTable() const
 
         T["@TEXT_SECONDARY@"]  = "#b0b0b0";
         T["@TEXT_TERTIARY@"]   = "#808080";
+        T["@TEXT_META@"]       = "#9ca3af";
         T["@TEXT_DISABLED@"]   = "#808080";
 
         T["@DANGER_BG@"]       = "#5d2d2d";

@@ -6,6 +6,7 @@
  */
 #include "ForgeVersionListPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <algorithm>
 
@@ -1099,14 +1100,16 @@ void ForgeVersionListPage::addVersionCard(const ForgeVersionInfo &info,
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
     for (const QString &chip : chips) {
         if (chip.isEmpty())
             continue;
-        QLabel *chipLabel = new QLabel(chip, chipsWidget);
-        chipLabel->setObjectName("modChip");
-        chipLabel->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chipLabel);
+        QString iconPath = CardMetaIcons::version();
+        if (chip.startsWith(QStringLiteral("Build ")) || chip == tr("经典安装"))
+            iconPath = CardMetaIcons::type();
+        else if (chip.length() == 10 && chip.count(QLatin1Char('-')) == 2)
+            iconPath = CardMetaIcons::time();
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, chip, chipsWidget));
     }
     if (!info.isAvailable) {
         QLabel *unavailableChip = new QLabel(tr("不可用"), chipsWidget);

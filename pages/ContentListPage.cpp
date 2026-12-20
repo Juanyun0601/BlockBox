@@ -1,5 +1,6 @@
 #include "ContentListPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 #include "components/BlurLoadingOverlay.h"
 #include "components/FavoriteFolderDialog.h"
 #include "components/LocalCategoryDialog.h"
@@ -580,30 +581,31 @@ QWidget *ContentListPage::createListCard(const ModInfo &info)
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
     if (!info.latestVersion.isEmpty()) {
-        QLabel *verChip = new QLabel(info.latestVersion);
-        verChip->setObjectName("modChip");
-        verChip->setProperty("cardRole", "chip");
+        auto *verChip = new CardMetaLabel(CardMetaIcons::version(),
+                                          info.latestVersion, chipsWidget);
         chipsLayout->addWidget(verChip);
     }
     if (!info.loaderType.isEmpty()) {
-        QLabel *loaderChip = new QLabel(info.loaderType);
-        loaderChip->setObjectName("modChip");
-        loaderChip->setProperty("cardRole", "chip");
+        auto *loaderChip = new CardMetaLabel(CardMetaIcons::loader(),
+                                             info.loaderType, chipsWidget);
         chipsLayout->addWidget(loaderChip);
     }
 
     // 分类标签（手动分类，默认隐藏，样式见 style.qss categoryChip="true"）
-    QLabel *categoryChip = new QLabel();
-    categoryChip->setObjectName("modChip");
+    auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(), QString(), chipsWidget);
     categoryChip->setProperty("categoryChip", true);
     const QString listCatName = m_categoryManager->categoryNameOf(info.fileName);
     if (!listCatName.isEmpty())
     {
         categoryChip->setText(listCatName);
         categoryChip->show();
+    }
+    else
+    {
+        categoryChip->hide();
     }
     chipsLayout->addWidget(categoryChip);
 

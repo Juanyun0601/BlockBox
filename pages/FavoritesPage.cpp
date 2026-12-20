@@ -6,6 +6,8 @@
  */
 #include "FavoritesPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
+#include "utils/ResourceMeta.h"
 
 #include <QAction>
 #include <QApplication>
@@ -299,45 +301,41 @@ void FavoritesPage::addListCard(const FavoriteItem &item)
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(16);
 
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("modChip");
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
     };
 
-    addChip(item.displayType());
-    if (!item.source.isEmpty())
-    {
-        addChip(item.source == "curseforge"
-                    ? QStringLiteral("CurseForge")
-                    : item.source == "blockbox" ? tr("方块盒子")
-                    : item.source == "horizon" ? QStringLiteral("Horizon")
-                                               : QStringLiteral("Modrinth"));
+    QString typeIcon = CardMetaIcons::type();
+    switch (static_cast<ContentType>(item.contentType)) {
+    case ContentType::Mod:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_mods.svg");
+        break;
+    case ContentType::DataPack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_datapacks.svg");
+        break;
+    case ContentType::ResourcePack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_resourcepacks.svg");
+        break;
+    case ContentType::ShaderPack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_shaders.svg");
+        break;
+    case ContentType::World:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_worlds.svg");
+        break;
+    case ContentType::Modpack:
+        typeIcon = QStringLiteral(":/Images/Icons/nav_resources.svg");
+        break;
     }
-    if (item.downloadCount > 0)
-    {
-        QString countStr;
-        if (item.downloadCount >= 1000000)
-        {
-            countStr = QString::number(item.downloadCount / 1000000.0, 'f', 1) + "M";
-        }
-        else if (item.downloadCount >= 1000)
-        {
-            countStr = QString::number(item.downloadCount / 1000.0, 'f', 1) + "K";
-        }
-        else
-        {
-            countStr = QString::number(item.downloadCount);
-        }
-        addChip(QStringLiteral("↓ ") + countStr);
-    }
-    if (item.addedAt > 0)
-    {
-        QDateTime addedTime = QDateTime::fromMSecsSinceEpoch(item.addedAt);
-        addChip(addedTime.toString("yyyy-MM-dd"));
+    addChip(typeIcon, item.displayType());
+    addChip(CardMetaIcons::source(), ResourceMeta::sourceName(item.source));
+    addChip(CardMetaIcons::download(), ResourceMeta::downloadCount(item.downloadCount));
+    if (item.addedAt > 0) {
+        addChip(CardMetaIcons::time(), ResourceMeta::relativeTime(
+                    QDateTime::fromMSecsSinceEpoch(item.addedAt)));
     }
 
     chipsLayout->addStretch();

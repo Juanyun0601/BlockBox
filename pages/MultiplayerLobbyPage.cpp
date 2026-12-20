@@ -9,6 +9,7 @@
  * 支持列表与瀑布流切换；单击卡片进入本页内叠着的房间详情页。
  */
 #include "MultiplayerLobbyPage.h"
+#include "components/CardMetaLabel.h"
 
 #include "components/ContentViewSwitch.h"
 #include "components/ForumKit.h"
@@ -1021,22 +1022,22 @@ QWidget *MultiplayerLobbyPage::createRoomListCard(const ForumLobbyRoom &room)
     chips->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     auto *chipRow = new QHBoxLayout(chips);
     chipRow->setContentsMargins(0, 0, 0, 0);
-    chipRow->setSpacing(6);
+    chipRow->setSpacing(14);
 
-    auto addChip = [&](const QString &text) {
-        auto *chip = new QLabel(text, chips);
-        chip->setObjectName(QStringLiteral("modChip"));
-        chip->setProperty("cardRole", "chip");
-        chipRow->addWidget(chip);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipRow->addWidget(new CardMetaLabel(iconPath, text, chips));
     };
     if (!room.gameVersion.isEmpty())
-        addChip(room.gameVersion);
+        addChip(CardMetaIcons::version(), room.gameVersion);
     if (!room.loader.isEmpty())
-        addChip(room.loader);
-    addChip(room.coreLabel.isEmpty() ? ForumLobbyService::coreDisplayName(room.core)
+        addChip(CardMetaIcons::loader(), room.loader);
+    addChip(CardMetaIcons::type(),
+            room.coreLabel.isEmpty() ? ForumLobbyService::coreDisplayName(room.core)
                                      : room.coreLabel);
     if (room.joinCount > 0)
-        addChip(tr("%1 次加入").arg(room.joinCount));
+        addChip(CardMetaIcons::author(), tr("%1 次加入").arg(room.joinCount));
     chipRow->addStretch(1);
     infoLayout->addWidget(chips);
 

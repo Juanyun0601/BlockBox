@@ -13,6 +13,8 @@ INCLUDEPATH += $$PWD/fake $$PWD/../..
 
 SOURCES += loader_detail_probe.cpp \
            ../../pages/LoaderDetailPage.cpp \
+           ../../components/CardHoverReveal.cpp \
+           ../../components/CardMetaLabel.cpp \
            ../../components/MasonryContentCard.cpp \
            ../../components/CustomCheckBox.cpp \
            ../../components/NotificationManager.cpp \
@@ -23,6 +25,8 @@ SOURCES += loader_detail_probe.cpp \
            ../../platform.cpp
 
 HEADERS += ../../pages/LoaderDetailPage.h \
+           ../../components/CardHoverReveal.h \
+           ../../components/CardMetaLabel.h \
            ../../components/MasonryContentCard.h \
            ../../components/CustomCheckBox.h \
            ../../components/NotificationManager.h \

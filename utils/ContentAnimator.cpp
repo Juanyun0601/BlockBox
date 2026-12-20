@@ -47,11 +47,15 @@ void ContentAnimator::animateStaggered(const QVector<QWidget*> &widgets,
     m_animating = true;
     m_animatedWidgets = widgets;
 
-    auto *group = new QSequentialAnimationGroup(this);
+    // 每个目标各自「延迟 → 淡入」，各个延迟互不等待：
+    // 旧实现把所有目标的停顿和淡入串成一条时间线，页面上的卡片越多、
+    // 最后几块出现得越晚（N 块要等 N × (延迟 + 淡入)）；现在总耗时只剩
+    // 「最后一个延迟 + 淡入时长」，出现顺序和观感保持不变。
+    auto *group = new QParallelAnimationGroup(this);
 
-    for (int i = 0; i < widgets.size(); ++i)
+    int order = 0;
+    for (QWidget *w : widgets)
     {
-        QWidget *w = widgets[i];
         if (!w) continue;
 
         applyInitialState(w);
@@ -65,13 +69,26 @@ void ContentAnimator::animateStaggered(const QVector<QWidget*> &widgets,
         anim->setEndValue(1.0);
         anim->setEasingCurve(easing);
 
-        group->addPause(staggerDelay);
-        group->addAnimation(anim);
+        const int delay = qMax(0, staggerDelay) * order;
+        ++order;
+        if (delay <= 0)
+        {
+            group->addAnimation(anim);
+        }
+        else
+        {
+            // 用「停顿 + 淡入」作为并行组里的子时间线，各自按自己的延迟开场
+            auto *slot = new QSequentialAnimationGroup();
+            slot->addPause(delay);
+            slot->addAnimation(anim);
+            group->addAnimation(slot);
+        }
     }
 
-    connect(group, &QSequentialAnimationGroup::finished, this, [this, widgets]()
+    connect(group, &QParallelAnimationGroup::finished, this, [this, widgets]()
     {
         m_animating = false;
+        m_animatedWidgets.clear();
         for (QWidget *w : widgets)
         {
             if (w) {

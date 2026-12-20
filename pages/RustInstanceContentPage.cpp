@@ -6,6 +6,7 @@
  */
 #include "RustInstanceContentPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -745,19 +746,18 @@ QWidget *RustInstanceContentPage::buildListCard(const Entry &entry)
 
     QHBoxLayout *chips = new QHBoxLayout();
     chips->setContentsMargins(0, 0, 0, 0);
-    chips->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text, card);
-        chip->setObjectName(QStringLiteral("modChip"));
-        chip->setProperty("cardRole", "chip");
-        chips->addWidget(chip);
+    chips->setSpacing(14);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chips->addWidget(new CardMetaLabel(iconPath, text, card));
     };
     if (!entry.isDir)
-        addChip(HorizonPaths::humanSize(entry.size));
+        addChip(CardMetaIcons::size(), HorizonPaths::humanSize(entry.size));
     else if (m_kind != Saves)
-        addChip(tr("文件夹"));
+        addChip(CardMetaIcons::category(), tr("文件夹"));
     if (entry.modified.isValid())
-        addChip(entry.modified.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        addChip(CardMetaIcons::time(), entry.modified.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
     if (!entry.enabled) {
         QLabel *disabledChip = new QLabel(tr("已禁用"), card);
         disabledChip->setObjectName(QStringLiteral("modChip"));

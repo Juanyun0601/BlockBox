@@ -1,5 +1,6 @@
 #include "LoaderDetailPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 #include "utils/IconHelper.h"
 #include "utils/LoaderCompatibility.h"
 #include "utils/ThemeManager.h"
@@ -724,16 +725,12 @@ void LoaderDetailPage::createLoaderListCard(const QString &name, const QString &
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
-    QLabel *mcChip = new QLabel(tr("MC: ?"));
-    mcChip->setObjectName("modChip");
-    mcChip->setProperty("cardRole", "chip");
+    auto *mcChip = new CardMetaLabel(CardMetaIcons::version(), tr("MC: ?"), chipsWidget);
     chipsLayout->addWidget(mcChip);
 
-    QLabel *latestChip = new QLabel(tr("未知"));
-    latestChip->setObjectName("modChip");
-    latestChip->setProperty("cardRole", "chip");
+    auto *latestChip = new CardMetaLabel(CardMetaIcons::loader(), tr("未知"), chipsWidget);
     chipsLayout->addWidget(latestChip);
 
     chipsLayout->addStretch();

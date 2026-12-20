@@ -1,5 +1,6 @@
 #include "ModListPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 #include "components/BlurLoadingOverlay.h"
 #include "utils/IconHelper.h"
 #include "utils/SettingsManager.h"
@@ -208,18 +209,16 @@ void ModListPage::onScanCompleted(const LocalModList &result)
         QWidget *chipsWidget = new QWidget();
         QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
         chipsLayout->setContentsMargins(0, 0, 0, 0);
-        chipsLayout->setSpacing(6);
+        chipsLayout->setSpacing(14);
 
         if (!info.latestVersion.isEmpty()) {
-            QLabel *verChip = new QLabel(info.latestVersion);
-            verChip->setObjectName("modChip");
-            verChip->setProperty("cardRole", "chip");
+            auto *verChip = new CardMetaLabel(CardMetaIcons::version(),
+                                              info.latestVersion, chipsWidget);
             chipsLayout->addWidget(verChip);
         }
         if (!info.loaderType.isEmpty()) {
-            QLabel *loaderChip = new QLabel(info.loaderType);
-            loaderChip->setObjectName("modChip");
-            loaderChip->setProperty("cardRole", "chip");
+            auto *loaderChip = new CardMetaLabel(CardMetaIcons::loader(),
+                                                 info.loaderType, chipsWidget);
             chipsLayout->addWidget(loaderChip);
         }
         chipsLayout->addStretch();

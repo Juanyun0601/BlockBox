@@ -29,18 +29,22 @@ static void refreshStyleAfterEffect(QWidget *widget)
     widget->style()->polish(widget);
     widget->update();
 
-    // 对所有子控件也触发样式重算，尤其是 QPushButton 等依赖 QSS objectName 的控件
+    // 只重算当前真正显示着的子控件：隐藏的页签 / 折叠区在离屏绘制期间根本没被画出来，
+    // 不会受透明度效果影响；整页重算时跳过它们能省下大量样式计算。
+    // 根控件上的 update() 已经会触发整棵子树重绘，无需逐个 update。
     const auto buttons = widget->findChildren<QPushButton *>();
     for (QPushButton *btn : buttons) {
+        if (!btn->isVisible())
+            continue;
         btn->style()->unpolish(btn);
         btn->style()->polish(btn);
-        btn->update();
     }
     const auto labels = widget->findChildren<QLabel *>();
     for (QLabel *lbl : labels) {
+        if (!lbl->isVisible())
+            continue;
         lbl->style()->unpolish(lbl);
         lbl->style()->polish(lbl);
-        lbl->update();
     }
 }
 
@@ -50,7 +54,18 @@ static void refreshStyleAfterEffect(QWidget *widget)
 // 因此切换目标页含 QOpenGLWidget 时跳过透明度效果，仅保留位置动画。
 static bool containsOpenGLWidget(QWidget *widget)
 {
-    return widget && widget->findChild<QOpenGLWidget *>() != nullptr;
+    if (!widget)
+        return false;
+
+    // 页面上出现过 QOpenGLWidget 后就记住：它不会自己消失，
+    // 不必每次切页都在整棵控件树里做一次递归查找。
+    if (widget->property("bbHasOpenGLChild").toBool())
+        return true;
+
+    const bool has = widget->findChild<QOpenGLWidget *>() != nullptr;
+    if (has)
+        widget->setProperty("bbHasOpenGLChild", true);
+    return has;
 }
 
 PageTransitionAnimator::~PageTransitionAnimator()
@@ -101,8 +116,18 @@ void PageTransitionAnimator::animateToIndex(int index)
 
 void PageTransitionAnimator::animateToWidget(QWidget *widget)
 {
-    if (!m_stackedWidget || !widget || m_animating)
+    if (!m_stackedWidget || !widget)
         return;
+
+    // 上一段切换还没播完时用户又点了别的页：旧实现直接 return，
+    // 这一次跳转就被丢掉了（导航/标题已经变了，页面却停在原地）。
+    // 先把旧动画立刻收尾，再开始新的切换。
+    if (m_animating)
+    {
+        if (m_stackedWidget->currentWidget() == widget)
+            return;
+        finishActiveAnimation(false);
+    }
 
     QWidget *from = m_stackedWidget->currentWidget();
     if (from == widget)
@@ -113,6 +138,9 @@ void PageTransitionAnimator::animateToWidget(QWidget *widget)
         m_stackedWidget->setCurrentWidget(widget);
         return;
     }
+
+    const bool fromHadEffect = from && !containsOpenGLWidget(from);
+    const bool toHadEffect = !containsOpenGLWidget(widget);
 
     m_animating = true;
     emit transitionStarted();
@@ -154,13 +182,71 @@ void PageTransitionAnimator::animateToWidget(QWidget *widget)
         return;
     }
 
-    connect(group, &QParallelAnimationGroup::finished, this, [this]()
+    m_activeGroup = group;
+    m_activeFrom = from;
+    m_activeTo = widget;
+    m_activeFromHadEffect = fromHadEffect;
+    m_activeToHadEffect = toHadEffect;
+
+    connect(group, &QParallelAnimationGroup::finished, this, [this, group]()
     {
+        if (m_activeGroup != group)
+            return;
+
+        cleanupActiveEffects();
+        m_activeGroup = nullptr;
+        m_activeFrom = nullptr;
+        m_activeTo = nullptr;
+        m_activeFromHadEffect = false;
+        m_activeToHadEffect = false;
         m_animating = false;
         emit transitionFinished();
     });
 
     group->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void PageTransitionAnimator::finishActiveAnimation(bool notify)
+{
+    QParallelAnimationGroup *group = m_activeGroup;
+    m_activeGroup = nullptr;
+    if (group)
+    {
+        // 不再等它自然播完：断开 finished 回调后立刻停掉并销毁
+        group->disconnect(this);
+        group->stop();
+        group->deleteLater();
+    }
+
+    // 位移动画可能把页面停在半路：收尾时把两端页面摆回铺满位置，
+    // 免得下一次直接用淡入方式切回来时停在偏移处。
+    if (m_stackedWidget)
+    {
+        if (m_activeFrom)
+            m_activeFrom->setGeometry(m_stackedWidget->rect());
+        if (m_activeTo)
+            m_activeTo->setGeometry(m_stackedWidget->rect());
+    }
+
+    cleanupActiveEffects();
+    m_activeFrom = nullptr;
+    m_activeTo = nullptr;
+    m_activeFromHadEffect = false;
+    m_activeToHadEffect = false;
+    m_animating = false;
+    if (notify)
+        emit transitionFinished();
+}
+
+void PageTransitionAnimator::cleanupActiveEffects()
+{
+    if (m_activeFrom && m_activeFromHadEffect)
+        m_activeFrom->setGraphicsEffect(nullptr);
+    if (m_activeTo && m_activeToHadEffect)
+    {
+        m_activeTo->setGraphicsEffect(nullptr);
+        refreshStyleAfterEffect(m_activeTo);
+    }
 }
 
 QParallelAnimationGroup* PageTransitionAnimator::createFadeAnimation(QWidget *from, QWidget *to)
@@ -196,12 +282,6 @@ QParallelAnimationGroup* PageTransitionAnimator::createFadeAnimation(QWidget *fr
         anim->setEasingCurve(m_easingCurve);
         group->addAnimation(anim);
     }
-
-    connect(group, &QParallelAnimationGroup::finished, to, [to]()
-    {
-        to->setGraphicsEffect(nullptr);
-        refreshStyleAfterEffect(to);
-    });
 
     return group;
 }
@@ -266,12 +346,6 @@ QParallelAnimationGroup* PageTransitionAnimator::createSlideAnimation(QWidget *f
         group->addAnimation(opacityAnim);
     }
 
-    connect(group, &QParallelAnimationGroup::finished, to, [to]()
-    {
-        to->setGraphicsEffect(nullptr);
-        refreshStyleAfterEffect(to);
-    });
-
     return group;
 }
 
@@ -309,12 +383,6 @@ QParallelAnimationGroup* PageTransitionAnimator::createZoomAnimation(QWidget *fr
         opacityAnim->setEasingCurve(m_easingCurve);
         group->addAnimation(opacityAnim);
     }
-
-    connect(group, &QParallelAnimationGroup::finished, to, [to]()
-    {
-        to->setGraphicsEffect(nullptr);
-        refreshStyleAfterEffect(to);
-    });
 
     return group;
 }
@@ -364,12 +432,6 @@ QParallelAnimationGroup* PageTransitionAnimator::createFadeSlideUpAnimation(QWid
         opacityAnim->setEasingCurve(QEasingCurve::OutCubic);
         group->addAnimation(opacityAnim);
     }
-
-    connect(group, &QParallelAnimationGroup::finished, to, [to]()
-    {
-        to->setGraphicsEffect(nullptr);
-        refreshStyleAfterEffect(to);
-    });
 
     return group;
 }

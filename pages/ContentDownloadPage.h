@@ -225,6 +225,8 @@ private:
     bool m_isLoading;
     int m_pendingCount;
     int m_totalHits;
+    /** 构造后延迟排队的首屏加载是否已被别处提前触发（避免同一份列表加载两次） */
+    bool m_initialLoadRequested = false;
 
     QList<ModCategory> m_categories;
     QMap<int, QList<ModCategory>> m_categoriesCache;

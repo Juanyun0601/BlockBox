@@ -7,6 +7,7 @@
 
 #include "ForumThreadListPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QClipboard>
 #include <QComboBox>
@@ -127,22 +128,35 @@ QString plainTextOf(const QString &raw)
 
 /** 卡片胶囊行：与模组卡片的芯片行同款，最多排 maxCount 个，窄窗口也不至于挤成一团 */
 QWidget *makeChipRow(QWidget *parent, const QStringList &texts, const QString &objectName,
-                     int maxCount = 5)
+                     int maxCount = 5, const QStringList &icons = QStringList())
 {
     auto *chips = new QWidget(parent);
     chips->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     auto *row = new QHBoxLayout(chips);
     row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(6);
+    const bool metaStyle = icons.size() == texts.size();
+    row->setSpacing(metaStyle ? 14 : 6);
 
     int shown = 0;
-    for (const QString &text : texts)
+    for (int i = 0; i < texts.size(); ++i)
     {
+        const QString &text = texts.at(i);
         if (text.trimmed().isEmpty())
             continue;
-        auto *chip = new QLabel(text, chips);
-        chip->setObjectName(objectName);
-        chip->setProperty("cardRole", "chip");
+        QLabel *chip = nullptr;
+        if (metaStyle)
+        {
+            auto *meta = new CardMetaLabel(icons.at(i), text, chips);
+            meta->setObjectName(objectName);
+            meta->setProperty("cardRole", "chip");
+            chip = meta;
+        }
+        else
+        {
+            chip = new QLabel(text, chips);
+            chip->setObjectName(objectName);
+            chip->setProperty("cardRole", "chip");
+        }
         row->addWidget(chip);
         if (++shown >= maxCount)
             break;
@@ -1223,8 +1237,16 @@ QWidget *ForumThreadListPage::createNavListCard(const NavCard &card)
     }
 
     QStringList chips;
+    QStringList chipIcons;
     chips << card.kindLabel << card.sourceLabel << card.chips;
-    infoLayout->addWidget(makeChipRow(info, chips, QStringLiteral("modChip")));
+    chipIcons << CardMetaIcons::type() << CardMetaIcons::source();
+    for (const QString &chip : card.chips) {
+        chipIcons << ((chip.contains(QStringLiteral("前"))
+                       || chip == QStringLiteral("刚刚"))
+                          ? CardMetaIcons::time()
+                          : CardMetaIcons::category());
+    }
+    infoLayout->addWidget(makeChipRow(info, chips, QStringLiteral("modChip"), 5, chipIcons));
     layout->addWidget(info, 1);
 
     // 右侧：复制地址 / 打开（与模组卡片的图标按钮同一套）

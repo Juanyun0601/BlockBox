@@ -6,6 +6,7 @@
  */
 #include "InstanceSelectPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QApplication>
 #include <QCache>
@@ -996,28 +997,25 @@ void InstanceSelectPage::addInstanceCard(const QFileInfo &instanceInfo, QListWid
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
     if (!instanceData.versionNumber.isEmpty()) {
-        QLabel *versionChip = new QLabel(instanceData.versionNumber);
-        versionChip->setObjectName("modChip");
-        versionChip->setProperty("cardRole", "chip");
+        auto *versionChip = new CardMetaLabel(CardMetaIcons::version(),
+                                              instanceData.versionNumber, chipsWidget);
         chipsLayout->addWidget(versionChip);
     }
 
     if (!instanceData.loaderType.isEmpty()) {
-        QLabel *loaderChip = new QLabel(instanceData.loaderType);
-        loaderChip->setObjectName("modChip");
-        loaderChip->setProperty("cardRole", "chip");
+        auto *loaderChip = new CardMetaLabel(CardMetaIcons::loader(),
+                                             instanceData.loaderType, chipsWidget);
         chipsLayout->addWidget(loaderChip);
     }
 
     QString lastPlayedStr = instanceData.lastPlayed.isValid()
         ? instanceData.lastPlayed.toString("yyyy-MM-dd HH:mm")
         : tr("从未游玩");
-    QLabel *playedChip = new QLabel(lastPlayedStr);
-    playedChip->setObjectName("modChip");
-    playedChip->setProperty("cardRole", "chip");
+    auto *playedChip = new CardMetaLabel(CardMetaIcons::time(),
+                                         lastPlayedStr, chipsWidget);
     chipsLayout->addWidget(playedChip);
 
     QString sizeStr;
@@ -1029,9 +1027,7 @@ void InstanceSelectPage::addInstanceCard(const QFileInfo &instanceInfo, QListWid
         sizeStr = QString("%1 KB").arg(instanceData.sizeBytes / 1024);
     else
         sizeStr = QString("%1 B").arg(instanceData.sizeBytes);
-    QLabel *sizeChip = new QLabel(sizeStr);
-    sizeChip->setObjectName("modChip");
-    sizeChip->setProperty("cardRole", "chip");
+    auto *sizeChip = new CardMetaLabel(CardMetaIcons::size(), sizeStr, chipsWidget);
     chipsLayout->addWidget(sizeChip);
 
     if (instanceData.sizeBytes < 0)
@@ -1039,9 +1035,8 @@ void InstanceSelectPage::addInstanceCard(const QFileInfo &instanceInfo, QListWid
 
     const QString category = SettingsManager::instance()->getInstanceCategory(instanceInfo.absoluteFilePath());
     if (!category.isEmpty()) {
-        QLabel *categoryChip = new QLabel(category);
-        categoryChip->setObjectName("modChip");
-        categoryChip->setProperty("cardRole", "chip");
+        auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(),
+                                               category, chipsWidget);
         categoryChip->setProperty("categoryChip", true);
         chipsLayout->addWidget(categoryChip);
     }

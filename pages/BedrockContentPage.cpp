@@ -1,5 +1,6 @@
 #include "BedrockContentPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include "../layouts/FlowLayout.h"
 #include "../layouts/MasonryLayout.h"
@@ -644,20 +645,17 @@ void BedrockContentPage::addListCard(const ModInfo &info)
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
-    auto addChip = [&](const QString &text) {
-        if (text.isEmpty())
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
             return;
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("modChip");
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
     };
-    addChip(info.categories.value(0));
-    addChip(info.gameVersions.value(0));
+    addChip(CardMetaIcons::category(), info.categories.value(0));
+    addChip(CardMetaIcons::version(), info.gameVersions.value(0));
     if (info.dateModified.isValid())
-        addChip(info.dateModified.toString("yyyy-MM-dd"));
+        addChip(CardMetaIcons::time(), info.dateModified.toString("yyyy-MM-dd"));
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);
     mainLayout->addLayout(infoLayout, 1);

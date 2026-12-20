@@ -7,6 +7,7 @@
 
 #include "ForumPluginListPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -419,9 +420,14 @@ void ForumPluginListPage::renderLoaded()
         auto *chipsWidget = new QWidget(card);
         auto *chipsLayout = new QHBoxLayout(chipsWidget);
         chipsLayout->setContentsMargins(0, 0, 0, 0);
-        chipsLayout->setSpacing(6);
-        auto addChip = [&](const QString &text) {
-            if (text.isEmpty())
+        chipsLayout->setSpacing(14);
+        auto addChip = [&](const QString &iconPath, const QString &text) {
+            if (text.trimmed().isEmpty())
+                return;
+            chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
+        };
+        auto addStatusChip = [&](const QString &text) {
+            if (text.trimmed().isEmpty())
                 return;
             auto *chip = new QLabel(text, chipsWidget);
             chip->setObjectName(QStringLiteral("modChip"));
@@ -429,12 +435,13 @@ void ForumPluginListPage::renderLoaded()
             chipsLayout->addWidget(chip);
         };
         if (isPluginInstalled(plugin))
-            addChip(tr("已安装"));
+            addStatusChip(tr("已安装"));
         if (!plugin.version.isEmpty())
-            addChip(tr("v%1").arg(plugin.version));
-        addChip(plugin.author.isEmpty() ? tr("作者未知") : plugin.author);
-        addChip(ForumKit::humanFileSize(plugin.fileSize));
-        addChip(tr("%1 次下载").arg(plugin.downloads));
+            addChip(CardMetaIcons::version(), tr("v%1").arg(plugin.version));
+        addChip(CardMetaIcons::author(),
+                plugin.author.isEmpty() ? tr("作者未知") : plugin.author);
+        addChip(CardMetaIcons::size(), ForumKit::humanFileSize(plugin.fileSize));
+        addChip(CardMetaIcons::download(), tr("%1 次下载").arg(plugin.downloads));
         chipsLayout->addStretch();
         infoLayout->addWidget(chipsWidget);
         rowLayout->addLayout(infoLayout, 1);

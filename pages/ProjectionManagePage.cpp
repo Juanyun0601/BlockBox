@@ -1,5 +1,6 @@
 #include "ProjectionManagePage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 #include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
 #include "utils/LocalCategoryManager.h"
@@ -687,14 +688,13 @@ QWidget *ProjectionManagePage::createListCard(const QFileInfo &fi, int row)
     QWidget *chipsWidget = new QWidget(card);
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
     const QString dimText = dimensionTextFor(fi);
     if (!dimText.isEmpty())
     {
-        QLabel *dimChip = new QLabel(dimText, chipsWidget);
-        dimChip->setObjectName("modChip");
-        dimChip->setProperty("cardRole", "chip");
+        auto *dimChip = new CardMetaLabel(CardMetaIcons::dimension(),
+                                          dimText, chipsWidget);
         chipsLayout->addWidget(dimChip);
     }
 
@@ -707,31 +707,27 @@ QWidget *ProjectionManagePage::createListCard(const QFileInfo &fi, int row)
     else
         sizeStr = QString("%1 MB").arg(size / (1024.0 * 1024.0), 0, 'f', 1);
 
-    QLabel *sizeChip = new QLabel(sizeStr, chipsWidget);
-    sizeChip->setObjectName("modChip");
-    sizeChip->setProperty("cardRole", "chip");
+    auto *sizeChip = new CardMetaLabel(CardMetaIcons::size(), sizeStr, chipsWidget);
     chipsLayout->addWidget(sizeChip);
 
     if (fi.lastModified().isValid())
     {
-        QLabel *dateChip = new QLabel(
+        auto *dateChip = new CardMetaLabel(
+            CardMetaIcons::time(),
             fi.lastModified().toString("yyyy-MM-dd"), chipsWidget);
-        dateChip->setObjectName("modChip");
-        dateChip->setProperty("cardRole", "chip");
         chipsLayout->addWidget(dateChip);
     }
 
-    QLabel *extChip = new QLabel(fi.suffix(), chipsWidget);
-    extChip->setObjectName("modChip");
-    extChip->setProperty("cardRole", "chip");
-    chipsLayout->addWidget(extChip);
+    auto *extChip = new CardMetaLabel(CardMetaIcons::format(),
+                                      fi.suffix(), chipsWidget);
+    if (!fi.suffix().trimmed().isEmpty())
+        chipsLayout->addWidget(extChip);
 
     const QString catName = m_categoryManager->categoryName(fi.fileName());
     if (!catName.isEmpty())
     {
-        QLabel *catChip = new QLabel(catName, chipsWidget);
-        catChip->setObjectName("modChip");
-        catChip->setProperty("cardRole", "chip");
+        auto *catChip = new CardMetaLabel(CardMetaIcons::category(),
+                                          catName, chipsWidget);
         chipsLayout->addWidget(catChip);
     }
 

@@ -6,6 +6,7 @@
  */
 #include "InstanceModsPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 #include "ResourcesPage.h"
 #include "components/AppInputDialog.h"
 #include "components/BlurLoadingOverlay.h"
@@ -749,20 +750,18 @@ void InstanceModsPage::addListCard(const ModInfo &info)
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
     if (!info.latestVersion.isEmpty())
     {
-        QLabel *verChip = new QLabel(info.latestVersion);
-        verChip->setObjectName("modChip");
-        verChip->setProperty("cardRole", "chip");
+        auto *verChip = new CardMetaLabel(CardMetaIcons::version(),
+                                          info.latestVersion, chipsWidget);
         chipsLayout->addWidget(verChip);
     }
     if (!info.loaderType.isEmpty())
     {
-        QLabel *loaderChip = new QLabel(info.loaderType);
-        loaderChip->setObjectName("modChip");
-        loaderChip->setProperty("cardRole", "chip");
+        auto *loaderChip = new CardMetaLabel(CardMetaIcons::loader(),
+                                             info.loaderType, chipsWidget);
         chipsLayout->addWidget(loaderChip);
     }
     // 作者标签（多作者取首位，过长截断）
@@ -774,9 +773,8 @@ void InstanceModsPage::addListCard(const ModInfo &info)
             authorText = authorText.left(commaPos).trimmed() + tr(" 等");
         if (authorText.length() > 12)
             authorText = authorText.left(12) + "…";
-        QLabel *authorChip = new QLabel(authorText);
-        authorChip->setObjectName("modChip");
-        authorChip->setProperty("cardRole", "chip");
+        auto *authorChip = new CardMetaLabel(CardMetaIcons::author(),
+                                             authorText, chipsWidget);
         chipsLayout->addWidget(authorChip);
     }
     // 文件大小标签
@@ -791,9 +789,7 @@ void InstanceModsPage::addListCard(const ModInfo &info)
             sizeText = QString::number(kb, 'f', 0) + " KB";
         else
             sizeText = QString::number(info.fileSize) + " B";
-        QLabel *sizeChip = new QLabel(sizeText);
-        sizeChip->setObjectName("modChip");
-        sizeChip->setProperty("cardRole", "chip");
+        auto *sizeChip = new CardMetaLabel(CardMetaIcons::size(), sizeText, chipsWidget);
         chipsLayout->addWidget(sizeChip);
     }
     // 已禁用芯片（灰底，样式同资源中心本地管理）
@@ -808,8 +804,7 @@ void InstanceModsPage::addListCard(const ModInfo &info)
         chipsLayout->addWidget(disabledChip);
     }
     // 分类标签（手动分类，默认隐藏，样式见 style.qss categoryChip="true"）
-    QLabel *categoryChip = new QLabel();
-    categoryChip->setObjectName("modChip");
+    auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(), QString(), chipsWidget);
     categoryChip->setProperty("categoryChip", true);
     categoryChip->hide();
     chipsLayout->addWidget(categoryChip);

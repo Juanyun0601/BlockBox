@@ -6,6 +6,7 @@
 
 #include "BedrockInstanceSelectPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QDesktopServices>
 #include <QDir>
@@ -446,26 +447,24 @@ void BedrockInstanceSelectPage::addListCard(const BedrockInstance &inst, QListWi
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("modChip");
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
     };
 
     if (!inst.version.isEmpty())
-        addChip(inst.version);
+        addChip(CardMetaIcons::version(), inst.version);
 
     const QString lastPlayedStr = inst.lastPlayed.isValid()
         ? inst.lastPlayed.toString(QStringLiteral("yyyy-MM-dd HH:mm"))
         : tr("从未游玩");
-    addChip(lastPlayedStr);
+    addChip(CardMetaIcons::time(), lastPlayedStr);
 
-    QLabel *sizeChip = new QLabel(tr("计算中..."));
-    sizeChip->setObjectName("modChip");
-    sizeChip->setProperty("cardRole", "chip");
+    auto *sizeChip = new CardMetaLabel(CardMetaIcons::size(),
+                                       tr("计算中..."), chipsWidget);
     chipsLayout->addWidget(sizeChip);
     m_sizeLabels[inst.id].append(sizeChip);
 

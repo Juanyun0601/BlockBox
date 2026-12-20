@@ -1,5 +1,7 @@
 #include "ContentDownloadPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
+#include "utils/ResourceMeta.h"
 
 #include <QSignalBlocker>
 
@@ -229,12 +231,19 @@ ArchiveInstallResult installDownloadedArchive(const QString &archivePath,
         if (rootWorld) {
             preferredName = archiveBase;
         } else if (worldSources.size() == 1) {
-            // 只有一层包装目录时用包装目录名；常见的 "world" 这类泛名改用压缩包文件名
+            // 只有一层包装目录时用包装目录名；跳过 saves / .minecraft 这层常见外壳，
+            // 常见的 "world" 这类泛名改用压缩包文件名
             const QString relative = QDir(tempDir.path()).relativeFilePath(source);
-            const QString top = relative.section(QLatin1Char('/'), 0, 0);
-            preferredName = (top.isEmpty() || top == QLatin1String("."))
-                                ? QFileInfo(source).fileName()
-                                : top;
+            QStringList segments = relative.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            static const QStringList wrappers = {
+                QStringLiteral("saves"), QStringLiteral(".minecraft"),
+                QStringLiteral("minecraft")
+            };
+            while (segments.size() > 1
+                   && wrappers.contains(segments.first(), Qt::CaseInsensitive)) {
+                segments.removeFirst();
+            }
+            preferredName = segments.isEmpty() ? archiveBase : segments.first();
             if (isGenericWorldFolderName(preferredName))
                 preferredName = archiveBase;
         } else {
@@ -317,7 +326,12 @@ ContentDownloadPage::ContentDownloadPage(ContentType contentType, QWidget *paren
     setupConnections();
     loadInstances();
 
-    QTimer::singleShot(0, this, &ContentDownloadPage::loadInitialMods);
+    // 首次进入时主窗口通常会在建好页面后立刻调用 loadInitialMods()；
+    // 这里延迟一拍再补一次，只给没有调用方的路径兜底，避免同一份列表加载两次。
+    QTimer::singleShot(0, this, [this]() {
+        if (!m_initialLoadRequested)
+            loadInitialMods();
+    });
 }
 
 ContentDownloadPage::~ContentDownloadPage()
@@ -1319,6 +1333,7 @@ void ContentDownloadPage::onLastPage()
 
 void ContentDownloadPage::loadInitialMods()
 {
+    m_initialLoadRequested = true;
     if (m_rustMode) {
         m_currentQuery.clear();
         m_currentPage = 0;
@@ -1985,18 +2000,19 @@ void ContentDownloadPage::addListCard(const ModInfo &info)
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(18);
 
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("modChip");
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
+    auto addMetaTag = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
     };
-    if (!info.gameVersions.isEmpty()) addChip(info.gameVersions.first());
-    if (!info.loaders.isEmpty()) addChip(info.loaders.first());
-    if (!info.categories.isEmpty()) addChip(info.categories.first());
-    if (info.dateModified.isValid()) addChip(info.dateModified.toString("yyyy-MM-dd"));
+    addMetaTag(CardMetaIcons::loader(), ResourceMeta::loaderVersionText(info));
+    if (!info.categories.isEmpty())
+        addMetaTag(CardMetaIcons::category(), info.categories.first());
+    addMetaTag(CardMetaIcons::download(), ResourceMeta::downloadCount(info.downloadCount));
+    addMetaTag(CardMetaIcons::time(), ResourceMeta::relativeTime(info.dateModified));
+    addMetaTag(CardMetaIcons::source(), ResourceMeta::sourceName(info));
 
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);

@@ -6,6 +6,7 @@
  */
 #include "InstallInstancePage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <utility>
 
@@ -690,19 +691,18 @@ void InstallInstancePage::createVersionListCard(const QString &id, const QString
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
     if (!dateString.isEmpty()) {
-        QLabel *dateChip = new QLabel(dateString);
-        dateChip->setObjectName("modChip");
-        dateChip->setProperty("cardRole", "chip");
+        auto *dateChip = new CardMetaLabel(CardMetaIcons::time(),
+                                           dateString, chipsWidget);
         chipsLayout->addWidget(dateChip);
     }
 
-    QLabel *typeChip = new QLabel(typeDisplay);
-    typeChip->setObjectName("modChip");
-    typeChip->setProperty("cardRole", "chip");
-    chipsLayout->addWidget(typeChip);
+    auto *typeChip = new CardMetaLabel(CardMetaIcons::type(),
+                                       typeDisplay, chipsWidget);
+    if (!typeDisplay.trimmed().isEmpty())
+        chipsLayout->addWidget(typeChip);
 
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);

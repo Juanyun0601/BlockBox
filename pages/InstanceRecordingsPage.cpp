@@ -6,6 +6,7 @@
  */
 #include "InstanceRecordingsPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include "components/AppMessageBox.h"
 #include "utils/IconHelper.h"
@@ -730,23 +731,24 @@ QWidget *InstanceRecordingsPage::createRecordingCard(const RecordingEntry &entry
     QWidget *chipsWidget = new QWidget();
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(14);
 
-    auto addChip = [chipsLayout](const QString &text) {
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("modChip");
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
+    auto addChip = [chipsLayout, chipsWidget](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
     };
 
-    addChip(entry.source == ReplayMod ? QStringLiteral("Replay Mod")
+    addChip(CardMetaIcons::type(),
+            entry.source == ReplayMod ? QStringLiteral("Replay Mod")
                                       : QStringLiteral("Flashback"));
     if (entry.durationMs > 0)
-        addChip(formatDuration(entry.durationMs));
+        addChip(CardMetaIcons::time(), formatDuration(entry.durationMs));
     if (!entry.worldLine.isEmpty())
-        addChip(entry.worldLine);
-    addChip(formatFileSize(entry.fileSize));
-    addChip(entry.lastModified.toString(QStringLiteral("yyyy-MM-dd")));
+        addChip(CardMetaIcons::world(), entry.worldLine);
+    addChip(CardMetaIcons::size(), formatFileSize(entry.fileSize));
+    addChip(CardMetaIcons::time(),
+            entry.lastModified.toString(QStringLiteral("yyyy-MM-dd")));
 
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);

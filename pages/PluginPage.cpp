@@ -6,6 +6,7 @@
  */
 #include "PluginPage.h"
 #include "components/CardHoverReveal.h"
+#include "components/CardMetaLabel.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -717,22 +718,21 @@ void PluginPage::rebuildCards()
         QWidget *chipsWidget = new QWidget(card);
         QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
         chipsLayout->setContentsMargins(0, 0, 0, 0);
-        chipsLayout->setSpacing(6);
+        chipsLayout->setSpacing(14);
 
-        auto addChip = [&](const QString &text) {
-            QLabel *chip = new QLabel(text, chipsWidget);
-            chip->setObjectName(QStringLiteral("modChip"));
-            chip->setProperty("cardRole", "chip");
-            chipsLayout->addWidget(chip);
+        auto addChip = [&](const QString &iconPath, const QString &text) {
+            if (text.trimmed().isEmpty())
+                return;
+            chipsLayout->addWidget(new CardMetaLabel(iconPath, text, chipsWidget));
         };
         if (!info.version.isEmpty())
-            addChip(tr("v%1").arg(info.version));
+            addChip(CardMetaIcons::version(), tr("v%1").arg(info.version));
         if (!info.category.isEmpty())
-            addChip(info.category);
+            addChip(CardMetaIcons::category(), info.category);
         if (!info.author.isEmpty())
-            addChip(info.author);
+            addChip(CardMetaIcons::author(), info.author);
         if (!info.id.isEmpty())
-            addChip(info.id);
+            addChip(CardMetaIcons::type(), info.id);
 
         QLabel *stateChip = new QLabel(enabled ? tr("已启用") : tr("已停用"), chipsWidget);
         stateChip->setObjectName(QStringLiteral("modChip"));

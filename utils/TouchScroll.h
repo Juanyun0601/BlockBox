@@ -297,6 +297,12 @@ inline int enablePageDragScroll(QWidget *root)
     if (!root || !Platform::isMobile())
         return 0;
 
+    // 同一页面只完整扫描一次：之后页面里新建的滚动区会在显示时由
+    // FlickScrollEngine 自动登记（见 maybeAutoRegister），不必每次切页都重扫控件树。
+    if (root->property("touchDragScrollRoot").toBool())
+        return 0;
+    root->setProperty("touchDragScrollRoot", true);
+
     int enabled = 0;
     const QList<QScrollArea *> areas = root->findChildren<QScrollArea *>();
     for (QScrollArea *area : areas) {
