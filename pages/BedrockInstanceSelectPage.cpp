@@ -5,6 +5,7 @@
  */
 
 #include "BedrockInstanceSelectPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QDesktopServices>
 #include <QDir>
@@ -509,6 +510,8 @@ void BedrockInstanceSelectPage::addListCard(const BedrockInstance &inst, QListWi
     btnLayout->addWidget(deleteBtn);
 
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(cardWidget);
 
     listWidget->setItemWidget(item, cardWidget);
     item->setSizeHint(QSize(0, 76));

@@ -5,6 +5,7 @@
  * @date   2026-05-10
  */
 #include "ForgeVersionListPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <algorithm>
 
@@ -1136,6 +1137,8 @@ void ForgeVersionListPage::addVersionCard(const ForgeVersionInfo &info,
     btnLayout->addWidget(selectBtn);
     btnLayout->addStretch();
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(card);
 
     m_versionList->setItemWidget(item, card);
     item->setSizeHint(QSize(0, 76));

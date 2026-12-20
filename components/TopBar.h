@@ -150,7 +150,7 @@ private:
     /** 三种版本的光晕层（翠绿 / 青 / 锈橙），切换时交叉淡入淡出 */
     QLabel *m_editionGlows[3] = {nullptr, nullptr, nullptr};
     QPointer<QGraphicsOpacityEffect> m_editionGlowOpacities[3];
-    /** 三种版本的图标（草方块 / 石块 / 锈铁块）叠放 */
+    /** 三种版本的图标（草方块 / 石块 / Horizon 官方图标）叠放 */
     QLabel *m_editionIcons[3] = {nullptr, nullptr, nullptr};
     QPointer<QGraphicsOpacityEffect> m_editionIconOpacities[3];
     /** 三种版本的文字纵向排列，切换时整体上下翻动 */

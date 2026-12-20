@@ -398,8 +398,8 @@
           },
           "source": {
             "type": "string",
-            "description": "下载源（可选）：official/bmcl，默认 bmcl（国内更快）",
-            "enum": ["official", "bmcl"]
+            "description": "下载源（可选）：official/bmclapi/fastmirror/sjtu/starcloud/custom/rainyun/auto，默认 bmclapi（国内更快）；auto 为多源聚合会自动选源",
+            "enum": ["official", "bmclapi", "fastmirror", "sjtu", "starcloud", "custom", "rainyun", "auto"]
           }
         },
         "required": ["version_id", "instance_path"]
@@ -430,8 +430,8 @@
           },
           "source": {
             "type": "string",
-            "description": "下载源（可选）：official/bmcl，默认 bmcl",
-            "enum": ["official", "bmcl"]
+            "description": "下载源（可选）：official/bmclapi/fastmirror/sjtu/starcloud/custom/rainyun/auto，默认 bmclapi；auto 为多源聚合会自动选源",
+            "enum": ["official", "bmclapi", "fastmirror", "sjtu", "starcloud", "custom", "rainyun", "auto"]
           }
         },
         "required": ["instance_path"]

@@ -68,10 +68,50 @@ enum class NeoForgeDownloadSource {
 };
 
 enum class DownloadSource {
-    Official,
-    BMCL,
-    Auto
+    Official = 0,
+    BMCL = 1,
+    Auto = 2,       // 保持原有数值，旧配置里的「自动」不失效
+    Fastmirror = 3,
+    Sjtu = 4,
+    Starcloud = 5,
+    Custom = 6,
+    Rainyun = 7
 };
+
+/// 下载源在页面下拉框里使用的稳定键（设置项跨版本兼容，不随显示文案变化）
+inline QString downloadSourceKey(DownloadSource source)
+{
+    switch (source) {
+    case DownloadSource::BMCL:       return QStringLiteral("bmclapi");
+    case DownloadSource::Auto:       return QStringLiteral("auto");
+    case DownloadSource::Fastmirror: return QStringLiteral("fastmirror");
+    case DownloadSource::Sjtu:       return QStringLiteral("sjtu");
+    case DownloadSource::Starcloud:  return QStringLiteral("starcloud");
+    case DownloadSource::Custom:     return QStringLiteral("custom");
+    case DownloadSource::Rainyun:    return QStringLiteral("rainyun");
+    case DownloadSource::Official:   break;
+    }
+    return QStringLiteral("official");
+}
+
+inline DownloadSource downloadSourceFromKey(const QString &key)
+{
+    if (key == QLatin1String("bmclapi") || key == QLatin1String("bmcl"))
+        return DownloadSource::BMCL;
+    if (key == QLatin1String("auto"))
+        return DownloadSource::Auto;
+    if (key == QLatin1String("fastmirror"))
+        return DownloadSource::Fastmirror;
+    if (key == QLatin1String("sjtu"))
+        return DownloadSource::Sjtu;
+    if (key == QLatin1String("starcloud"))
+        return DownloadSource::Starcloud;
+    if (key == QLatin1String("custom"))
+        return DownloadSource::Custom;
+    if (key == QLatin1String("rainyun"))
+        return DownloadSource::Rainyun;
+    return DownloadSource::Official;
+}
 
 /** 存档地图结构标记图标风格：文字旁小图标（默认） / 结构概览缩略图 */
 enum class MapStructureIconStyle {
@@ -344,18 +384,6 @@ public:
     void setCurrentGameEdition(GameEdition edition);
 
     /**
-     * @brief 是否开启「基岩版」实验性功能
-     * @return 开启时顶栏显示 Java 版 / 基岩版 切换入口
-     */
-    bool isExperimentalBedrockEnabled() const;
-
-    /**
-     * @brief 开启或关闭「基岩版」实验性功能
-     * @param enabled 是否开启
-     */
-    void setExperimentalBedrockEnabled(bool enabled);
-
-    /**
      * @brief 是否开启「存档地图立体视图」实验性功能
      * @return 开启时存档地图页工具栏显示「3D」开关
      */
@@ -366,18 +394,6 @@ public:
      * @param enabled 是否开启
      */
     void setExperimentalMap3dEnabled(bool enabled);
-
-    /**
-     * @brief 是否开启「Rust 版」实验性功能
-     * @return 开启时顶栏版本入口可切到 Rust 版（当前为实验性预览）
-     */
-    bool isExperimentalRustEnabled() const;
-
-    /**
-     * @brief 开启或关闭「Rust 版」实验性功能
-     * @param enabled 是否开启
-     */
-    void setExperimentalRustEnabled(bool enabled);
 
     /**
      * @brief 方块盒子论坛的访问地址（默认官方站点，可改成本地服务方便测试）
@@ -405,12 +421,8 @@ public:
 signals:
     void downloadSourceChanged(DownloadSource source);
     void accountsChanged();
-    /** 实验性功能「基岩版」开关状态变化 */
-    void experimentalBedrockChanged(bool enabled);
     /** 实验性功能「存档地图立体视图」开关状态变化 */
     void experimentalMap3dChanged(bool enabled);
-    /** 实验性功能「Rust 版」开关状态变化 */
-    void experimentalRustChanged(bool enabled);
     /** 论坛地址被修改 */
     void forumBaseUrlChanged(const QString &url);
     /** 「启动游戏前先优化内存」开关状态变化（设置页与内存优化页两处控件靠它同步） */

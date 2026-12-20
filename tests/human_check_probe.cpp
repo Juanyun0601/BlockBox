@@ -89,34 +89,42 @@ int solvePuzzle(const QJsonObject &challenge, double *scoreOut)
 
     static const double kChannelScale[3] = {0.45, 0.46, 0.50};
     static const double kChannelBias[3] = {4.0, 7.0, 16.0};
+    static const double kRimColor[3] = {206.0, 218.0, 238.0};
+    // 很暗的夜景会在缺口上多垫一层淡冷色亮边（见 human-check.js 的 punchHole），
+    // 两套公式都试一遍，取误差最小的位置
+    static const double kDyeTints[2] = {0.0, 0.15};
 
     int bestX = -1;
     double bestScore = 1e30;
-    for (int x = 0; x <= width - size; ++x) {
-        double score = 0.0;
-        int count = 0;
-        for (const QPoint &p : inner) {
-            const int px = x + p.x() - pad;
-            const int py = holeY + p.y() - pad;
-            if (px < 0 || py < 0 || px >= width || py >= height)
-                continue;
-            const QRgb piecePixel = piece.pixel(p.x(), p.y());
-            const QRgb bgPixel = bg.pixel(px, py);
-            const int pieceChannels[3] = {qRed(piecePixel), qGreen(piecePixel), qBlue(piecePixel)};
-            const int bgChannels[3] = {qRed(bgPixel), qGreen(bgPixel), qBlue(bgPixel)};
-            for (int c = 0; c < 3; ++c) {
-                const double expect = pieceChannels[c] * kChannelScale[c] + kChannelBias[c];
-                const double diff = bgChannels[c] - expect;
-                score += diff * diff;
+    for (double tint : kDyeTints) {
+        for (int x = 0; x <= width - size; ++x) {
+            double score = 0.0;
+            int count = 0;
+            for (const QPoint &p : inner) {
+                const int px = x + p.x() - pad;
+                const int py = holeY + p.y() - pad;
+                if (px < 0 || py < 0 || px >= width || py >= height)
+                    continue;
+                const QRgb piecePixel = piece.pixel(p.x(), p.y());
+                const QRgb bgPixel = bg.pixel(px, py);
+                const int pieceChannels[3] = {qRed(piecePixel), qGreen(piecePixel), qBlue(piecePixel)};
+                const int bgChannels[3] = {qRed(bgPixel), qGreen(bgPixel), qBlue(bgPixel)};
+                for (int c = 0; c < 3; ++c) {
+                    double expect = pieceChannels[c] * kChannelScale[c] + kChannelBias[c];
+                    if (tint > 0.0)
+                        expect = expect * (1.0 - tint) + kRimColor[c] * tint;
+                    const double diff = bgChannels[c] - expect;
+                    score += diff * diff;
+                }
+                ++count;
             }
-            ++count;
-        }
-        if (count < 50)
-            continue;
-        const double avg = score / count;
-        if (avg < bestScore) {
-            bestScore = avg;
-            bestX = x;
+            if (count < 50)
+                continue;
+            const double avg = score / count;
+            if (avg < bestScore) {
+                bestScore = avg;
+                bestX = x;
+            }
         }
     }
 

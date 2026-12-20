@@ -1345,9 +1345,8 @@ void ForumContentService::createResourceThread(const ForumResourcePublishRequest
         body.insert(QStringLiteral("cover_upload_id"), request.coverUploadId);
     appendCollectionPick(body, request.collection);
 
-    // 资源作品（Modrinth 项目 + 首个版本）
+    // 资源作品（Modrinth 的项目字段；版本文件在发布后单独上传）
     body.insert(QStringLiteral("resource_kind"), request.kind);
-    body.insert(QStringLiteral("resource_upload_id"), request.uploadId);
     if (!request.summary.trimmed().isEmpty())
         body.insert(QStringLiteral("resource_summary"), request.summary.trimmed());
     if (!request.categories.isEmpty())
@@ -1361,17 +1360,6 @@ void ForumContentService::createResourceThread(const ForumResourcePublishRequest
         body.insert(QStringLiteral("resource_license"), request.license.trimmed());
     if (request.iconUploadId > 0)
         body.insert(QStringLiteral("resource_icon_upload_id"), request.iconUploadId);
-
-    QJsonObject version;
-    version.insert(QStringLiteral("name"), request.version.name);
-    version.insert(QStringLiteral("version"), request.version.version);
-    version.insert(QStringLiteral("game_versions"), QJsonArray::fromStringList(request.version.gameVersions));
-    version.insert(QStringLiteral("loaders"), QJsonArray::fromStringList(request.version.loaders));
-    version.insert(QStringLiteral("release_type"),
-                   request.version.releaseType.isEmpty() ? QStringLiteral("release")
-                                                         : request.version.releaseType);
-    version.insert(QStringLiteral("changelog"), request.version.changelog);
-    body.insert(QStringLiteral("resource_version"), version);
 
     ForumAccountService::instance()->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/threads"), body,

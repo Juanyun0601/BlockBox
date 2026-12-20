@@ -52,6 +52,7 @@
 #include "components/ForumClaimDialog.h"
 #include "components/ForumHeroFrame.h"
 #include "components/ForumLinkRowsEditor.h"
+#include "components/ForumResourceVersionDialog.h"
 #include "components/ForumTagEditor.h"
 #include "components/NotificationManager.h"
 #include "components/PlayerCountChart.h"
@@ -67,6 +68,7 @@
 #include "utils/Safety.h"
 #include "utils/McServerPinger.h"
 #include "utils/Schematic/SchematicDownloadTarget.h"
+#include "utils/SettingsManager.h"
 #include "utils/StyleKit.h"
 #include "utils/links/LinkRouter.h"
 #include "utils/plugin/PluginManager.h"
@@ -1661,6 +1663,7 @@ void ForumThreadDetailPage::appendResourceDownloadCard()
         resource.versions.isEmpty() && resource.latestVersion.isValid()
             ? QVector<ForumResourceVersionInfo>{ resource.latestVersion }
             : resource.versions;
+    const bool hasVersions = !versions.isEmpty();
     for (const ForumResourceVersionInfo &version : versions)
     {
         QString label = version.version.isEmpty() ? version.name : QStringLiteral("v%1").arg(version.version);
@@ -1688,12 +1691,30 @@ void ForumThreadDetailPage::appendResourceDownloadCard()
     downloadButton->setIconSize(QSize(18, 18));
     connect(downloadButton, &QPushButton::clicked,
             this, &ForumThreadDetailPage::downloadResourceVersion);
+    downloadButton->setEnabled(hasVersions);
     layout->addWidget(downloadButton);
 
+    // 作者：发布作品后在这里上传最新版本文件和版本信息
+    auto *account = ForumAccountService::instance();
+    const bool mine = account->isLoggedIn() && account->user().id == m_info.authorId;
+    if (mine)
+    {
+        auto *uploadButton = new QPushButton(tr("上传新版本"), section);
+        uploadButton->setObjectName(QStringLiteral("forumGhostButton"));
+        uploadButton->setCursor(Qt::PointingHandCursor);
+        uploadButton->setMinimumHeight(34);
+        connect(uploadButton, &QPushButton::clicked,
+                this, &ForumThreadDetailPage::uploadNewResourceVersion);
+        layout->addWidget(uploadButton);
+    }
+
     auto *hint = new QLabel(
-        m_instancePath.isEmpty()
-            ? tr("还没选下载实例，下载时会让你选保存位置")
-            : tr("会存进当前实例的 %1 文件夹").arg(forumResourceFolder(resource.kind)),
+        !hasVersions
+            ? tr("还没有可下载的版本文件%1")
+                  .arg(mine ? tr("，点上面的「上传新版本」补上") : QString())
+            : m_instancePath.isEmpty()
+                  ? tr("还没选下载实例，下载时会让你选保存位置")
+                  : tr("会存进当前实例的 %1 文件夹").arg(forumResourceFolder(resource.kind)),
         section);
     hint->setObjectName(QStringLiteral("forumPluginHint"));
     hint->setWordWrap(true);
@@ -1743,7 +1764,9 @@ void ForumThreadDetailPage::appendResourceInfoCard()
     };
 
     addRow(tr("类型"), forumResourceKindLabel(resource.kind));
-    addRow(tr("版本"), latest.version.isEmpty() ? tr("未标注") : latest.version);
+    addRow(tr("版本"),
+           latest.version.isEmpty() ? (latest.isValid() ? tr("未标注") : tr("暂无版本"))
+                                    : latest.version);
     addRow(tr("游戏版本"), latest.gameVersions.join(QStringLiteral(", ")));
     if (resource.kind == QLatin1String("mod"))
         addRow(tr("加载器"), latest.loaders.join(QStringLiteral(", ")));
@@ -2238,6 +2261,27 @@ void ForumThreadDetailPage::uploadNewPluginVersion()
                 m_pluginStatusLabel->show();
             }
         });
+}
+
+void ForumThreadDetailPage::uploadNewResourceVersion()
+{
+    if (m_resourceUploadingVersion || m_resourceBusy || !m_info.resource.isValid())
+        return;
+
+    m_resourceUploadingVersion = true;
+    const bool rustEdition =
+        SettingsManager::instance()->currentGameEdition() == GameEdition::Rust;
+    ForumResourceVersionDialog dialog(m_info.resource.kind, m_info.resource.id,
+                                      m_info.resource.name.isEmpty() ? m_info.title
+                                                                     : m_info.resource.name,
+                                      rustEdition, this);
+    const bool uploaded = dialog.exec() == QDialog::Accepted && dialog.uploadedVersion().isValid();
+    m_resourceUploadingVersion = false;
+    if (!uploaded)
+        return;
+
+    NotificationManager::showSuccess(this, tr("新版本已上传，旧版本留在版本列表里"));
+    reload();
 }
 
 void ForumThreadDetailPage::loadPluginVersions()

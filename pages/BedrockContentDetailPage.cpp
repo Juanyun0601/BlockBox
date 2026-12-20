@@ -38,6 +38,7 @@
 #include "components/ScreenshotViewer.h"
 #include "components/ShareToFriendDialog.h"
 #include "utils/ForumAccountService.h"
+#include "utils/links/LinkRouter.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/FavoritesManager.h"
 #include "utils/content/ContentData.h"
@@ -704,8 +705,8 @@ void BedrockContentDetailPage::rebuildLinkButtons()
                 ShareToFriendDialog::share(this, m_modInfo.name, m_modInfo.pageUrl, sourceLabel);
             });
         } else if (!link.url.isEmpty()) {
-            connect(btn, &QPushButton::clicked, this, [link]() {
-                QDesktopServices::openUrl(QUrl(link.url));
+            connect(btn, &QPushButton::clicked, this, [this, link]() {
+                LinkRouter::instance()->open(QUrl(link.url), this, LinkRouter::OpenMode::Ask);
             });
         } else {
             btn->setEnabled(false);
@@ -783,7 +784,8 @@ void BedrockContentDetailPage::buildDescriptionBlock()
     // 描述区不再限制高度：文字按完整内容向下排版，由页面整体滚动
     m_descriptionBrowser = new AutoHeightTextBrowser();
     m_descriptionBrowser->setObjectName("modDetailDescBrowser");
-    m_descriptionBrowser->setOpenExternalLinks(true);
+    // 描述正文里的链接：先问用方块盒子内置窗口还是默认浏览器打开
+    LinkRouter::wireTextBrowser(m_descriptionBrowser, LinkRouter::OpenMode::Ask);
     m_descriptionBrowser->setReadOnly(true);
     m_descriptionBrowser->setHtml(desc);
     sectionLayout->addWidget(m_descriptionBrowser);

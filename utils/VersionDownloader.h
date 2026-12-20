@@ -32,8 +32,17 @@ class VersionDownloader : public QObject
 public:
     enum DownloadSource {
         Official,
-        BMCL
+        BMCL,
+        Auto,
+        Fastmirror,
+        Sjtu,
+        Starcloud,
+        Custom,
+        Rainyun
     };
+
+    /// 把设置页保存的下载源枚举转成下载器内部使用的枚举
+    static DownloadSource fromSetting(int settingSource);
 
     enum class DownloadPhase {
         Idle,
@@ -63,7 +72,7 @@ public:
         QString filePath;
         qint64 fileSize;
         QString expectedHash;   // 预期 SHA1 哈希，用于下载后完整性验证
-        QString fallbackUrl;    // 镜像源失败后的官方源兜底地址（仅 BMCL 源时填）
+        QStringList fallbackUrls; // 自动多源 / 镜像回退地址（按候选顺序）
     };
 
     static VersionDownloader* instance();
@@ -110,9 +119,8 @@ private:
     void failDownload(const QString &error);
 
     void fetchManifest();
-    /// 下载前探测官方 CDN 是否可用；不可用时整条任务改用 BMCL 镜像，
-    /// 避免每个文件都先等官方连接超时再回退。
-    void probeOfficialCdn(std::function<void()> onReady);
+    /// 自动（多源聚合）：探测各镜像的清单地址，按响应速度排好候选源
+    void probeAutoDownloadSource(std::function<void()> onReady);
     void fetchVersionJson();
     void downloadClientJar();
     void downloadClientJarFromNetwork();
@@ -143,16 +151,14 @@ private:
     /// 单个待下载文件的全部参数（重试/暂停重排时需要原样带回）
     struct NetFileParams
     {
-        QString url;
         QString filePath;
         qint64 fileSize = 0;
         QString expectedHash;
-        QString fallbackUrl;
+        QStringList urls;
         bool isClientJar = false;
     };
-    void downloadSingleFile(const QString &url, const QString &filePath,
+    void downloadSingleFile(const QStringList &urls, const QString &filePath,
                             qint64 fileSize, const QString &expectedHash = QString(),
-                            const QString &fallbackUrl = QString(),
                             bool isClientJar = false);
     void onNetFileSucceeded(const NetFileParams &params);
     void onNetFileFailed(const NetFileParams &params);
@@ -175,9 +181,8 @@ private:
     static const int MAX_RETRY_COUNT = 3;
 
     DownloadSource m_downloadSource;
-    // 本次任务实际使用的源：官方 CDN 探测失败时这里会切成 BMCL，
-    // 界面上的「下载源」选择保持不变（仍显示用户选的那个）
-    DownloadSource m_effectiveSource;
+    // 本次任务候选下载源：手动选源时为单源，自动（多源聚合）时为测速排好序的源池
+    QList<DownloadSource> m_sourceOrder;
     DownloadPhase m_currentPhase;
 
     QString m_currentVersionId;
@@ -203,8 +208,6 @@ private:
     QHash<NetAction *, qint64> m_phaseActionReceived; ///< 在途动作已收字节（进度聚合用）
     qint64 m_lastProgressReportMs = 0;              ///< 进度上报节流
 
-    // BMCL 源客户端 JAR 的官方源兜底地址与校验哈希（Download 的回退地址）
-    QString m_clientJarFallbackUrl;
     QString m_clientJarSha1;
 
     QElapsedTimer m_speedTimer;
@@ -213,6 +216,8 @@ private:
 
     // 复用扫描代数：开启新任务/取消/失败时自增，使在途后台扫描结果作废
     int m_reuseScanId = 0;
+    // 任务代数：取消后立刻重开新任务时，让上一任务遗留的测速结果作废
+    int m_taskGeneration = 0;
 
     mutable QMutex m_stateMutex;
 

@@ -217,6 +217,8 @@ private:
     void requestServerStatsHistory(bool force = false);
     /** 作者给这个作品上传新版本插件包（旧包自动进历史版本） */
     void uploadNewPluginVersion();
+    /** 作者给模组 / 资源包 / 光影包 / 数据包作品上传新版本（文件 + 版本信息） */
+    void uploadNewResourceVersion();
     /** 拉历史版本列表并渲染到信息卡（失败静默：附加信息不打扰正文） */
     void loadPluginVersions();
     void renderPosts(const QVector<ForumPost> &posts);
@@ -436,6 +438,7 @@ private:
     QPushButton *m_resourceDownloadButton = nullptr;
     QLabel *m_resourceStatusLabel = nullptr;
     bool m_resourceBusy = false;
+    bool m_resourceUploadingVersion = false;
 
     // 楼层
     QVBoxLayout *m_floorsLayout = nullptr;

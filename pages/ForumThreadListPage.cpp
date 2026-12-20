@@ -6,6 +6,7 @@
  */
 
 #include "ForumThreadListPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QClipboard>
 #include <QComboBox>
@@ -1271,6 +1272,8 @@ QWidget *ForumThreadListPage::createNavListCard(const NavCard &card)
         actions->addWidget(openButton);
     }
     layout->addLayout(actions);
+
+    CardHoverReveal::attach(row);
 
     return row;
 }

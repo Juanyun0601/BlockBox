@@ -13,6 +13,7 @@
 #include <QPixmap>
 
 class QLabel;
+class QTextDocument;
 class QTextEdit;
 
 /**
@@ -30,8 +31,27 @@ namespace TextOutlineLayer
 /// 对文字图像（ARGB32_Premultiplied，含抗锯齿）生成宽度为 width 像素的外描边环掩码
 QImage buildOutlineRing(const QImage &textImage, int width);
 
+/// 把掩码（仅 alpha 有效）染成指定颜色的 QImage（便于切片后再裁剪）
+QImage colorizeRingImage(const QImage &ringMask, const QColor &color);
+
 /// 把掩码（仅 alpha 有效）染成指定颜色并转为带设备像素比的 QPixmap
 QPixmap colorizeRing(const QImage &ringMask, const QColor &color, qreal devicePixelRatio);
+
+/**
+ * @brief 按 QLabel 的富文本规则构建一次文档（供多次切片渲染复用）
+ *
+ * 文档只与文本 / 字体 / 文本格式 / 对齐 / 换行方式有关；标签宽度变化时由调用方
+ * `setTextWidth()` 即可，无需重新解析。返回的新文档归调用方所有。
+ */
+QTextDocument *buildLabelDocument(const QLabel *label, int textWidth);
+
+/**
+ * @brief 把文档的指定「设备像素区域」离屏渲染成透明文字图
+ *
+ * 只遍历与 region 相交的排版块，长文档滚动时不必重画整篇。region 用设备像素
+ * 对齐，保证切片与整幅渲染在非整数 DPR 下逐像素一致。
+ */
+QImage renderDocumentDeviceRegion(QTextDocument *doc, const QRect &deviceRegion, qreal dpr);
 
 /**
  * @brief 按 QLabel 绘制富文本的同一规则离屏渲染文字图像
@@ -62,6 +82,8 @@ struct CacheKey
     QString text;
     QFont font;
     int textFormat = 0;
+    Qt::Alignment alignment = Qt::Alignment(); ///< 富文本文档的默认对齐方式
+    bool wordWrap = false;                     ///< 富文本文档的默认换行方式
 
     bool operator==(const CacheKey &other) const
     {
@@ -74,7 +96,9 @@ struct CacheKey
             && docRevision == other.docRevision
             && text == other.text
             && font == other.font
-            && textFormat == other.textFormat;
+            && textFormat == other.textFormat
+            && alignment == other.alignment
+            && wordWrap == other.wordWrap;
     }
     bool operator!=(const CacheKey &other) const { return !(*this == other); }
 };

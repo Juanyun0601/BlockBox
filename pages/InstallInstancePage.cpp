@@ -5,6 +5,7 @@
  * @date   2026-05-10
  */
 #include "InstallInstancePage.h"
+#include "components/CardHoverReveal.h"
 
 #include <utility>
 
@@ -19,6 +20,7 @@
 
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSharedPointer>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QUrlQuery>
@@ -115,7 +117,6 @@ InstallInstancePage::InstallInstancePage(QWidget *parent)
     , m_currentSource("official")
     , m_currentFilter("release")
     , m_versionsLoaded(false)
-    , m_fallbackTried(false)
 {
     initUI();
     initNetworkManager();
@@ -157,13 +158,19 @@ void InstallInstancePage::initUI()
     m_sourceCombo = new QComboBox();
     m_sourceCombo->setFixedHeight(32);
     m_sourceCombo->setMinimumWidth(120);
-    m_sourceCombo->addItem(tr("官方源"));
-    m_sourceCombo->addItem(tr("BMCL源"));
+    m_sourceCombo->addItem(tr("自动（多源聚合）"), downloadSourceKey(DownloadSource::Auto));
+    m_sourceCombo->addItem(tr("仅官方"), downloadSourceKey(DownloadSource::Official));
+    m_sourceCombo->addItem(tr("FastMinecraftMirror"), downloadSourceKey(DownloadSource::Fastmirror));
+    m_sourceCombo->addItem(tr("上海交大镜像"), downloadSourceKey(DownloadSource::Sjtu));
+    m_sourceCombo->addItem(tr("Starcloud 加速"), downloadSourceKey(DownloadSource::Starcloud));
+    m_sourceCombo->addItem(tr("自定义镜像"), downloadSourceKey(DownloadSource::Custom));
+    m_sourceCombo->addItem(tr("BMCLAPI"), downloadSourceKey(DownloadSource::BMCL));
+    m_sourceCombo->addItem(tr("RainYun"), downloadSourceKey(DownloadSource::Rainyun));
     // 数据源跟随设置里的「原版下载源」，切换后写回设置，与版本详情页保持一致
-    const bool bmclSource =
-        SettingsManager::instance()->getDownloadSource() == DownloadSource::BMCL;
-    m_sourceCombo->setCurrentIndex(bmclSource ? 1 : 0);
-    m_currentSource = bmclSource ? QStringLiteral("bmcl") : QStringLiteral("official");
+    const int savedSourceIndex = m_sourceCombo->findData(
+        downloadSourceKey(SettingsManager::instance()->getDownloadSource()));
+    m_sourceCombo->setCurrentIndex(savedSourceIndex >= 0 ? savedSourceIndex : 0);
+    m_currentSource = m_sourceCombo->currentData().toString();
     m_filterBarLayout->addWidget(m_sourceCombo);
 
     QLabel *filterLabel = new QLabel(tr("版本类型:"), m_filterBar);
@@ -270,13 +277,9 @@ void InstallInstancePage::initNetworkManager()
 
 void InstallInstancePage::onSourceChanged(int id)
 {
-    if (id == 0) {
-        m_currentSource = "official";
-    } else {
-        m_currentSource = "bmcl";
-    }
-    SettingsManager::instance()->setDownloadSource(
-        id == 0 ? DownloadSource::Official : DownloadSource::BMCL);
+    Q_UNUSED(id);
+    m_currentSource = m_sourceCombo->currentData().toString();
+    SettingsManager::instance()->setDownloadSource(downloadSourceFromKey(m_currentSource));
     onRefreshVersions();
 }
 
@@ -301,69 +304,126 @@ void InstallInstancePage::onVersionTypeFilterChanged(int id)
 
 void InstallInstancePage::onRefreshVersions()
 {
-    m_fallbackTried = false;
+    ++m_versionRequestSerial;
     m_loadingOverlay->showOverlay(tr("正在获取版本列表..."));
     m_loadingOverlay->updateProgress(30);
     m_versionList->clear();
 
-    if (m_currentSource == "official") {
-        getVersionsFromOfficial();
+    if (m_currentSource == downloadSourceKey(DownloadSource::Auto)) {
+        getVersionsFromAuto();
     } else {
-        getVersionsFromBMCL();
+        getVersionsFromSource(m_currentSource);
     }
 }
 
-void InstallInstancePage::getVersionsFromOfficial()
+QString InstallInstancePage::versionManifestUrl(const QString &source)
 {
-    QUrl url("https://launchermeta.mojang.com/mc/game/version_manifest.json");
-    QNetworkRequest request(url);
+    if (source == downloadSourceKey(DownloadSource::BMCL))
+        return QStringLiteral("https://bmclapi2.bangbang93.com/mc/game/version_manifest.json");
+    if (source == downloadSourceKey(DownloadSource::Fastmirror))
+        return QStringLiteral("https://launchermeta.fastmcmirror.org/mc/game/version_manifest.json");
+    if (source == downloadSourceKey(DownloadSource::Sjtu))
+        return QStringLiteral("https://mirror.sjtu.edu.cn/minecraft/mc/game/version_manifest.json");
+    if (source == downloadSourceKey(DownloadSource::Starcloud))
+        return QStringLiteral("https://starcloud.cn-nb1.rains3.com/mc/mc/game/version_manifest.json");
+    if (source == downloadSourceKey(DownloadSource::Rainyun))
+        return QStringLiteral("https://mirrors.rainyun.com/mc/game/version_manifest.json");
+    if (source == downloadSourceKey(DownloadSource::Custom)) {
+        QString root = SettingsManager::instance()
+                           ->getProperty(QStringLiteral("download/customMirrorUrl")).toString().trimmed();
+        if (root.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
+            root = root.mid(8);
+        else if (root.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive))
+            root = root.mid(7);
+        while (root.startsWith(QLatin1Char('/')))
+            root.remove(0, 1);
+        while (root.endsWith(QLatin1Char('/')))
+            root.chop(1);
+        if (!root.isEmpty())
+            return QStringLiteral("https://%1/mc/game/version_manifest.json").arg(root);
+    }
+    return QStringLiteral("https://launchermeta.mojang.com/mc/game/version_manifest.json");
+}
+
+void InstallInstancePage::getVersionsFromSource(const QString &source)
+{
+    const int requestSerial = m_versionRequestSerial;
+    QNetworkRequest request(QUrl(versionManifestUrl(source)));
+    request.setTransferTimeout(15000);
     QNetworkReply *reply = m_networkManager->get(request);
 
     connect(reply, &QNetworkReply::finished, this, [=]() {
+        reply->deleteLater();
+        if (requestSerial != m_versionRequestSerial)
+            return;
+
         if (reply->error() == QNetworkReply::NoError) {
-            QByteArray responseData = reply->readAll();
-            QJsonDocument doc = QJsonDocument::fromJson(responseData);
-            parseVersionsResponse(doc);
-        } else {
-            // 官方清单在部分网络下会被阻断，但 BMCL 镜像仍可用：
-            // 自动再试一次镜像，避免用户在「版本列表都加载不出来」这一步就卡死
-            if (!m_fallbackTried) {
-                m_fallbackTried = true;
-                NotificationManager::showInfo(this, tr("官方源获取失败，正在尝试 BMCL 源..."));
-                m_loadingOverlay->updateProgress(45, tr("正在尝试 BMCL 源..."));
-                getVersionsFromBMCL();
-            } else {
-                QString errorMsg = tr("获取版本列表失败: %1").arg(reply->errorString());
-                NotificationManager::showError(this, errorMsg);
-                m_loadingOverlay->showError(errorMsg);
-                // 加载失败，下次进入页面时重试
-                m_versionsLoaded = false;
+            const QByteArray responseData = reply->readAll();
+            const QJsonDocument doc = QJsonDocument::fromJson(responseData);
+            if (doc.isObject()) {
+                parseVersionsResponse(doc);
+                return;
             }
         }
-        reply->deleteLater();
+
+        const QString errorMsg =
+            tr("获取版本列表失败: %1").arg(reply->errorString().isEmpty()
+                                                ? tr("下载源返回的不是有效版本列表")
+                                                : reply->errorString());
+        NotificationManager::showError(this, errorMsg);
+        m_loadingOverlay->showError(errorMsg);
+        m_versionsLoaded = false;
     });
 }
 
-void InstallInstancePage::getVersionsFromBMCL()
+void InstallInstancePage::getVersionsFromAuto()
 {
-    QUrl url("https://bmclapi2.bangbang93.com/mc/game/version_manifest.json");
-    QNetworkRequest request(url);
-    QNetworkReply *reply = m_networkManager->get(request);
+    // 自动（多源聚合）：把可用镜像同时发请求，谁先回可用结果就用谁，
+    // 避免先等一个慢源或挂掉的源把版本列表拖住。
+    const int requestSerial = m_versionRequestSerial;
+    QStringList sources = {
+        downloadSourceKey(DownloadSource::Fastmirror),
+        downloadSourceKey(DownloadSource::Starcloud),
+    };
+    if (!SettingsManager::instance()
+             ->getProperty(QStringLiteral("download/customMirrorUrl")).toString().trimmed().isEmpty()) {
+        sources << downloadSourceKey(DownloadSource::Custom);
+    }
+    sources << downloadSourceKey(DownloadSource::BMCL)
+            << downloadSourceKey(DownloadSource::Official);
+    auto pending = QSharedPointer<int>::create(sources.size());
+    auto settled = QSharedPointer<bool>::create(false);
+    auto lastError = QSharedPointer<QString>::create();
 
-    connect(reply, &QNetworkReply::finished, this, [=]() {
-        if (reply->error() == QNetworkReply::NoError) {
-            QByteArray responseData = reply->readAll();
-            QJsonDocument doc = QJsonDocument::fromJson(responseData);
-            parseVersionsResponse(doc);
-        } else {
-            QString errorMsg = tr("获取版本列表失败: %1").arg(reply->errorString());
-            NotificationManager::showError(this, errorMsg);
-            m_loadingOverlay->showError(errorMsg);
-            // 加载失败，下次进入页面时重试
-            m_versionsLoaded = false;
-        }
-        reply->deleteLater();
-    });
+    for (const QString &source : sources) {
+        QNetworkRequest request(QUrl(versionManifestUrl(source)));
+        request.setTransferTimeout(15000);
+        QNetworkReply *reply = m_networkManager->get(request);
+        connect(reply, &QNetworkReply::finished, this, [=]() {
+            reply->deleteLater();
+            if (requestSerial != m_versionRequestSerial || *settled)
+                return;
+
+            if (reply->error() == QNetworkReply::NoError) {
+                const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+                if (doc.isObject()) {
+                    *settled = true;
+                    parseVersionsResponse(doc);
+                    return;
+                }
+            }
+            if (!reply->errorString().isEmpty())
+                *lastError = reply->errorString();
+            if (--(*pending) == 0 && !*settled) {
+                const QString errorMsg =
+                    tr("获取版本列表失败: %1").arg(lastError->isEmpty() ? tr("所有下载源都不可用")
+                                                                       : *lastError);
+                NotificationManager::showError(this, errorMsg);
+                m_loadingOverlay->showError(errorMsg);
+                m_versionsLoaded = false;
+            }
+        });
+    }
 }
 
 void InstallInstancePage::parseVersionsResponse(const QJsonDocument &doc)
@@ -679,6 +739,8 @@ void InstallInstancePage::createVersionListCard(const QString &id, const QString
     btnLayout->addWidget(installBtn);
 
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(cardWidget);
 
     item->setData(Qt::UserRole, id);
     m_versionList->setItemWidget(item, cardWidget);

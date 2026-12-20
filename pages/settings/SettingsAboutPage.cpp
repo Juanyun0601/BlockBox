@@ -557,6 +557,8 @@ void SettingsPage::initAboutSettings()
         "GPL-3.0", "https://github.com/PojavLauncherTeam/PojavLauncher");
     addOpenSourceRow("FCL（Fold Craft Launcher）", tr("安卓端 Java 版启动器，参考移动端游戏数据目录布局与触屏实例管理方式。"),
         "GPL-3.0", "https://github.com/FCL-Team/FoldCraftLauncher");
+    addOpenSourceRow("Microsoft Edge WebView2 SDK", tr("Windows 上登录正版时把微软登录页嵌进方块盒子窗口（使用系统自带的 WebView2 运行时）。"),
+        "BSD-3-Clause", "https://learn.microsoft.com/microsoft-edge/webview2/");
 
     // 联机服务
     appendSettingRow(opensourceCard, tr("联机服务"), QString(), QString(), true);

@@ -60,3 +60,4 @@ libs/chunker-cli-*.jar
 .tmp_card_action_probe/
 .tmp_card_action_visual/
 
+.tmp_rust_instance_manage_probe/

@@ -1,10 +1,12 @@
 #include "utils/AiMarkdownStyle.h"
 
 #include <QApplication>
+#include <QCache>
 #include <QColor>
 #include <QFont>
 #include <QFontDatabase>
 #include <QLabel>
+#include <QMutex>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -176,12 +178,58 @@ void styleTable(QTextTable *table, const Palette &p, const Metrics &m)
     }
 }
 
-} // namespace
-
-QString AiMarkdownStyle::toRichText(const QString &markdown, bool dark, bool compact)
+/// 一次渲染的产物：HTML 给 QLabel 显示，纯文本给复制/全选定位用。
+/// 纯文本直接取自已解析的文档，不再为了它把 HTML 重新解析一遍。
+struct RenderResult
 {
+    QString html;
+    QString plain;
+};
+
+/// 转换缓存：同一条回答在切对话、切主题、重绘时会再次走这里，命中后直接复用。
+/// 预算按字符数计（HTML + 纯文本），大回答会自然挤掉小条目，避免内存无限增长。
+constexpr int kRenderCacheBudget = 6 * 1024 * 1024;
+
+QMutex &renderCacheMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+QCache<QString, RenderResult> &renderCache()
+{
+    static QCache<QString, RenderResult> cache;
+    static const bool initialized = []() {
+        cache.setMaxCost(kRenderCacheBudget);
+        return true;
+    }();
+    Q_UNUSED(initialized);
+    return cache;
+}
+
+/// 缓存的键必须覆盖所有影响 HTML 的输入：原文、明暗、紧凑模式、基准字体
+/// （字体变化会改变内联字号/默认字体族；等宽字体族在进程内只解析一次）。
+QString renderCacheKey(const QString &markdown, bool dark, bool compact)
+{
+    QString key;
+    key.reserve(markdown.size() + 96);
+    key += markdown;
+    key += QChar(0x1f);
+    key += dark ? QLatin1Char('1') : QLatin1Char('0');
+    key += compact ? QLatin1Char('1') : QLatin1Char('0');
+    key += QChar(0x1f);
+    key += QApplication::font().key();
+    key += QChar(0x1f);
+    key += monoFamily();
+    return key;
+}
+
+/// Markdown → 带内联样式的富文本 HTML（未走缓存的核心实现）
+RenderResult renderMarkdown(const QString &markdown, bool dark, bool compact)
+{
+    RenderResult result;
     if (markdown.trimmed().isEmpty())
-        return QString();
+        return result;
 
     const Palette p = makePalette(dark);
     const Metrics m = makeMetrics(compact);
@@ -340,7 +388,41 @@ QString AiMarkdownStyle::toRichText(const QString &markdown, bool dark, bool com
     for (QTextTable *t : tables)
         styleTable(t, p, m);
 
-    return doc.toHtml();
+    result.plain = doc.toPlainText();
+    result.html = doc.toHtml();
+    return result;
+}
+
+/// 缓存查表/写回：命中和返回都只是 QString 隐式共享，几乎零拷贝。
+RenderResult cachedRender(const QString &markdown, bool dark, bool compact)
+{
+    if (markdown.trimmed().isEmpty())
+        return RenderResult();
+
+    const QString key = renderCacheKey(markdown, dark, compact);
+    {
+        QMutexLocker<QMutex> locker(&renderCacheMutex());
+        if (const RenderResult *hit = renderCache().object(key))
+            return *hit;
+    }
+
+    const RenderResult rendered = renderMarkdown(markdown, dark, compact);
+    {
+        QMutexLocker<QMutex> locker(&renderCacheMutex());
+        if (!renderCache().object(key))
+        {
+            const int cost = qMax(1, rendered.html.size() + rendered.plain.size());
+            renderCache().insert(key, new RenderResult(rendered), cost);
+        }
+    }
+    return rendered;
+}
+
+} // namespace
+
+QString AiMarkdownStyle::toRichText(const QString &markdown, bool dark, bool compact)
+{
+    return cachedRender(markdown, dark, compact).html;
 }
 
 void AiMarkdownStyle::applyToLabel(QLabel *label, const QString &markdown, bool dark, bool compact)
@@ -357,8 +439,8 @@ void AiMarkdownStyle::applyToLabel(QLabel *label, const QString &markdown, bool 
         return;
     }
 
-    const QString html = toRichText(markdown, dark, compact);
-    if (html.isEmpty())
+    const RenderResult rendered = cachedRender(markdown, dark, compact);
+    if (rendered.html.isEmpty())
     {
         label->setProperty("bbAiPlain", markdown);
         label->setTextFormat(Qt::PlainText);
@@ -367,12 +449,10 @@ void AiMarkdownStyle::applyToLabel(QLabel *label, const QString &markdown, bool 
     }
 
     label->setTextFormat(Qt::RichText);
-    label->setText(html);
+    label->setText(rendered.html);
 
-    // 纯文本取自同一份 HTML 的解析结果，长度与标签内文档一致（全选定位要用）
-    QTextDocument plainDoc;
-    plainDoc.setHtml(html);
-    label->setProperty("bbAiPlain", plainDoc.toPlainText());
+    // 纯文本取自同一份已解析文档（见 renderMarkdown），与标签内文档内容一致。
+    label->setProperty("bbAiPlain", rendered.plain);
 }
 
 QString AiMarkdownStyle::markdownOf(const QLabel *label)

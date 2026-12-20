@@ -39,8 +39,14 @@ void SettingsPage::initGeneralSettings()
     QVBoxLayout *downloadSourceCard = createSettingsCard(layout, tr("游戏下载源"));
 
     QComboBox *downloadSourceCombo = new QComboBox();
-    downloadSourceCombo->addItem(tr("官方源"), static_cast<int>(DownloadSource::Official));
-    downloadSourceCombo->addItem(tr("BMCL镜像源"), static_cast<int>(DownloadSource::BMCL));
+    downloadSourceCombo->addItem(tr("自动（多源聚合）"), static_cast<int>(DownloadSource::Auto));
+    downloadSourceCombo->addItem(tr("仅官方"), static_cast<int>(DownloadSource::Official));
+    downloadSourceCombo->addItem(tr("FastMinecraftMirror"), static_cast<int>(DownloadSource::Fastmirror));
+    downloadSourceCombo->addItem(tr("上海交大镜像"), static_cast<int>(DownloadSource::Sjtu));
+    downloadSourceCombo->addItem(tr("Starcloud 加速"), static_cast<int>(DownloadSource::Starcloud));
+    downloadSourceCombo->addItem(tr("自定义镜像"), static_cast<int>(DownloadSource::Custom));
+    downloadSourceCombo->addItem(tr("BMCLAPI"), static_cast<int>(DownloadSource::BMCL));
+    downloadSourceCombo->addItem(tr("RainYun"), static_cast<int>(DownloadSource::Rainyun));
     disableWheelEffect(downloadSourceCombo);
 
     int downloadSourceIndex = downloadSourceCombo->findData(static_cast<int>(settings->getDownloadSource()));
@@ -54,8 +60,20 @@ void SettingsPage::initGeneralSettings()
 
     QHBoxLayout *downloadSourceRow = appendSettingRow(downloadSourceCard,
         tr("原版下载源"), tr("选择原版游戏下载来源。"),
-        tr("选择原版游戏下载来源，BMCL镜像源在国内下载速度更快。"));
+        tr("手动选源时只走所选镜像；选「自动（多源聚合）」会同时测速并聚合 FastMinecraftMirror、Starcloud、自定义镜像、BMCLAPI 与官方源，按速度顺序自动切换。"));
     downloadSourceRow->addWidget(downloadSourceCombo);
+
+    QLineEdit *customMirrorEdit = new QLineEdit();
+    customMirrorEdit->setPlaceholderText(tr("例如 https://mirror.example.com 或 mirror.example.com/mc"));
+    customMirrorEdit->setText(settings->getProperty(QStringLiteral("download/customMirrorUrl")).toString());
+    connect(customMirrorEdit, &QLineEdit::editingFinished, customMirrorEdit, [customMirrorEdit]() {
+        SettingsManager::instance()->setProperty(QStringLiteral("download/customMirrorUrl"),
+                                                 customMirrorEdit->text().trimmed());
+    });
+    QHBoxLayout *customMirrorRow = appendSettingRow(downloadSourceCard,
+        tr("自定义镜像地址"), tr("选择「自定义镜像」时使用的镜像根地址。"),
+        tr("支持 https 或 http 地址，也可直接填主机与路径；留空时自定义镜像会按官方地址下载。")); 
+    customMirrorRow->addWidget(customMirrorEdit);
 
     CustomCheckBox *mcimCheck = new CustomCheckBox();
     QVariant mcimVal = settings->property("use_mcim");

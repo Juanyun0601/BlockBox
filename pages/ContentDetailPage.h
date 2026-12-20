@@ -29,6 +29,7 @@ class SourceSwitchBar;
 class CurseForgeAPI;
 class ModrinthAPI;
 class ModScanner;
+struct ForumResourceInfo;
 
 class ContentDetailPage : public QWidget
 {
@@ -86,6 +87,8 @@ private:
     void buildLeftSidebar();
     void buildRightMain();
     void buildInstallBlock(QVBoxLayout *parentLayout);
+    /** 方块盒子资源作者才显示的「上传新版本」入口 */
+    void buildAuthorBlock(QVBoxLayout *parentLayout);
     void buildFilterBlock(QVBoxLayout *parentLayout);
     void buildDependenciesBlock(QVBoxLayout *parentLayout);
     void buildDownloadListBlock(QVBoxLayout *parentLayout);
@@ -149,6 +152,12 @@ private:
     void applyMCIMSetting();
     /** 按当前 source/id 拉取完整详情（版本列表、前置资源随详情返回） */
     void fetchDetail();
+    /** 方块盒子资源详情到手 / 上传新版本后：更新作品信息和作者入口 */
+    void applyForumResource(const ForumResourceInfo &resource);
+    /** 按登录账号与资源作者显示 / 隐藏「上传新版本」入口 */
+    void updateAuthorBlock();
+    /** 打开「上传新版本」弹窗（方块盒子资源作者） */
+    void uploadNewResourceVersion();
     /** 详情拉取失败：收起加载遮罩并提示 */
     void onDetailFailed(const QString &error);
     /** 重建左侧前置资源卡片（列表变化或详情返回后调用） */
@@ -272,6 +281,14 @@ private:
     QTimer *m_carouselResumeTimer;
 
     QNetworkAccessManager *m_networkManager;
+
+    // ── 方块盒子资源：作者在资源详情页上传新版本 ──
+    int m_forumResourceId = 0;        // 0 = 当前不是方块盒子资源
+    int m_forumResourceAuthorId = 0;
+    QString m_forumResourceKind;
+    QString m_forumResourceName;
+    QWidget *m_authorSection = nullptr;
+    QPushButton *m_uploadVersionButton = nullptr;
 
     BlurLoadingOverlay *m_loadingOverlay;
 

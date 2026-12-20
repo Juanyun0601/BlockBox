@@ -7,7 +7,8 @@
  * 从社区页 / 板块列表页 / 发布中心进入；需要登录论坛账号。
  * 顶部有五种发布类型：
  *   帖子 —— 选一个社区板块，纯交流讨论（「插件与开发」也只讨论，不带插件包）
- *   资源 —— 先选资源分类（目前有插件、投影），必须带对应文件：
+ *   资源 —— 先选资源分类（模组 / 资源包 / 光影包 / 数据包 / 插件 / 投影）：
+ *           模组等四条只填作品信息，版本文件和版本信息在发布后到创作中心 / 资源详情页上传；
  *           插件上传 .BlockBox 包发到「插件分享」板块；投影上传 .litematic / .schem
  *           等投影文件发到「投影分享」板块
  *   教程 —— 固定发到「教程分享」板块，正文支持目录、折叠块、思维导图等
@@ -126,12 +127,6 @@ private:
     void startPluginUpload(const QString &path);
     /** 当前资源分类是不是「方块盒子资源」（模组 / 资源包 / 光影包 / 数据包） */
     bool isForumResourceKind() const;
-    /** 资源文件卡片：选文件（按分类过滤扩展名）、上传、移除 */
-    void pickResourceFile();
-    /** 从本机路径开始上传资源主文件（选文件 / 恢复草稿共用） */
-    void startResourceUpload(const QString &path);
-    void clearResourceFile();
-    void refreshResourceFileCard();
     /** 图标：选图 → 传图床 → 预览（资源作品列表与详情页都用它） */
     void pickResourceIcon();
     void clearResourceIcon();
@@ -253,27 +248,11 @@ private:
     ForumPluginUpload m_pluginUpload; ///< 上传成功后的服务端回执（发帖用 uploadId）
     bool m_pluginUploading = false;
 
-    // ── 资源作品（模组 / 资源包 / 光影包 / 数据包，Modrinth 同款字段） ──
-    QWidget *m_resourceFileCard = nullptr;   ///< 主文件卡片
-    QLabel *m_resourceFileNameLabel = nullptr;
-    QLabel *m_resourceFileMetaLabel = nullptr;
-    QLabel *m_resourceFileHintLabel = nullptr;
-    QPushButton *m_resourceFileAddButton = nullptr;
-    QPushButton *m_resourceFileRemoveButton = nullptr;
-    QString m_resourceFilePath;
-    ForumResourceUpload m_resourceUpload;
-    bool m_resourceUploading = false;
-
-    QWidget *m_resourceMetaCard = nullptr;   ///< 简介 / 分类 / 许可证 / 版本信息
+    // ── 资源作品（模组 / 资源包 / 光影包 / 数据包，Modrinth 同款作品字段） ──
+    QWidget *m_resourceMetaCard = nullptr;   ///< 简介 / 分类 / 许可证 / 图标
     QLineEdit *m_resourceSummaryEdit = nullptr;
     QLineEdit *m_resourceCategoriesEdit = nullptr;
     QLineEdit *m_resourceLicenseEdit = nullptr;
-    QLineEdit *m_resourceVersionEdit = nullptr;
-    QLineEdit *m_resourceGameVersionsEdit = nullptr;
-    QLineEdit *m_resourceLoadersEdit = nullptr;
-    QComboBox *m_resourceReleaseTypeCombo = nullptr;
-    QPlainTextEdit *m_resourceChangelogEdit = nullptr;
-    QWidget *m_resourceLoaderRow = nullptr;
     QWidget *m_resourceIconRow = nullptr;
     QLabel *m_resourceIconPreview = nullptr;
     QLabel *m_resourceIconHint = nullptr;

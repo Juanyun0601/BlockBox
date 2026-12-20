@@ -169,6 +169,8 @@ int main(int argc, char **argv)
     saveCover.save(instancePath + QStringLiteral("/saves/我的世界/icon.png"), "PNG");
 
     QString saveError;
+    // 实例自己设置过图标时优先用实例图标；这里清掉实例图标，验证存档封面的回退
+    SettingsManager::instance()->setProperty("instance/" + instancePath + "/iconPath", QString());
     const QString saveShortcut = desktop + "/blockbox_ql_test_instance - 我的世界.blockbox";
     const bool saveCreated = QuickLaunchManager::createSaveShortcut(
         instancePath, QStringLiteral("我的世界"), &saveError);
@@ -188,6 +190,8 @@ int main(int argc, char **argv)
               && saveEmbedded.pixelColor(16, 16).red() > 180
               && saveEmbedded.pixelColor(16, 16).green() < 100,
           QStringLiteral("存档快捷方式使用存档封面图标"));
+    // 恢复实例图标，后面的改名刷新与 Rust 快捷方式继续用设置里的图标
+    SettingsManager::instance()->setProperty("instance/" + instancePath + "/iconPath", iconPath);
 
     QString serverError;
     const QString serverShortcut = desktop + "/blockbox_ql_test_instance - 测试服.blockbox";
@@ -213,6 +217,85 @@ int main(int argc, char **argv)
               .arg(serverTarget.serverAddress)
               .arg(serverTarget.serverPort)
               .arg(parseError));
+
+    // ===== 4c. Rust 版：实例 / 存档 / 服务器快捷启动载荷与回读 =====
+    const QString rustInstanceName = QStringLiteral("Rust 测试实例");
+    const QString rustSaveName = QStringLiteral("测试世界");
+    const QString rustPath = QDir::fromNativeSeparators(instancePath);
+    QString rustError;
+    const QString rustInstanceShortcut = desktop + "/" + rustInstanceName + ".blockbox";
+    const bool rustInstanceCreated = QuickLaunchManager::createRustInstanceShortcut(
+        QStringLiteral("rust-test"), rustInstanceName, rustPath, QPixmap(), &rustError);
+    check(rustInstanceCreated && QFile::exists(rustInstanceShortcut),
+          QStringLiteral("Rust 实例快捷启动文件已生成: %1").arg(rustError));
+    QuickLaunchManager::Target rustInstanceTarget;
+    const bool rustInstanceParsed = QuickLaunchManager::parseQuickLaunchFile(
+        rustInstanceShortcut, &rustInstanceTarget, &parseError);
+    check(rustInstanceParsed
+              && rustInstanceTarget.edition == QuickLaunchManager::Edition::Rust
+              && rustInstanceTarget.kind == QuickLaunchManager::Kind::Instance
+              && rustInstanceTarget.instanceId == QStringLiteral("rust-test")
+              && rustInstanceTarget.instanceName == rustInstanceName
+              && rustInstanceTarget.instancePath == rustPath,
+          QStringLiteral("Rust 实例快捷启动回读: %1").arg(parseError));
+
+    const QString rustSaveShortcut =
+        desktop + "/" + rustInstanceName + " - " + rustSaveName + ".blockbox";
+    const bool rustSaveCreated = QuickLaunchManager::createRustSaveShortcut(
+        QStringLiteral("rust-test"), rustInstanceName, rustPath, rustSaveName, QPixmap(),
+        &rustError);
+    check(rustSaveCreated && QFile::exists(rustSaveShortcut),
+          QStringLiteral("Rust 存档快捷启动文件已生成: %1").arg(rustError));
+    QuickLaunchManager::Target rustSaveTarget;
+    const bool rustSaveParsed = QuickLaunchManager::parseQuickLaunchFile(
+        rustSaveShortcut, &rustSaveTarget, &parseError);
+    check(rustSaveParsed
+              && rustSaveTarget.edition == QuickLaunchManager::Edition::Rust
+              && rustSaveTarget.kind == QuickLaunchManager::Kind::Save
+              && rustSaveTarget.instanceId == QStringLiteral("rust-test")
+              && rustSaveTarget.saveName == rustSaveName,
+          QStringLiteral("Rust 存档快捷启动回读: %1").arg(parseError));
+
+    const QString rustServerShortcut =
+        desktop + "/" + rustInstanceName + " - play.example.com.blockbox";
+    const bool rustServerCreated = QuickLaunchManager::createRustServerShortcut(
+        QStringLiteral("rust-test"), rustInstanceName, rustPath, QString(),
+        QStringLiteral("play.example.com"), 25565, QPixmap(), &rustError);
+    check(rustServerCreated && QFile::exists(rustServerShortcut),
+          QStringLiteral("Rust 服务器快捷启动文件已生成: %1").arg(rustError));
+    QuickLaunchManager::Target rustServerTarget;
+    const bool rustServerParsed = QuickLaunchManager::parseQuickLaunchFile(
+        rustServerShortcut, &rustServerTarget, &parseError);
+    check(rustServerParsed
+              && rustServerTarget.edition == QuickLaunchManager::Edition::Rust
+              && rustServerTarget.kind == QuickLaunchManager::Kind::Server
+              && rustServerTarget.instanceId == QStringLiteral("rust-test")
+              && rustServerTarget.serverAddress == QStringLiteral("play.example.com")
+              && rustServerTarget.serverPort == 25565,
+          QStringLiteral("Rust 服务器快捷启动回读: %1").arg(parseError));
+
+    // 手机版 Rust 版快捷方式的载荷没有实例目录，只有实例标识 starling
+    QuickLaunchManager::Target rustMobileTarget;
+    const bool rustMobileParsed = QuickLaunchManager::parseQuickLaunchPayload(
+        QStringLiteral(R"({"format":2,"edition":"rust","kind":"instance","instancePath":"",)"
+                       R"("instanceId":"starling","instanceName":"Rust 版","title":"Rust 版"})"),
+        &rustMobileTarget, &parseError);
+    check(rustMobileParsed
+              && rustMobileTarget.edition == QuickLaunchManager::Edition::Rust
+              && rustMobileTarget.kind == QuickLaunchManager::Kind::Instance
+              && rustMobileTarget.instanceId == QStringLiteral("starling")
+              && rustMobileTarget.instancePath.isEmpty(),
+          QStringLiteral("手机版 Rust 快捷启动载荷回读: %1").arg(parseError));
+
+    // 旧载荷没有 edition 字段时仍按 Java 版处理
+    QuickLaunchManager::Target legacyTarget;
+    const bool legacyParsed = QuickLaunchManager::parseQuickLaunchPayload(
+        QStringLiteral(R"({"format":2,"kind":"instance","instancePath":"%1","title":"旧"})")
+            .arg(rustPath),
+        &legacyTarget, &parseError);
+    check(legacyParsed && legacyTarget.edition == QuickLaunchManager::Edition::Java
+              && legacyTarget.kind == QuickLaunchManager::Kind::Instance,
+          QStringLiteral("旧载荷保持 Java 版: %1").arg(parseError));
 
     // ===== 5. 注册表关联 =====
     // 受管环境 / 沙箱可能禁止写 Classes 下扩展名键的默认值：用 QSettings 自己
@@ -261,6 +344,9 @@ int main(int argc, char **argv)
     QFile::remove(renamed);
     QFile::remove(saveShortcut);
     QFile::remove(serverShortcut);
+    QFile::remove(rustInstanceShortcut);
+    QFile::remove(rustSaveShortcut);
+    QFile::remove(rustServerShortcut);
 #ifdef Q_OS_WIN
     RegDeleteTreeA(HKEY_CURRENT_USER, "Software\\Classes\\.blockbox");
     RegDeleteTreeA(HKEY_CURRENT_USER, "Software\\Classes\\BlockBox.InstanceFile");

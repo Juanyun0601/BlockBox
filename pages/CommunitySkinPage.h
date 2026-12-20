@@ -13,22 +13,27 @@
 #pragma once
 
 #include <QHash>
+#include <QImage>
 #include <QJsonObject>
+#include <QPixmap>
 #include <QVector>
 #include <QWidget>
 
 #include <functional>
 
 #include "SkinLibraryItem.h"
+#include "components/ContentViewSwitch.h"
 
 class QComboBox;
 class QEvent;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
+class MasonryLayout;
 class QNetworkAccessManager;
 class QPushButton;
 class QScrollArea;
+class Skin3DWidget;
 
 class CommunitySkinPage : public QWidget
 {
@@ -54,6 +59,14 @@ private:
     void buildUi();
     void loadPage(int page);
     void renderLoaded();
+    void rebuildCards();
+    void clearCards();
+    void onViewModeChanged(ContentViewSwitch::ViewMode mode);
+    QWidget *createListCard(const SkinLibraryItem &item);
+    QWidget *createMasonryCard(const SkinLibraryItem &item);
+    QPixmap renderModelPreview(const QImage &skin, const QString &model, const QString &url);
+    QPixmap composeCardBanner(const SkinLibraryItem &item, const QImage &skin,
+                              const QPixmap &modelPreview) const;
     void showStatus(const QString &text, bool error = false);
     void updatePager();
 
@@ -70,8 +83,15 @@ private:
     QLabel *m_statusLabel = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QScrollArea *m_scroll = nullptr;
-    QWidget *m_gridHost = nullptr;
-    QGridLayout *m_gridLayout = nullptr;
+    QWidget *m_cardHost = nullptr;
+    QGridLayout *m_gridLayout = nullptr;          ///< 列表式卡片布局（竖排）
+    MasonryLayout *m_masonryLayout = nullptr;     ///< 瀑布流卡片布局
+    QVector<QWidget *> m_cardWidgets;             ///< 当前页已建好的卡片
+    ContentViewSwitch *m_viewSwitch = nullptr;
+    ContentViewSwitch::ViewMode m_viewMode = ContentViewSwitch::Masonry;
+    Skin3DWidget *m_previewRenderer = nullptr;    ///< 离屏渲染 3D 预览用的隐藏控件
+    QString m_previewModel;                       ///< 预览控件当前用的模型（classic / slim）
+    bool m_previewUnavailable = false;            ///< 拿不到 GL 时退回头部图标
     QWidget *m_paginationBar = nullptr;
     QPushButton *m_firstButton = nullptr;
     QPushButton *m_prevButton = nullptr;

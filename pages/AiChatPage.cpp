@@ -4231,7 +4231,7 @@ QWidget* AiChatPage::createMessageWidget(const QString &text, bool isUser,
     }
     // AI 气泡正文按聊天体排版渲染（标题/列表/代码块/引用/表格统一字号与间距）；
     // 用户气泡保持纯文本
-    QLabel *contentLabel = new MarkdownOutlinedLabel();
+    MarkdownOutlinedLabel *contentLabel = new MarkdownOutlinedLabel();
     contentLabel->setObjectName("msgContent");
     contentLabel->setWordWrap(true);
     if (isUser)
@@ -4245,6 +4245,9 @@ QWidget* AiChatPage::createMessageWidget(const QString &text, bool isUser,
     else
     {
         AiMarkdownStyle::applyToLabel(contentLabel, displayText, isAiDarkTheme(), m_compactMode);
+        // 长回答只渲染可见区域的正文与描边：几万像素高的回答滚动、改窗口宽度时
+        // 不会再整篇重排/重画，流式收尾切回 Markdown 也更跟手。
+        contentLabel->setClippedTextPainting(true);
         // 回答里的链接交给 LinkRouter：方块盒子论坛的帖子 / 板块、CF / Modrinth 资源页
         // 都在软件内打开，认不出的链接再交给浏览器
         contentLabel->setOpenExternalLinks(false);
@@ -6105,8 +6108,23 @@ void AiChatPage::triggerInstanceDownload(const QString &versionId, const QString
                                           const QString &loaderVersion, const QString &source)
 {
     // 设置下载源
-    VersionDownloader::DownloadSource src = (source == QStringLiteral("official"))
-        ? VersionDownloader::Official : VersionDownloader::BMCL;
+    VersionDownloader::DownloadSource src = VersionDownloader::BMCL;
+    if (source == QStringLiteral("official"))
+        src = VersionDownloader::Official;
+    else if (source == QStringLiteral("bmclapi") || source == QStringLiteral("bmcl"))
+        src = VersionDownloader::BMCL;
+    else if (source == QStringLiteral("fastmirror"))
+        src = VersionDownloader::Fastmirror;
+    else if (source == QStringLiteral("sjtu"))
+        src = VersionDownloader::Sjtu;
+    else if (source == QStringLiteral("starcloud"))
+        src = VersionDownloader::Starcloud;
+    else if (source == QStringLiteral("custom"))
+        src = VersionDownloader::Custom;
+    else if (source == QStringLiteral("rainyun"))
+        src = VersionDownloader::Rainyun;
+    else if (source == QStringLiteral("auto"))
+        src = VersionDownloader::Auto;
     VersionDownloader::instance()->setDownloadSource(src);
 
     // 断开旧连接避免重复（用 this 作为接收方上下文）

@@ -32,6 +32,7 @@ class HorizonInstanceManager;
 class HorizonRuntimeService;
 class HorizonSession;
 class RustInstanceSettingsPage;
+class WebLoginWindow;
 
 class RustEditionPage : public QWidget
 {
@@ -54,7 +55,7 @@ public:
     void showSection(Section section);
     Section currentSection() const { return m_section; }
 
-    /** 当前设备是否在官方支持范围内（安卓 / 鸿蒙不支持） */
+    /** 当前设备是否支持 Rust 版（安卓走 Starling 移植版，鸿蒙暂不支持） */
     static bool isSupportedOnThisPlatform();
 
     /** 每次切到本页时刷新状态 */
@@ -66,12 +67,28 @@ public:
     /** 切换当前实例（通知管理器持久化，顶栏同步显示） */
     void setActiveInstance(const QString &id);
 
-    /** 从顶栏 / 实例列表进来的统一启动入口（会先做启动前体检） */
-    void launchInstance(const QString &id);
+    /**
+     * @brief 从顶栏 / 实例列表进来的统一启动入口（会先做启动前体检）
+     * @param quickSaveName 快捷启动指定的存档（启动后直接进入，可为空）
+     * @param quickServer   快捷启动指定的服务器地址（临时覆盖实例设置，可为空）
+     */
+    void launchInstance(const QString &id, const QString &quickSaveName = QString(),
+                        const QString &quickServer = QString());
     void launchActiveInstance();
 
     /** 对指定实例做一次启动前体检并把结果展示出来 */
     void runHealthCheck(const QString &id = QString());
+
+    // ── 单个实例的版本管理（实例管理页直接调用）──
+
+    /** 一键升级到最新版：最新版没装时先下载，装完自动切换并准备资源 */
+    void upgradeInstance(const QString &instanceId);
+    /** 回滚到该实例的「上一版」（需要上一版还装在本机） */
+    void rollbackInstance(const QString &instanceId);
+    /** 切换到某个已安装的版本；返回是否真的切过去了 */
+    bool switchInstanceVersion(const QString &instanceId, const QString &tag);
+    /** 用该实例的 26.3 目录重新准备一次资源 */
+    void prepareInstance(const QString &instanceId);
 
 signals:
     void backToJavaRequested();
@@ -80,6 +97,13 @@ signals:
     void instanceChanged(const QString &id);
     /** 分区切换（主窗口据此更新顶栏标题） */
     void sectionChanged(int section);
+    /** 请求打开实例工作区（概览 / 设置 / 存档 / 资源 / 日志），tab 取 RustInstanceWorkspacePage::Tab */
+    void instanceWorkspaceRequested(const QString &instanceId, int tab);
+
+    // ── 实例版本升级（实例管理页顶部的进度条用）──
+    void instanceUpgradeStarted(const QString &instanceId, const QString &tag);
+    void instanceUpgradeProgress(const QString &instanceId, const QString &stage, int percent);
+    void instanceUpgradeFinished(const QString &instanceId, bool ok, const QString &message);
     /** 实例设置了「启动后自动关闭启动器」：主窗口负责退出 */
     void closeLauncherRequested();
 
@@ -130,13 +154,7 @@ private:
     void buildLogsSection();
     void buildContentSection();
     void buildSettingsSection();
-    /** 安卓端：本机跑 Rust 版靠社区移植版（Starling），单独一套界面 */
-    void buildAndroidOverviewSection();
-    void buildAndroidBuildsSection();
-    /** 安卓上桌面才有的分区（账号 / 日志 / 存档 / 实例设置）改成说明页 */
-    void buildAndroidNotice(Section section, const QString &title, const QString &subtitle,
-                            const QString &body);
-    /** 刷新安卓端移植版的安装状态、版本与进度 */
+    /** 安卓端：界面与电脑版同一套，状态与操作接到社区移植版（Starling） */
     void refreshAndroidUi();
     void startAndroidInstall();
     void launchAndroidApp();
@@ -193,8 +211,12 @@ private:
     void renameInstance();
     void deleteInstance();
     void openInstanceFolder();
+    /** 把当前实例 / 手机版 Rust 版发送快捷方式到桌面 */
+    void sendActiveShortcut();
     void switchInstanceTag();
     void startSignIn();
+    /** 在方块盒子的登录窗口里打开微软设备码登录页；内嵌不可用时退回系统浏览器 */
+    void openSignInWindow(const QString &url, const QString &code);
     void launchGame();
     void openSignInPage();
     /** 启动任务收尾：清掉当前跟踪的实例（卡片那边已经收到终态信号） */
@@ -202,6 +224,11 @@ private:
 
     // 实例维护
     void updateActiveInstance();    void rollbackActiveInstance();
+    /** 真正把实例切到某个版本：校验、记住上一版、必要时自动准备资源 */
+    bool applyInstanceTag(const QString &instanceId, const QString &tag,
+                          const QString &successMessage);
+    /** 升级流程的公共入口：最新版已装就直接切，没装就下载 */
+    void startInstanceUpgrade(const QString &instanceId, const QString &tag);
     void checkForUpdates();
     void backupActiveWorlds();
     void backupSelectedWorld();
@@ -271,6 +298,7 @@ private:
     QPushButton *m_signInBtn = nullptr;
     QLabel *m_signInCode = nullptr;
     QPushButton *m_openSignInBtn = nullptr;
+    WebLoginWindow *m_loginWindow = nullptr;
 
     // 当前实例卡（启动 / 体检 / 更新 / 回滚 / 实例列表）
     QLabel *m_activeName = nullptr;
@@ -280,6 +308,7 @@ private:
     QPushButton *m_launchActiveBtn = nullptr;
     QPushButton *m_stopActiveBtn = nullptr;
     QPushButton *m_healthBtn = nullptr;
+    QPushButton *m_shortcutBtn = nullptr;
     QPushButton *m_updateBtn = nullptr;
     QPushButton *m_rollbackBtn = nullptr;
     QPushButton *m_checkUpdateBtn = nullptr;
@@ -303,23 +332,12 @@ private:
     QListWidget *m_worldList = nullptr;
     QLabel *m_worldSummary = nullptr;
 
-    // ── 安卓端：社区移植版（Starling / 原 Horizon Android）──
-    QLabel *m_androidState = nullptr;      ///< 已安装 / 未安装 徽标
-    QLabel *m_androidVersion = nullptr;    ///< 手机上的版本号
-    QLabel *m_androidLatest = nullptr;     ///< 上游最新版本
-    QLabel *m_androidHint = nullptr;       ///< 失败原因 / 提示
-    QPushButton *m_androidInstallBtn = nullptr;
-    QPushButton *m_androidLaunchBtn = nullptr;
-    QPushButton *m_androidRefreshBtn = nullptr;
-    QPushButton *m_androidPageBtn = nullptr;
-    QProgressBar *m_androidProgress = nullptr;
-    QLabel *m_androidProgressLabel = nullptr;
-    QLabel *m_androidBuildStatus = nullptr;    ///< 「版本与更新」分区的状态
-    QLabel *m_androidBuildMeta = nullptr;      ///< 架构 / 大小 / 日期
-    QPushButton *m_androidBuildActionBtn = nullptr;
-
     /** 正在等安装完成后再切换的版本 tag（一键升级用） */
     QString m_pendingUpdateTag;
+    /** 一键升级对应的实例（为空时按当前激活实例处理） */
+    QString m_pendingUpdateInstanceId;
+    /** 升级时清单还没拉下来：等 fetchedChanged 回来再继续 */
+    bool m_pendingCatalogUpgrade = false;
     /** 用户手动点了「检查更新」：忽略「自动检查更新」关闭的设置 */
     bool m_manualUpdateCheck = false;
 

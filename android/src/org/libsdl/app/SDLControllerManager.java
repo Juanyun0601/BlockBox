@@ -50,8 +50,7 @@ public class SDLControllerManager
                                                 int vendor_id, int product_id,
                                                 int button_mask,
                                                 int naxes, int axis_mask, int nhats, boolean can_rumble, boolean has_rgb_led,
-                                                boolean has_accelerometer, boolean has_gyroscope,
-                                                boolean is_usb);
+                                                boolean has_accelerometer, boolean has_gyroscope);
     static native void nativeRemoveJoystick(int device_id);
     static native void nativeAddHaptic(int device_id, String name);
     static native void nativeRemoveHaptic(int device_id);
@@ -447,7 +446,7 @@ class SDLJoystickHandler {
         SDLControllerManager.nativeAddJoystick(joystick.device_id, joystick.name, joystick.desc,
                 getVendorId(joystickDevice), getProductId(joystickDevice),
                 getButtonMask(joystickDevice), joystick.axes.size(), getAxisMask(joystick.axes), joystick.hats.size()/2, can_rumble, has_rgb_led,
-                has_accelerometer, has_gyroscope, isUSBDevice(joystickDevice));
+                has_accelerometer, has_gyroscope);
 
         // The device has settled, so let SDL know whether it has a battery
         sendPowerInfo(joystick.device_id);
@@ -1352,3 +1351,4 @@ class SDLJoySensorListener implements SensorEventListener {
         SDLControllerManager.onNativeJoySensor(device_id, event.sensor.getType(), event.timestamp, event.values[0], event.values[1], event.values[2]);
     }
 }
+

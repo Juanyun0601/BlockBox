@@ -53,6 +53,71 @@ QWidget *scrollableOnMobile(QWidget *content)
 
 } // namespace
 
+// ── 设置内容容器：只按当前子页报尺寸 ──────────────────────────────────────
+
+/**
+ * 容器本身不挂布局，直接把子页堆栈铺满自己的区域。
+ *
+ * 外层布局量高度时走两条路：控件有布局就直接问布局，没有布局才问控件自己的
+ * heightForWidth()。QStackedLayout 报的是「所有子页里最高的那张」，所以这里
+ * 干脆不挂布局，改成自己按当前子页报尺寸，子页堆栈铺满整块区域。
+ */
+SettingsContentHost::SettingsContentHost(QStackedWidget *stack, QWidget *parent)
+    : QWidget(parent), m_stack(stack)
+{
+    if (m_stack)
+        m_stack->setParent(this);
+}
+
+QSize SettingsContentHost::sizeHint() const
+{
+    if (const QWidget *page = currentPage())
+        return page->sizeHint();
+    return QSize(0, 0);
+}
+
+QSize SettingsContentHost::minimumSizeHint() const
+{
+    if (const QWidget *page = currentPage())
+        return page->minimumSizeHint();
+    return QSize(0, 0);
+}
+
+int SettingsContentHost::heightForWidth(int width) const
+{
+    const QWidget *page = currentPage();
+    if (!page)
+        return -1;
+    return page->hasHeightForWidth() ? page->heightForWidth(width)
+                                     : page->sizeHint().height();
+}
+
+bool SettingsContentHost::hasHeightForWidth() const
+{
+    const QWidget *page = currentPage();
+    return page && page->hasHeightForWidth();
+}
+
+void SettingsContentHost::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (m_stack)
+        m_stack->setGeometry(rect());
+}
+
+bool SettingsContentHost::event(QEvent *event)
+{
+    // 子页里的内容变了（折叠卡片、过滤、异步刷新）：让外层重新按当前子页量一次高度
+    if (event->type() == QEvent::LayoutRequest)
+        updateGeometry();
+    return QWidget::event(event);
+}
+
+const QWidget *SettingsContentHost::currentPage() const
+{
+    return m_stack ? m_stack->currentWidget() : nullptr;
+}
+
 SettingsPage::SettingsPage(QWidget *parent)
     : QWidget(parent), m_currentIndex(0), m_forgeDownloadSourceCombo(nullptr), m_fabricDownloadSourceCombo(nullptr), m_optiFineDownloadSourceCombo(nullptr), m_neoForgeDownloadSourceCombo(nullptr), m_backgroundModeCombo(nullptr), m_solidColorSection(nullptr), m_imageSection(nullptr), m_solidColorBtn(nullptr), m_imagePathEdit(nullptr), m_browseImageBtn(nullptr), m_javaListWidget(nullptr), m_javaEmptyLabel(nullptr), m_globalJavaCombo(nullptr), m_autoSelectJavaCheck(nullptr), m_systemInfoSettings(nullptr), m_aboutSettings(nullptr)
 {
@@ -81,6 +146,8 @@ void SettingsPage::initRightContent()
 {
     m_contentStack = new QStackedWidget(m_rightFrame);
     m_contentStack->setObjectName("settingsContentStack");
+    // 内容堆栈外面再包一层：外层滚动区只按当前子页量设置页高度（见 SettingsContentHost）
+    m_contentHost = new SettingsContentHost(m_contentStack, m_rightFrame);
     m_generalSettings = new QWidget(m_contentStack);
     m_generalSettings->setObjectName("settingsGeneralContent");
     m_interfaceSettings = new QWidget(m_contentStack);
@@ -103,6 +170,10 @@ void SettingsPage::initRightContent()
     m_systemInfoSettings->setObjectName("settingsSystemInfoContent");
     m_aiAssistantSettings = new QWidget(m_contentStack);
     m_aiAssistantSettings->setObjectName("settingsAiAssistantContent");
+    m_aiProviderSettings = new QWidget(m_contentStack);
+    m_aiProviderSettings->setObjectName("settingsAiProviderContent");
+    m_aiMcpSettings = new QWidget(m_contentStack);
+    m_aiMcpSettings->setObjectName("settingsAiMcpContent");
     m_aboutSettings = new QWidget(m_contentStack);
     m_aboutSettings->setObjectName("settingsAboutContent");
     m_projectionEditorSettings = new QWidget(m_contentStack);
@@ -117,22 +188,6 @@ void SettingsPage::initRightContent()
         m_graphicsSettings = new QWidget(m_contentStack);
         m_graphicsSettings->setObjectName("settingsGraphicsContent");
     }
-    m_contentStack->addWidget(m_generalSettings);
-    m_contentStack->addWidget(m_interfaceSettings);
-    m_contentStack->addWidget(m_globalGameSettings);
-    m_contentStack->addWidget(m_bedrockGameSettings);
-    m_contentStack->addWidget(m_instanceSettings);
-    m_contentStack->addWidget(m_javaManagerSettings);
-    m_contentStack->addWidget(m_advancedSettings);
-    m_contentStack->addWidget(m_keyBindSettings);
-    m_contentStack->addWidget(m_systemInfoSettings);
-    m_contentStack->addWidget(m_aiAssistantSettings);
-    m_contentStack->addWidget(m_aboutSettings);
-    m_contentStack->addWidget(m_projectionEditorSettings);
-    if (m_controlSettings)
-        m_contentStack->addWidget(m_controlSettings);
-    if (m_graphicsSettings)
-        m_contentStack->addWidget(m_graphicsSettings);
     // 按当前版本模式重建顺序，保证页签索引与侧边栏一致
     rebuildEditionStack();
     // 设置子页按需创建：只建当前要显示的这一页。以前这里把十几张设置页的
@@ -140,7 +195,24 @@ void SettingsPage::initRightContent()
     // 现在其余页面等切过去再建，首屏画完后还会在后台预热。
     ensureSubPageBuilt(m_contentStack->currentWidget());
     // 手机端：内容堆叠整体套一层滚动区，子设置页装不下时上下滑动查看
-    m_rightLayout->addWidget(scrollableOnMobile(m_contentStack));
+    m_rightLayout->addWidget(scrollableOnMobile(m_contentHost));
+    // 换页后整张设置页的高度要跟着当前子页走（否则滚动区还按上一页的高度摆放）
+    connect(m_contentStack, &QStackedWidget::currentChanged,
+            this, &SettingsPage::refreshContentHeight);
+}
+
+void SettingsPage::refreshContentHeight()
+{
+    // 逐层失效「按当前子页量高度」的缓存，再通知外层滚动区重新摆放设置页
+    if (m_contentStack)
+        m_contentStack->updateGeometry();
+    if (m_contentHost)
+        m_contentHost->updateGeometry();
+    if (m_rightLayout)
+        m_rightLayout->invalidate();
+    if (m_mainLayout)
+        m_mainLayout->invalidate();
+    updateGeometry();
 }
 
 void SettingsPage::onNavItemClicked(int index)
@@ -149,6 +221,8 @@ void SettingsPage::onNavItemClicked(int index)
     ensureSubPageBuilt(m_contentStack->widget(index));
     m_contentStack->setCurrentIndex(index);
     m_currentIndex = index;
+    // 子页刚建好时控件尺寸还没稳定，等布局跑完再按新页面重排一次高度
+    QTimer::singleShot(0, this, &SettingsPage::refreshContentHeight);
     resetSettingsScroll();
     // 手机端：整页滚动区回到顶部，切换子页时从页首开始看
     if (auto *scroll = findChild<QScrollArea *>(QStringLiteral("settingsSubPageScroll")))
@@ -208,6 +282,12 @@ void SettingsPage::ensureSubPageBuilt(QWidget *page)
         initAiAssistantSettings();
         // MCP / 浏览器桥接状态在页面建好前就到了，这里回填
         applyPendingServerStatuses();
+    } else if (page == m_aiProviderSettings) {
+        initAiProviderSettings();
+    } else if (page == m_aiMcpSettings) {
+        initAiMcpSettings();
+        // MCP / 浏览器桥接状态在页面建好前就到了，这里回填
+        applyPendingServerStatuses();
     } else if (page == m_aboutSettings) {
         initAboutSettings();
     } else if (page == m_projectionEditorSettings) {
@@ -249,7 +329,7 @@ QList<QWidget *> SettingsPage::subPageWarmUpOrder() const
         m_projectionEditorSettings, m_controlSettings, m_graphicsSettings, m_keyBindSettings,
         m_advancedSettings, m_globalGameSettings, m_generalSettings,
         m_aboutSettings, m_bedrockGameSettings, m_rustSettings,
-        m_aiAssistantSettings, m_interfaceSettings,
+        m_aiProviderSettings, m_aiMcpSettings, m_aiAssistantSettings, m_interfaceSettings,
     };
     const QList<QWidget *> inStack = allSubPages();
     QList<QWidget *> ordered;
@@ -358,6 +438,8 @@ void SettingsPage::setCurrentSettingsTab(int index)
         // 子导航搜索词保持生效：应用到新切换到的设置面板
         if (!m_pageFilterQuery.isEmpty())
             m_panelFilter.apply(m_contentStack->currentWidget(), m_pageFilterQuery);
+        // 过滤会改变当前子页的高度：等布局跑完再按新页面重排一次
+        QTimer::singleShot(0, this, &SettingsPage::refreshContentHeight);
     }
     // 切换设置子页时重置外层滚动位置，避免新页面停留在上一子页的滚动位置
     resetSettingsScroll();
@@ -372,21 +454,20 @@ int SettingsPage::tabIndex(SettingsTabId id) const
     switch (id) {
     case GeneralTab: page = m_generalSettings; break;
     case InterfaceTab: page = m_interfaceSettings; break;
-    case GameTab:
-        page = m_rustMode ? nullptr
-                          : (m_bedrockMode ? m_bedrockGameSettings : m_globalGameSettings);
-        break;
+    case ControlTab: page = m_controlSettings; break;
+    case KeyBindTab: page = m_keyBindSettings; break;
+    case AdvancedTab: page = m_advancedSettings; break;
+    case GameTab: page = m_bedrockMode ? m_bedrockGameSettings : m_globalGameSettings; break;
     case RustTab: page = m_rustSettings; break;
     case InstanceTab: page = m_instanceSettings; break;
     case JavaTab: page = m_javaManagerSettings; break;
-    case AdvancedTab: page = m_advancedSettings; break;
-    case KeyBindTab: page = m_keyBindSettings; break;
-    case SystemInfoTab: page = m_systemInfoSettings; break;
-    case AiAssistantTab: page = m_aiAssistantSettings; break;
-    case AboutTab: page = m_aboutSettings; break;
-    case ProjectionEditorTab: page = m_projectionEditorSettings; break;
-    case ControlTab: page = m_controlSettings; break;
     case GraphicsTab: page = m_graphicsSettings; break;
+    case AiAssistantTab: page = m_aiAssistantSettings; break;
+    case AiProviderTab: page = m_aiProviderSettings; break;
+    case AiMcpTab: page = m_aiMcpSettings; break;
+    case ProjectionEditorTab: page = m_projectionEditorSettings; break;
+    case SystemInfoTab: page = m_systemInfoSettings; break;
+    case AboutTab: page = m_aboutSettings; break;
     }
 
     return page ? m_contentStack->indexOf(page) : -1;
@@ -401,19 +482,21 @@ QString SettingsPage::tabTitle(int index) const
     if (!page)
         return QString();
 
-    if (page == m_generalSettings) return tr("设置>常规设置");
-    if (page == m_interfaceSettings) return tr("设置>界面设置");
+    if (page == m_generalSettings) return tr("设置>常规");
+    if (page == m_interfaceSettings) return tr("设置>样式");
     if (page == m_globalGameSettings || page == m_bedrockGameSettings)
-        return tr("设置>全局游戏设置");
+        return tr("设置>全局游戏");
     if (page == m_rustSettings) return tr("设置>Rust 版");
     if (page == m_controlSettings) return tr("设置>操作设置");
     if (page == m_graphicsSettings) return tr("设置>图形层");
-    if (page == m_instanceSettings) return tr("设置>实例设置");
-    if (page == m_javaManagerSettings) return tr("设置>Java管理");
-    if (page == m_advancedSettings) return tr("设置>高级设置");
+    if (page == m_instanceSettings) return tr("设置>实例");
+    if (page == m_javaManagerSettings) return tr("设置>Java");
+    if (page == m_advancedSettings) return tr("设置>高级");
     if (page == m_keyBindSettings) return tr("设置>按键绑定");
     if (page == m_systemInfoSettings) return tr("设置>系统信息");
-    if (page == m_aiAssistantSettings) return tr("设置>AI 助手");
+    if (page == m_aiAssistantSettings) return tr("设置>AI>常规");
+    if (page == m_aiProviderSettings) return tr("设置>AI>服务商");
+    if (page == m_aiMcpSettings) return tr("设置>AI>MCP");
     if (page == m_aboutSettings) return tr("设置>关于");
     if (page == m_projectionEditorSettings) return tr("设置>投影编辑器");
     return QString();
@@ -421,7 +504,7 @@ QString SettingsPage::tabTitle(int index) const
 
 int SettingsPage::pluginManageTabIndex() const
 {
-    // 插件管理不在内容堆栈里：它的子导航序号排在所有设置内容页之后
+    // 插件页不在内容堆栈里：它的子导航序号按约定取设置内容页数量
     return m_contentStack ? m_contentStack->count() : -1;
 }
 
@@ -438,6 +521,8 @@ void SettingsPage::applyPageFilter(const QString &query)
         m_panelFilter.clear();
     else
         m_panelFilter.apply(panel, query);
+    // 过滤会隐藏部分设置行，当前子页高度变了：等布局跑完再重排一次
+    QTimer::singleShot(0, this, &SettingsPage::refreshContentHeight);
 }
 
 // ── 顶栏全局搜索：设置项索引与定位 ────────────────────────────────────────
@@ -634,9 +719,9 @@ SettingsPage::SettingsTabId SettingsPage::tabIdForIndex(int index) const
 {
     // 枚举顺序与内容堆栈无固定关系（Java / 基岩版模式不同），反查最稳
     static const SettingsTabId kIds[] = {
-        GeneralTab, InterfaceTab, GameTab, RustTab, InstanceTab, JavaTab, AdvancedTab,
-        KeyBindTab, SystemInfoTab, AiAssistantTab, AboutTab, ProjectionEditorTab, ControlTab,
-        GraphicsTab
+        GeneralTab, InterfaceTab, ControlTab, KeyBindTab, AdvancedTab, GameTab, RustTab,
+        InstanceTab, JavaTab, GraphicsTab, AiAssistantTab, AiProviderTab, AiMcpTab,
+        ProjectionEditorTab, SystemInfoTab, AboutTab
     };
     for (const SettingsTabId id : kIds) {
         if (tabIndex(id) == index)
@@ -686,6 +771,10 @@ void SettingsPage::rebuildEditionStack()
     m_contentStack->removeWidget(m_keyBindSettings);
     m_contentStack->removeWidget(m_systemInfoSettings);
     m_contentStack->removeWidget(m_aiAssistantSettings);
+    if (m_aiProviderSettings)
+        m_contentStack->removeWidget(m_aiProviderSettings);
+    if (m_aiMcpSettings)
+        m_contentStack->removeWidget(m_aiMcpSettings);
     m_contentStack->removeWidget(m_aboutSettings);
     m_contentStack->removeWidget(m_projectionEditorSettings);
     if (m_controlSettings)
@@ -693,37 +782,47 @@ void SettingsPage::rebuildEditionStack()
     if (m_graphicsSettings)
         m_contentStack->removeWidget(m_graphicsSettings);
 
+    // 顺序必须与侧边栏设置子导航（SideBar::buildNavStructure）完全一致：
+    // 启动器 → 游戏 → AI → 更多。
+
+    // ── 启动器：常规 / 样式 / 操作设置 / 按键绑定 / 高级 ──
     m_contentStack->addWidget(m_generalSettings);
     m_contentStack->addWidget(m_interfaceSettings);
+    if (m_controlSettings)
+        m_contentStack->addWidget(m_controlSettings);
+    m_contentStack->addWidget(m_keyBindSettings);
+    // 高级设置里是 JVM 参数等 Java 版专属项，基岩版 / Rust 版不显示
+    if (!m_bedrockMode && !m_rustMode)
+        m_contentStack->addWidget(m_advancedSettings);
+
+    // ── 游戏：全局游戏 / 实例 / Java（按版本模式换成对应页面）──
     if (m_rustMode) {
         m_contentStack->addWidget(m_rustSettings);
     } else if (m_bedrockMode) {
         m_contentStack->addWidget(m_bedrockGameSettings);
     } else {
         m_contentStack->addWidget(m_globalGameSettings);
-    }
-    // 操作设置紧跟游戏设置，和侧边栏顺序保持一致
-    if (m_controlSettings)
-        m_contentStack->addWidget(m_controlSettings);
-    if (!m_bedrockMode && !m_rustMode) {
         m_contentStack->addWidget(m_instanceSettings);
         m_contentStack->addWidget(m_javaManagerSettings);
-        m_contentStack->addWidget(m_advancedSettings);
+        // 图形层只有安卓的 Java 版才有：渲染层 / 画面优化 / 图形层包
+        if (m_graphicsSettings)
+            m_contentStack->addWidget(m_graphicsSettings);
     }
-    m_contentStack->addWidget(m_keyBindSettings);
-    m_contentStack->addWidget(m_systemInfoSettings);
+
+    // ── AI：常规 / 服务商 / MCP ──
     m_contentStack->addWidget(m_aiAssistantSettings);
-    m_contentStack->addWidget(m_aboutSettings);
+    m_contentStack->addWidget(m_aiProviderSettings);
+    m_contentStack->addWidget(m_aiMcpSettings);
+
+    // ── 更多：投影编辑器 / 系统信息 / 关于 ──
     // 投影编辑器为 Java 版内置功能，仅 Java 版设置页保留该项
     if (!m_bedrockMode && !m_rustMode)
         m_contentStack->addWidget(m_projectionEditorSettings);
-    // 图形层放在最后：前面各子页的页签序号保持不变（顶栏搜索按序号定位）。
-    // 只在 Java 版显示，跟侧边栏的可见条件保持一致（否则「插件管理」的序号会错位）
-    if (m_graphicsSettings && !m_bedrockMode && !m_rustMode)
-        m_contentStack->addWidget(m_graphicsSettings);
+    m_contentStack->addWidget(m_systemInfoSettings);
+    m_contentStack->addWidget(m_aboutSettings);
 
     // 重建后 Java/基岩版子项顺序不同，旧 m_currentIndex 不再对应正确页签。
-    // 复位到"常规设置"（0），并交由外层（onChildNavClicked）重新导航到目标子项。
+    // 复位到"常规"（0），并交由外层（onChildNavClicked）重新导航到目标子项。
     m_currentIndex = 0;
     if (m_contentStack->count() > 0)
         m_contentStack->setCurrentIndex(0);

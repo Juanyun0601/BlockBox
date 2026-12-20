@@ -31,6 +31,7 @@ class QComboBox;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
+class QProgressBar;
 class QPushButton;
 class QVBoxLayout;
 
@@ -63,6 +64,12 @@ public:
     /** 子导航搜索框分发：对表单卡片做行级过滤 */
     Q_INVOKABLE void applyPageFilter(const QString &query);
 
+public slots:
+    /** 外层控制台的一键升级进度（只显示当前实例的） */
+    void onUpgradeStarted(const QString &instanceId, const QString &tag);
+    void onUpgradeProgress(const QString &instanceId, const QString &stage, int percent);
+    void onUpgradeFinished(const QString &instanceId, bool ok, const QString &message);
+
 protected:
     void showEvent(QShowEvent *event) override;
 
@@ -73,6 +80,18 @@ signals:
     void instanceInfoChanged(const QString &instanceId);
     /** 想去「版本与更新」（装版本 / 准备资源） */
     void manageBuildsRequested();
+    /** 一键升级到最新版（由 Rust 版控制台负责下载与切换） */
+    void upgradeRequested(const QString &instanceId);
+    /** 回滚到该实例的上一版 */
+    void rollbackRequested(const QString &instanceId);
+    /** 对该实例做一次启动前体检 */
+    void healthCheckRequested(const QString &instanceId);
+    /** 用实例的 26.3 目录重新准备一次资源 */
+    void prepareRequested(const QString &instanceId);
+    /** 去「账号与登录」页（看 / 换启动身份） */
+    void accountRequested();
+    /** 实例已被删除：外层页面应该离开这个实例 */
+    void instanceRemoved(const QString &instanceId);
 
 private:
     void initUI();
@@ -90,7 +109,25 @@ private:
     void resetInstanceIcon();
     void updateIconPreview();
     void chooseMinecraftDir();
+    void clearMinecraftDir();
     void syncRuntimeRows();
+
+    // ── 状态 / 身份 / 校验 ──
+    void refreshStateRows();
+    void refreshLaunchIdentity();
+    void updateServerHint();
+    /** 把「启动后进入服务器」的地址发送快捷启动到桌面 */
+    void sendServerShortcut();
+    bool isInstanceRunning() const;
+    void setRowEnabled(QWidget *widget, bool enabled);
+
+    // ── 维护操作 ──
+    void startBackupAllWorlds();
+    void onBackupFinished();
+    void cleanupOldBackups();
+    void copyDiagnostics();
+    void deleteCurrentInstance();
+    void openSubDir(const QString &path);
     QString targetInstanceDir() const;
 
     QVBoxLayout *createSettingsCard(QVBoxLayout *parentLayout, const QString &title = QString(),
@@ -108,6 +145,9 @@ private:
     QLabel *m_iconPreview = nullptr;
     QLabel *m_gameVersionValue = nullptr;
     QLabel *m_runtimeValue = nullptr;
+    QLabel *m_stateValue = nullptr;
+    QLabel *m_createdValue = nullptr;
+    QLabel *m_lastPlayedValue = nullptr;
     QString m_iconPath;
 
     // 版本与资源
@@ -115,12 +155,23 @@ private:
     QLabel *m_tagHint = nullptr;
     QLineEdit *m_minecraftDirEdit = nullptr;
     QPushButton *m_pickMinecraftBtn = nullptr;
+    QPushButton *m_clearMinecraftBtn = nullptr;
+    QPushButton *m_upgradeBtn = nullptr;
+    QPushButton *m_rollbackBtn = nullptr;
+    QPushButton *m_healthBtn = nullptr;
+    QPushButton *m_prepareBtn = nullptr;
+    QWidget *m_upgradeProgressRow = nullptr;
+    QLabel *m_upgradeProgressLabel = nullptr;
+    QProgressBar *m_upgradeProgressBar = nullptr;
 
     // 启动设置
     QLineEdit *m_serverEdit = nullptr;
     QLineEdit *m_extraArgsEdit = nullptr;
     CustomCheckBox *m_backupCheck = nullptr;
     CustomCheckBox *m_closeLauncherCheck = nullptr;
+    QLabel *m_serverHint = nullptr;
+    QPushButton *m_serverShortcutBtn = nullptr;
+    QLabel *m_identityValue = nullptr;
 
     // 游戏目录
     QLabel *m_dataDirValue = nullptr;
@@ -133,6 +184,16 @@ private:
     QLabel *m_modsValue = nullptr;
     QLabel *m_sizeValue = nullptr;
     QPushButton *m_rescanBtn = nullptr;
+    QPushButton *m_backupAllBtn = nullptr;
+    QPushButton *m_cleanupBackupsBtn = nullptr;
+
+    // 维护 / 危险操作
+    QPushButton *m_deleteBtn = nullptr;
+
+    /** 后台在备份：按钮先禁用，避免重复点 */
+    bool m_busy = false;
+    int m_backupDone = 0;
+    QFutureWatcher<QString> m_backupWatcher;
 
     // 子导航搜索：表单内容容器 + 行级过滤器
     QWidget *m_formContent = nullptr;

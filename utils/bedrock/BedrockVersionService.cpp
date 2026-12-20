@@ -47,6 +47,8 @@ QNetworkRequest makeRequest(const QUrl &url, const QString &userAgent)
                                                           ? QStringLiteral("BlockBox/1.0")
                                                           : userAgent);
     request.setRawHeader("Accept", "application/json");
+    // 部分源（mcapks 等）在 Qt 的 HTTP/2 下会直接断流，强制走 HTTP/1.1 更稳
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     request.setTransferTimeout(30000);
     return request;
 }
@@ -95,11 +97,12 @@ QString BedrockVersionService::sourceDisplayName(const QString &source)
 }
 
 // mcappx 数据库里只给 assets1.xboxlive.cn 一条地址，但同一份文件在
-// assetsN.xboxlive.(cn|com) 上都能取到，而且速度差得非常远：
-//   assets2.xboxlive.cn  实测最快（国内节点，单连接 2 MB/s 上下）
-//   assets1.xboxlive.cn  长期返回 403（不带签名令牌）
-//   *.xboxlive.com       可用但很慢（0.1 MB/s 量级）
-// 所以这里把同一份包的各个节点都列出来，下载前测速挑最快的，失败再换下一个。
+// assetsN.xboxlive.(cn|com) 上都能取到，而且行为差得非常远（实测）：
+//   assets2.xboxlive.com  支持任意偏移分段，3 MB/s 上下（默认首选）
+//   assets1.xboxlive.com  支持任意偏移分段，较慢（备用）
+//   assets2.xboxlive.cn   短时测速很快，但连续大批量分段请求会被拒绝（403），只作兜底
+//   assets1.xboxlive.cn   长期返回 403
+// 所以默认把 .com 节点排前面；下载中被拒绝时上层会立刻切换到下一个节点。
 QStringList BedrockVersionService::packageMirrors(const QString &packageUrl)
 {
     QStringList mirrors;
@@ -120,9 +123,9 @@ QStringList BedrockVersionService::packageMirrors(const QString &packageUrl)
 
     struct NodeOrder { int index; const char *tld; };
     static const NodeOrder kOrder[] = {
-        { 2, "cn" },  // 国内节点，实测最快
-        { 1, "com" },
-        { 2, "com" },
+        { 2, "com" }, // 支持完整分段，默认首选
+        { 1, "com" }, // 完整分段，备用
+        { 2, "cn" },  // 连续分段容易被拒，仅作兜底
         { 1, "cn" },  // 当前会 403，留作兜底（节点策略可能变化）
     };
 
@@ -151,18 +154,29 @@ QString BedrockVersionService::mirrorLabel(const QString &url)
 
 void BedrockVersionService::fetchVersionList()
 {
+    startVersionFetch(false);
+}
+
+void BedrockVersionService::fetchMcapksListOnly()
+{
+    startVersionFetch(true);
+}
+
+void BedrockVersionService::startVersionFetch(bool mcapksOnly)
+{
     if (m_mcappxReply || m_mcapksReply || !m_bbkReplies.isEmpty())
         return;
 
+    m_mcapksOnly = mcapksOnly;
     m_mcappxEntries.clear();
     m_mcapksEntries.clear();
     m_bbkEntries.clear();
-    m_mcappxDone = false;
+    m_mcappxDone = mcapksOnly;
     m_mcapksDone = false;
-    m_bbkDone = false;
-    m_mcappxOk = false;
+    m_bbkDone = mcapksOnly;
+    m_mcappxOk = mcapksOnly;
     m_mcapksOk = false;
-    m_bbkOk = false;
+    m_bbkOk = mcapksOnly;
     m_mcappxError.clear();
     m_mcapksError.clear();
     m_bbkError.clear();
@@ -172,9 +186,13 @@ void BedrockVersionService::fetchVersionList()
     // 看门狗：45s 内未完成则强制结束，避免界面一直停在"获取中"
     m_fetchWatchdog->start();
 
-    fetchMcappxList();
+    // 手机端只需要 Android 版（mcapks.net 接口），不请求 Windows 版本的 mcappx
+    // 和 bbk 的二十多个主版本请求，列表也能更快出来。
     fetchMcapksList();
-    fetchBbkList();
+    if (!m_mcapksOnly) {
+        fetchMcappxList();
+        fetchBbkList();
+    }
 }
 
 void BedrockVersionService::fetchMcappxList()
@@ -266,6 +284,7 @@ void BedrockVersionService::fetchBbkList()
         request.setHeader(QNetworkRequest::ContentTypeHeader,
                           QStringLiteral("application/x-www-form-urlencoded"));
         request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBox/1.0"));
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
         request.setTransferTimeout(30000);
 
         const QByteArray body = QUrlQuery({ { QStringLiteral("v"), major },
@@ -390,49 +409,73 @@ void BedrockVersionService::onFetchWatchdogTimeout()
 // mcapks 网盘链接拉取
 // ────────────────────────────────────────────────────────────
 
-void BedrockVersionService::fetchDownloadLinks(const QString &version)
+void BedrockVersionService::fetchDownloadLinks(const QString &version, const QString &abi)
 {
-    if (m_linksReply)
-        return;
+    const QString requestedAbi = (abi == QLatin1String("v7a")) ? QStringLiteral("v7a")
+                                                                : QStringLiteral("v8a");
+
+    // 用户切换架构时旧请求还没回来：直接取消，避免旧结果覆盖新架构的网盘列表
+    if (m_linksReply) {
+        QNetworkReply *old = m_linksReply;
+        m_linksReply = nullptr;
+        old->disconnect(this);
+        old->abort();
+        old->deleteLater();
+    }
 
     QUrl url(kMcapksLinksUrl);
-    url.setQuery(QStringLiteral("version=%1&type=v8a").arg(QString(QUrl::toPercentEncoding(version))));
+    url.setQuery(QStringLiteral("version=%1&type=%2")
+                     .arg(QString(QUrl::toPercentEncoding(version)), requestedAbi));
     QNetworkReply *reply = m_nam->get(makeRequest(url, QString()));
     m_linksReply = reply;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, version]() {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, version, requestedAbi]() {
         if (m_linksReply != reply)
             return;
-        handleLinksReply(reply, version);
+        handleLinksReply(reply, version, requestedAbi);
     });
 }
 
-void BedrockVersionService::handleLinksReply(QNetworkReply *reply, const QString &version)
+void BedrockVersionService::handleLinksReply(QNetworkReply *reply, const QString &version,
+                                             const QString &abi)
 {
     m_linksReply = nullptr;
     reply->deleteLater();
 
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError || (status >= 400 && status != 0)) {
-        emit downloadLinksFailed(version, reply->errorString());
+        emit downloadLinksFailed(version, abi, reply->errorString());
         return;
     }
 
-    const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+    const QByteArray body = reply->readAll();
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(body, &parseError);
     if (!doc.isObject()) {
-        emit downloadLinksFailed(version, tr("响应格式错误"));
+        // 版本不存在时接口返回纯文本（如「未找到该版本」），直接展示给用户
+        const QString text = QString::fromUtf8(body).trimmed();
+        emit downloadLinksFailed(version, abi,
+                                 text.isEmpty() ? tr("响应格式错误") : text.left(200));
         return;
     }
 
     const QJsonObject root = doc.object();
     if (!root.value("success").toBool(false)) {
         const QJsonObject err = root.value("error").toObject();
-        const QString msg = err.value("message").toString();
-        emit downloadLinksFailed(version, msg.isEmpty() ? tr("获取失败") : msg);
+        QString msg = err.value("message").toString();
+        if (msg.isEmpty())
+            msg = root.value("message").toString();
+        emit downloadLinksFailed(version, abi, msg.isEmpty() ? tr("获取失败") : msg);
         return;
     }
 
+    const QJsonObject data = root.value("data").toObject();
+    QString resolvedType = data.value("type").toString().trimmed();
+    if (resolvedType.isEmpty())
+        resolvedType = abi;
+
     QVector<BedrockCloudLink> links;
-    const QJsonArray downloads = root.value("data").toObject().value("downloads").toArray();
+    const QJsonArray downloads = data.value("downloads").toArray();
     for (const QJsonValue &v : downloads) {
         const QJsonObject o = v.toObject();
         BedrockCloudLink link;
@@ -445,7 +488,7 @@ void BedrockVersionService::handleLinksReply(QNetworkReply *reply, const QString
             links.append(link);
     }
 
-    emit downloadLinksFetched(version, links);
+    emit downloadLinksFetched(version, abi, resolvedType, links);
 }
 
 // ────────────────────────────────────────────────────────────

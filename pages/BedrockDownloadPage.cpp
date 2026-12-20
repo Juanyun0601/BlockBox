@@ -5,15 +5,18 @@
  */
 
 #include "BedrockDownloadPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QFont>
 #include <QHBoxLayout>
 #include <QPainter>
+#include <QPixmap>
 #include <QShowEvent>
 #include <QVBoxLayout>
 
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
+#include "platform.h"
 #include "utils/IconHelper.h"
 #include "utils/SystemInfo.h"
 #include "utils/ThemeManager.h"
@@ -21,13 +24,15 @@
 BedrockDownloadPage::BedrockDownloadPage(QWidget *parent)
     : QWidget(parent)
     , m_loaded(false)
+    , m_mobile(Platform::isMobile())
 {
     initUI();
 
     // 根据系统名自动选择合适的安装类型（源）：
-    // Windows → Windows 版（mcappx 直链）；其它 → Android 版（mcapks 网盘）
-    const QString autoSource = SystemInfo::isWindows() ? QStringLiteral("mcappx")
-                                                       : QStringLiteral("mcapks");
+    // 移动端只用 mcapks.net（Android 版）；桌面端 Windows → mcappx，其它 → mcapks
+    const QString autoSource = m_mobile
+        ? QStringLiteral("mcapks")
+        : (SystemInfo::isWindows() ? QStringLiteral("mcappx") : QStringLiteral("mcapks"));
     const int autoIndex = m_sourceCombo->findData(autoSource);
     if (autoIndex >= 0)
         m_sourceCombo->setCurrentIndex(autoIndex);
@@ -54,8 +59,8 @@ void BedrockDownloadPage::showEvent(QShowEvent *event)
 void BedrockDownloadPage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(32, 24, 32, 24);
-    mainLayout->setSpacing(16);
+    mainLayout->setContentsMargins(20, 20, 20, 20);
+    mainLayout->setSpacing(20);
 
     // ── 标题区 ──
     m_titleLabel = new OutlinedLabel(tr("基岩版下载"), this);
@@ -65,6 +70,12 @@ void BedrockDownloadPage::initUI()
                                      "点击版本进入详情页进行下载安装。"), this);
     m_subtitleLabel->setObjectName("sectionSubtitle");
     m_subtitleLabel->setWordWrap(true);
+    m_subtitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    if (m_mobile) {
+        // 手机端列表只取 mcapks.net 接口，精简掉重复标题，把空间留给版本列表
+        m_titleLabel->setVisible(false);
+        m_subtitleLabel->setText(tr("数据来自 mcapks.net 接口，选择版本后可进入详情页挑选网盘下载。"));
+    }
 
     // ── 筛选栏（与 Java 版安装实例页一致：微透明玻璃态卡片）──
     QWidget *filterBar = new QWidget(this);
@@ -73,13 +84,19 @@ void BedrockDownloadPage::initUI()
     filterLayout->setContentsMargins(14, 10, 14, 10);
     filterLayout->setSpacing(10);
 
-    QLabel *sourceLabel = new QLabel(tr("来源"), filterBar);
-    sourceLabel->setObjectName("loaderSectionLabel");
+    m_sourceLabel = new QLabel(tr("来源"), filterBar);
+    m_sourceLabel->setObjectName("loaderSectionLabel");
     m_sourceCombo = new QComboBox(filterBar);
-    m_sourceCombo->addItem(tr("全部来源"), QString());
-    m_sourceCombo->addItem(tr("Windows 版（mcappx）"), QStringLiteral("mcappx"));
-    m_sourceCombo->addItem(tr("Android 版（mcapks）"), QStringLiteral("mcapks"));
-    m_sourceCombo->addItem(tr("Android 版（bbk）"), QStringLiteral("bbk"));
+    if (m_mobile) {
+        m_sourceCombo->addItem(tr("Android 版（mcapks）"), QStringLiteral("mcapks"));
+        m_sourceLabel->setVisible(false);
+        m_sourceCombo->setVisible(false);
+    } else {
+        m_sourceCombo->addItem(tr("全部来源"), QString());
+        m_sourceCombo->addItem(tr("Windows 版（mcappx）"), QStringLiteral("mcappx"));
+        m_sourceCombo->addItem(tr("Android 版（mcapks）"), QStringLiteral("mcapks"));
+        m_sourceCombo->addItem(tr("Android 版（bbk）"), QStringLiteral("bbk"));
+    }
     connect(m_sourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &BedrockDownloadPage::onSourceFilterChanged);
 
@@ -100,26 +117,29 @@ void BedrockDownloadPage::initUI()
     m_statusHintLabel = new QLabel(filterBar);
     m_statusHintLabel->setObjectName("hintLabel");
 
-    filterLayout->addWidget(sourceLabel);
+    filterLayout->addWidget(m_sourceLabel);
     filterLayout->addWidget(m_sourceCombo);
     filterLayout->addWidget(typeLabel);
     filterLayout->addWidget(m_typeCombo);
     filterLayout->addWidget(m_refreshBtn);
-    filterLayout->addWidget(m_statusHintLabel);
+    if (!m_mobile)
+        filterLayout->addWidget(m_statusHintLabel);
     filterLayout->addStretch();
 
-    // ── 版本列表（Java 版卡片样式）──
+    // ── 版本列表（与 Java 版安装实例页同一套列表 / 卡片样式）──
     m_versionList = new QListWidget(this);
     m_versionList->setObjectName("versionListWidget");
+    m_versionList->setProperty("flatContainer", true);
     m_versionList->setFrameShape(QFrame::NoFrame);
-    m_versionList->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_versionList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_versionList->setAlternatingRowColors(false);
+    m_versionList->setUniformItemSizes(true);
+    m_versionList->setMovement(QListView::Static);
     m_versionList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_versionList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_versionList->setSpacing(8);
     m_versionList->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_versionList->setMinimumHeight(320);
-    connect(m_versionList, &QListWidget::currentRowChanged,
-            this, [this]() { syncCardSelection(); });
+    m_versionList->setMinimumHeight(400);
     connect(m_versionList, &QListWidget::itemClicked,
             this, &BedrockDownloadPage::onCardItemClicked);
 
@@ -127,6 +147,9 @@ void BedrockDownloadPage::initUI()
     mainLayout->addWidget(m_titleLabel);
     mainLayout->addWidget(m_subtitleLabel);
     mainLayout->addWidget(filterBar);
+    // 手机端筛选栏宽度有限，版本数量单独占一行，避免把整页撑宽
+    if (m_mobile)
+        mainLayout->addWidget(m_statusHintLabel);
     mainLayout->addWidget(m_versionList, 1);
 
     updateUIState();
@@ -138,7 +161,11 @@ void BedrockDownloadPage::refresh()
     m_versionList->clear();
     m_allVersions.clear();
     m_filteredVersions.clear();
-    BedrockVersionService::instance()->fetchVersionList();
+    BedrockVersionService *service = BedrockVersionService::instance();
+    if (m_mobile)
+        service->fetchMcapksListOnly();
+    else
+        service->fetchVersionList();
 }
 
 // ────────────────────────────────────────────────────────────
@@ -200,17 +227,12 @@ void BedrockDownloadPage::populateVersionList()
         item->setData(Qt::UserRole, e.version);
 
         QWidget *card = createVersionCard(e, i);
-        m_versionList->addItem(item);
         m_versionList->setItemWidget(item, card);
-        item->setSizeHint(card->sizeHint().expandedTo(QSize(0, 76)));
+        item->setSizeHint(QSize(0, 76));
     }
 
-    if (m_filteredVersions.isEmpty()) {
+    if (m_filteredVersions.isEmpty())
         m_statusHintLabel->setText(tr("没有匹配的版本"));
-    } else {
-        m_versionList->setCurrentRow(0);
-        syncCardSelection();
-    }
     updateUIState();
 }
 
@@ -219,18 +241,16 @@ void BedrockDownloadPage::onCardItemClicked(QListWidgetItem *item)
     const int row = m_versionList->row(item);
     if (row < 0 || row >= m_filteredVersions.size())
         return;
-    m_versionList->setCurrentRow(row);
-    syncCardSelection();
     emit versionDetailRequested(m_filteredVersions[row]);
 }
 
 QWidget *BedrockDownloadPage::createVersionCard(const BedrockVersionEntry &entry, int index)
 {
-    // 与 Java 版安装实例页版本卡片一致的样式（modCardListItem）
+    // 与 Java 版安装实例页版本卡片一致的样式（modCardListItem + flatCard）
     QWidget *card = new QWidget(m_versionList);
     card->setObjectName("modCardListItem");
     card->setProperty("cardRole", "container");
-    card->setProperty("selected", false);
+    card->setProperty("flatCard", true);
     card->setFixedHeight(76);
     card->setCursor(Qt::PointingHandCursor);
 
@@ -238,30 +258,37 @@ QWidget *BedrockDownloadPage::createVersionCard(const BedrockVersionEntry &entry
     mainLayout->setContentsMargins(14, 12, 14, 12);
     mainLayout->setSpacing(14);
 
-    // ── 图标：按版本类型着色 + 白色字母（与 Java 版一致）──
+    // ── 图标：与 Java 版安装实例页同款方块图（透明底），缺图时回退为字母占位 ──
     QLabel *iconLabel = new QLabel(card);
     iconLabel->setObjectName("modCardIcon");
     iconLabel->setProperty("cardRole", "icon");
     iconLabel->setFixedSize(48, 48);
     iconLabel->setAlignment(Qt::AlignCenter);
     {
-        QColor iconColor = (entry.type == BedrockVersionType::Release) ? QColor("#4CAF50")
-                          : (entry.type == BedrockVersionType::Beta) ? QColor("#FF9800")
-                                                                     : QColor("#9E9E9E");
-        QPixmap placeholderIcon(48, 48);
-        placeholderIcon.fill(iconColor.lighter(180));
-        QPainter painter(&placeholderIcon);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::white);
-        QFont font;
-        font.setBold(true);
-        font.setPixelSize(24);
-        painter.setFont(font);
-        QString letter = entry.version.trimmed().isEmpty() ? QStringLiteral("?")
-                         : entry.version.trimmed().left(1).toUpper();
-        painter.drawText(placeholderIcon.rect(), Qt::AlignCenter, letter);
-        painter.end();
-        iconLabel->setPixmap(placeholderIcon);
+        const QPixmap typeIcon(iconPathForVersion(entry.type));
+        if (!typeIcon.isNull()) {
+            iconLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+            iconLabel->setPixmap(typeIcon.scaled(40, 40, Qt::KeepAspectRatio,
+                                                 Qt::SmoothTransformation));
+        } else {
+            QColor iconColor = (entry.type == BedrockVersionType::Release) ? QColor("#4CAF50")
+                              : (entry.type == BedrockVersionType::Beta) ? QColor("#FF9800")
+                                                                         : QColor("#9E9E9E");
+            QPixmap placeholderIcon(48, 48);
+            placeholderIcon.fill(iconColor.lighter(180));
+            QPainter painter(&placeholderIcon);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::white);
+            QFont font;
+            font.setBold(true);
+            font.setPixelSize(24);
+            painter.setFont(font);
+            QString letter = entry.version.trimmed().isEmpty() ? QStringLiteral("?")
+                             : entry.version.trimmed().left(1).toUpper();
+            painter.drawText(placeholderIcon.rect(), Qt::AlignCenter, letter);
+            painter.end();
+            iconLabel->setPixmap(placeholderIcon);
+        }
     }
     mainLayout->addWidget(iconLabel);
 
@@ -290,9 +317,6 @@ QWidget *BedrockDownloadPage::createVersionCard(const BedrockVersionEntry &entry
     if (!entry.date.isEmpty())
         addChip(entry.date);
     addChip(versionTypeName(entry.type));
-    addChip(entry.source == QLatin1String("mcappx") ? tr("Windows") : tr("Android"));
-    if (entry.source == QLatin1String("mcappx") && entry.hasDirectPackage)
-        addChip(tr("可下载"));
     chipsLayout->addStretch();
 
     infoLayout->addWidget(chipsWidget);
@@ -312,29 +336,13 @@ QWidget *BedrockDownloadPage::createVersionCard(const BedrockVersionEntry &entry
     connect(dlBtn, &QPushButton::clicked, this, [this, index]() {
         if (index < 0 || index >= m_filteredVersions.size())
             return;
-        m_versionList->setCurrentRow(index);
-        syncCardSelection();
         emit versionDetailRequested(m_filteredVersions[index]);
     });
     mainLayout->addWidget(dlBtn);
 
-    return card;
-}
+    CardHoverReveal::attach(card);
 
-void BedrockDownloadPage::syncCardSelection()
-{
-    const int current = m_versionList->currentRow();
-    for (int i = 0; i < m_versionList->count(); ++i) {
-        QWidget *card = m_versionList->itemWidget(m_versionList->item(i));
-        if (!card)
-            continue;
-        const bool sel = (i == current);
-        if (card->property("selected").toBool() != sel) {
-            card->setProperty("selected", sel);
-            card->style()->unpolish(card);
-            card->style()->polish(card);
-        }
-    }
+    return card;
 }
 
 // ────────────────────────────────────────────────────────────
@@ -355,4 +363,15 @@ QString BedrockDownloadPage::versionTypeName(BedrockVersionType type) const
     case BedrockVersionType::Preview: return tr("预览版");
     }
     return tr("未知");
+}
+
+QString BedrockDownloadPage::iconPathForVersion(BedrockVersionType type) const
+{
+    // 与 Java 版安装实例页同一套版本图标：正式版草方块、测试版命令方块
+    switch (type) {
+    case BedrockVersionType::Release: return QStringLiteral(":/Images/Block/Grass_Block.png");
+    case BedrockVersionType::Beta:
+    case BedrockVersionType::Preview: return QStringLiteral(":/Images/Block/Command_Block.png");
+    }
+    return QStringLiteral(":/Images/Block/Stone.png");
 }

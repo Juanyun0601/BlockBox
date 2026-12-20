@@ -15,10 +15,12 @@ DEFINES += QT_DEPRECATED_WARNINGS
 SOURCES += \
     main.cpp \
     fake_settingsmanager.cpp \
-    ../../utils/QuickLaunchManager.cpp
+    ../../utils/QuickLaunchManager.cpp \
+    ../../utils/AndroidBridge.cpp
 
 HEADERS += \
     ../../utils/QuickLaunchManager.h \
+    ../../utils/AndroidBridge.h \
     ../../utils/SettingsManager.h
 
 win32: LIBS += -ladvapi32 -lshell32 -lgdi32 -luser32

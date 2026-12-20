@@ -5,6 +5,7 @@
  * @date   2026-07-21
  */
 #include "InstanceResourcesPage.h"
+#include "components/CardHoverReveal.h"
 #include "ResourcesPage.h"
 #include "components/AppInputDialog.h"
 #include "components/BlurLoadingOverlay.h"
@@ -1014,6 +1015,8 @@ QWidget *InstanceResourcesPage::createModCard(const ModInfo &info)
     actionBar->finish();
     cardLayout->addWidget(actionBar);
 
+    CardHoverReveal::attach(card);
+
     return card;
 }
 
@@ -1304,6 +1307,8 @@ QWidget *InstanceResourcesPage::createFileCard(const FileEntry &entry)
 
     actionBar->finish();
     cardLayout->addWidget(actionBar);
+
+    CardHoverReveal::attach(card);
 
     return card;
 }

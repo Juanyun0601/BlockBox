@@ -331,7 +331,7 @@ QWidget* TopBar::createEditionCard()
     layout->setContentsMargins(8, 4, 10, 4);
     layout->setSpacing(7);
 
-    // 图标区：草方块 / 石块 / 锈铁块三个图标叠放，切换时交叉淡入淡出
+    // 图标区：草方块 / 石块 / Horizon 官方图标三个图标叠放，切换时交叉淡入淡出
     QWidget *iconWrap = new QWidget(card);
     iconWrap->setObjectName("editionIconWrap");
     iconWrap->setFixedSize(18, 18);
@@ -802,7 +802,9 @@ void TopBar::setStatusText(const QString &text)
 void TopBar::setInstanceName(const QString &name)
 {
     m_instanceName = name;
-    if (m_instanceNameLabel) {
+    // Java 版实例名只在 Java 版下显示：基岩版 / Rust 版有自己的实例名，
+    // 切版本后残留的 Java 实例赋值不能把当前版本的名字盖掉
+    if (m_instanceNameLabel && m_edition == GameEdition::Java) {
         m_instanceNameLabel->setToolTip(name);
         updateInstanceNameElision();
     }
@@ -1077,6 +1079,12 @@ void TopBar::setSearchHintForTitle(const QString &title)
 
 void TopBar::updateInstanceNameElision()
 {
+    if (!m_instanceNameLabel)
+        return;
+    // 窗口缩放也会走到这里：基岩版 / Rust 版的名字由 updateGameCardForEdition
+    // 按各自实例维护，不能拿 Java 的 m_instanceName 重新写一遍标签
+    if (m_edition != GameEdition::Java)
+        return;
     QFontMetrics fm(m_instanceNameLabel->font());
     int availableWidth = m_instanceNameLabel->width();
     if (availableWidth < 10)

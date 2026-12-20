@@ -17,6 +17,10 @@
 
 #include "utils/AuthManager.h"
 
+class EmbeddedBrowserWidget;
+class QFrame;
+class QWidget;
+
 class MicrosoftLoginDialog : public QDialog
 {
     Q_OBJECT
@@ -28,8 +32,8 @@ public:
     /**
      * 微软账户登录当前是否可用。
      *
-     * 登录 API 还在向 Mojang 申请中，这期间所有微软登录入口直接给提示、
-     * 不发起真正的授权请求；API 批下来后把实现里的返回值改成 false 即可恢复。
+     * 已改用微软官方 Java 版启动器的公开 client_id（legacy Live 设备码登录），
+     * 不再需要等待 Mojang 审批登录 API；保留这两个静态接口供旧调用方兼容。
      */
     static bool isLoginUnavailable();
     /** 「暂不可用」的统一文案：弹窗提示和页面内状态文字共用这一份 */
@@ -39,16 +43,21 @@ public:
 
 public slots:
     void startLogin();
+    /** 关闭窗口（点右上角 X）也要停掉后台轮询 */
+    void reject() override;
 
 signals:
-    void loginSucceeded(const QString &username, const QString &accessToken, const QString &refreshToken);
+    void loginSucceeded(const QString &username, const QString &accessToken,
+                        const QString &refreshToken, const QString &uuid);
     void loginFailed(const QString &errorMessage);
     void loginCanceled();
 
 private slots:
-    void onAuthUrlReady(const QString &authUrl);
+    void onDeviceCodeReady(const QString &userCode, const QString &verificationUri,
+                           int expiresInSeconds);
     void onLoginProgressChanged(int progress);
-    void onLoginSuccess(const QString &username, const QString &accessToken, const QString &refreshToken);
+    void onLoginSuccess(const QString &username, const QString &accessToken,
+                        const QString &refreshToken, const QString &uuid);
     void onLoginFailed(const QString &errorMessage);
     void onLoginCanceled();
     void onCancelButtonClicked();
@@ -61,9 +70,30 @@ private:
     QPushButton *m_openBrowserButton;
     AuthManager *m_authManager;
     bool m_isLoginInProgress;
-    QString m_authUrl;
+
+    // 内嵌登录页（Windows 用 WebView2，安卓用系统 WebView 覆盖层）
+    EmbeddedBrowserWidget *m_browser = nullptr;
+    QFrame *m_browserCard = nullptr;
+    QWidget *m_stretchWidget = nullptr;
+
+    // 设备码登录
+    QWidget *m_deviceCodeWidget;
+    QLabel *m_deviceCodeHint;
+    QLabel *m_deviceCodeLabel;
+    QPushButton *m_copyCodeButton;
+    QString m_verificationUri;
+    QString m_userCode;
 
     void setupUI();
+    void openVerificationPage();
+    /// 在方块盒子窗口里打开微软验证页；平台不支持时返回 false，由调用方回退浏览器
+    bool startEmbeddedPage();
+    /// 收掉内嵌登录页（隐藏浏览器 / 关掉安卓覆盖层）
+    void stopEmbeddedPage();
+    /// 用户关掉内嵌登录窗口：取消这次登录
+    void cancelLoginFromWebWindow();
+    /// 内嵌登录页打不开：退回系统浏览器继续
+    void fallbackToSystemBrowser();
 };
 
 #endif // MICROSOFTLOGINDIALOG_H

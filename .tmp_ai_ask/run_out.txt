@@ -1,0 +1,24 @@
+=== AI 提问弹窗自测 ===
+[ThemeManager] ��ʽ�ļ��Ѽ��أ� 451932 bytes
+[LowConfigMode] ������ģʽ�ѳ�ʼ����
+[LowConfigMode]   - ���ڴ棺 15.7473 GB
+[LowConfigMode]   - CPU �������� 20
+[LowConfigMode]   - �Ƿ�������豸�� false
+[LowConfigMode]   - ������ģʽ�� false
+[ResourceManager] ����������ʱ����ֹͣ
+[ResourceManager] ��Դ�������ѳ�ʼ��:
+[ResourceManager]   - ������ģʽ: false
+[ResourceManager]   - �����ȼ�ͼ����: 13
+host=931,232 644x800 page=620x680
+round1 点击选项耗时=7ms
+round1: visible=80ms exposed=60ms paint=146ms card=1043,435 420x394 host=931,232 644x800 centerDelta=(0,0) answer="选项一：使用 Fabric" provided=1 dialogLeft=yes
+round2 点击选项耗时=8ms
+round2: visible=28ms exposed=48ms paint=79ms card=1043,435 420x394 host=931,232 644x800 centerDelta=(0,0) answer="选项一：使用 Fabric" provided=1 dialogLeft=yes
+round3 点击选项耗时=11ms
+round3: visible=23ms exposed=37ms paint=64ms card=1043,435 420x394 host=931,232 644x800 centerDelta=(0,0) answer="选项一：使用 Fabric" provided=1 dialogLeft=yes
+input: visible=40ms 输入="我的整合包" answered=yes answer="我的整合包" provided=1
+cancel: answer="" provided=1 dialogLeft=yes
+repeat: dialogs=1 visible=1 provided=1
+AppMessageBox#1: visible=29ms total=75ms
+AppMessageBox#2: visible=24ms total=66ms
+=== done ===

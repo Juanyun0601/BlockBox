@@ -49,10 +49,10 @@ void SettingsPage::initAiAssistantSettings()
     layout->setSpacing(16);
 
     // ── 标题栏（标题 + 恢复默认值按钮）──
-    createSettingsHeader(layout, tr("AI 助手"));
+    createSettingsHeader(layout, tr("AI 常规"));
 
-    QLabel *hintLabel = new QLabel(tr("配置 AI 助手的模型、联网搜索和工作模式等参数"), m_aiAssistantSettings);
-    hintLabel->setObjectName("advancedHintLabel");
+    QLabel *hintLabel = new QLabel(tr("配置 AI 助手的默认模型、联网搜索和工作模式等参数"), m_aiAssistantSettings);
+    hintLabel->setObjectName("hintLabel");
     layout->addWidget(hintLabel);
 
     SettingsManager *settings = SettingsManager::instance();
@@ -79,29 +79,6 @@ void SettingsPage::initAiAssistantSettings()
         tr("默认模型"), tr("选择 AI 助手默认使用的模型，列表仅显示已配置或已添加的模型。"),
         tr("选择「自动」时由启动器按内置优先级挑选；配置服务商或添加自定义模型后列表会自动更新。"));
     defaultModelRow->addWidget(defaultModelCombo);
-
-    // ── 服务商配置（左列服务商 + 右侧内联配置）──
-    QVBoxLayout *providerCard = createSettingsCard(layout, tr("服务商配置"));
-
-    QWidget *providerContent = new QWidget();
-    providerContent->setObjectName("providerCardContent");
-    QVBoxLayout *providerContentLayout = new QVBoxLayout(providerContent);
-    providerContentLayout->setContentsMargins(24, 8, 24, 8);
-    providerContentLayout->setSpacing(8);
-
-    QLabel *providerHint = new QLabel(
-        tr("在左侧选择服务商并填写 API 地址 / 密钥。模型不需要在这里添加：聊天里选模型时先选服务商，再从服务商返回的模型列表里挑，列表会缓存。"),
-        providerContent);
-    providerHint->setObjectName("settingDesc");
-    providerHint->setWordWrap(true);
-    providerContentLayout->addWidget(providerHint);
-
-    ModelProviderSettingsPanel *providerPanel = new ModelProviderSettingsPanel(providerContent);
-    providerContentLayout->addWidget(providerPanel);
-    connect(providerPanel, &ModelProviderSettingsPanel::providersChanged,
-            this, &SettingsPage::refreshAiDefaultModelCombo);
-
-    providerCard->addWidget(providerContent);
 
     // ── 联网搜索设置 ──
     QVBoxLayout *webSearchCard = createSettingsCard(layout, tr("联网搜索"));
@@ -627,6 +604,65 @@ void SettingsPage::initAiAssistantSettings()
             QString::fromUtf8(QJsonDocument(newArr).toJson(QJsonDocument::Compact)));
         loadPromptLibrary();
     });
+
+    // ── 占位伸缩，保持内容顶部对齐 ──
+    layout->addStretch();
+}
+
+void SettingsPage::initAiProviderSettings()
+{
+    QVBoxLayout *layout = new QVBoxLayout(m_aiProviderSettings);
+    layout->setContentsMargins(24, 8, 24, 24);
+    layout->setSpacing(16);
+
+    // ── 标题栏（标题 + 恢复默认值按钮）──
+    createSettingsHeader(layout, tr("服务商"));
+
+    QLabel *hintLabel = new QLabel(tr("配置 AI 服务商的 API 地址与密钥，聊天时按服务商挑选模型"), m_aiProviderSettings);
+    hintLabel->setObjectName("hintLabel");
+    layout->addWidget(hintLabel);
+
+    // ── 服务商配置（左列服务商 + 右侧内联配置）──
+    QVBoxLayout *providerCard = createSettingsCard(layout, tr("服务商配置"));
+
+    QWidget *providerContent = new QWidget();
+    providerContent->setObjectName("providerCardContent");
+    QVBoxLayout *providerContentLayout = new QVBoxLayout(providerContent);
+    providerContentLayout->setContentsMargins(24, 8, 24, 8);
+    providerContentLayout->setSpacing(8);
+
+    QLabel *providerHint = new QLabel(
+        tr("在左侧选择服务商并填写 API 地址 / 密钥。模型不需要在这里添加：聊天里选模型时先选服务商，再从服务商返回的模型列表里挑，列表会缓存。"),
+        providerContent);
+    providerHint->setObjectName("settingDesc");
+    providerHint->setWordWrap(true);
+    providerContentLayout->addWidget(providerHint);
+
+    ModelProviderSettingsPanel *providerPanel = new ModelProviderSettingsPanel(providerContent);
+    providerContentLayout->addWidget(providerPanel);
+    connect(providerPanel, &ModelProviderSettingsPanel::providersChanged,
+            this, &SettingsPage::refreshAiDefaultModelCombo);
+
+    providerCard->addWidget(providerContent);
+
+    // ── 占位伸缩，保持内容顶部对齐 ──
+    layout->addStretch();
+}
+
+void SettingsPage::initAiMcpSettings()
+{
+    QVBoxLayout *layout = new QVBoxLayout(m_aiMcpSettings);
+    layout->setContentsMargins(24, 8, 24, 24);
+    layout->setSpacing(16);
+
+    // ── 标题栏（标题 + 恢复默认值按钮）──
+    createSettingsHeader(layout, tr("MCP"));
+
+    QLabel *hintLabel = new QLabel(tr("把方块盒子的本地能力开放给外部 AI 客户端与 AI 编程助手"), m_aiMcpSettings);
+    hintLabel->setObjectName("hintLabel");
+    layout->addWidget(hintLabel);
+
+    SettingsManager *settings = SettingsManager::instance();
 
     // ── 本地 MCP 服务器（外部 AI 客户端接入）──
     QVBoxLayout *mcpCard = createSettingsCard(layout, tr("本地 MCP 服务器"));

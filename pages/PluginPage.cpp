@@ -5,6 +5,7 @@
  * @date   2026-08-05
  */
 #include "PluginPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -836,6 +837,8 @@ void PluginPage::rebuildCards()
         btnLayout->addWidget(toggleBtn);
 
         rowLayout->addLayout(btnLayout);
+
+        CardHoverReveal::attach(card);
 
         // 点击卡片空白处 → 详情
         const int idx = i;

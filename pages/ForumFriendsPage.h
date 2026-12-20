@@ -28,6 +28,12 @@ class QScrollArea;
 class QTextEdit;
 class QVBoxLayout;
 
+namespace ForumKit
+{
+class ClickableCard;
+class ElidedLabel;
+} // namespace ForumKit
+
 class ForumFriendsPage : public QWidget
 {
     Q_OBJECT
@@ -76,6 +82,11 @@ private:
 
     void openConversation(const ForumFriendInfo &peer);
     void openGroupConversation(const ForumGroupInfo &group);
+
+    /** 未登录时打开和官方客服的免登录对话（复用聊天面板，只有文字） */
+    void openGuestSupport();
+    /** 未登录时左栏只摆官方客服入口 + 登录提示 */
+    void renderGuestSide();
     void renderChatAvatar();
     void renderChatHead();
     void renderMessages();
@@ -90,6 +101,10 @@ private:
     // ── 群聊 ──
     void openCreateGroupDialog();
     void showGroupMembers();
+    /** 打开群公告弹窗（群主可编辑，其他成员只读） */
+    void openGroupAnnouncement();
+    /** 按当前群的公告刷新消息区顶上的横条（私聊或没有公告时藏起来） */
+    void renderGroupAnnouncement();
     void inviteToCurrentGroup();
     void startGroupFromPeer();
     void leaveCurrentGroup();
@@ -200,6 +215,10 @@ private:
     QPushButton *m_chatMembersButton = nullptr;  ///< 群聊：查看成员
     QPushButton *m_chatInviteButton = nullptr;   ///< 群聊：邀请好友进群（官方群没有）
     QPushButton *m_chatLeaveButton = nullptr;    ///< 群聊：退出群聊（群主退出即解散）
+    QPushButton *m_chatAnnouncementButton = nullptr; ///< 群聊：群主改群公告（横幅也能进）
+    QWidget *m_announcementBar = nullptr;         ///< 群公告横条的外壳（留白 + 显隐）
+    ForumKit::ClickableCard *m_announcementCard = nullptr; ///< 可点的公告横条本体
+    ForumKit::ElidedLabel *m_announcementText = nullptr;
     QPushButton *m_moreButton = nullptr;
     QScrollArea *m_msgsScroll = nullptr;
     QWidget *m_msgsContainer = nullptr;
@@ -232,6 +251,10 @@ private:
     bool m_groupHasMore = false;         ///< 群聊还有更早的消息
     bool m_sending = false;
     bool m_pollBusy = false;
+    bool m_guestMode = false;        ///< 当前是未登录的官方客服免登录会话
+    bool m_guestLoading = false;     ///< 正在首次拉取免登录客服会话
+    bool m_guestLoadFailed = false;  ///< 首次拉取失败（轮询成功后再把提示换成消息）
+    bool m_guestBlocked = false;     ///< 人机验证没通过：先停下轮询，点客服行再试
     QTimer m_pollTimer;
     QTimer m_convFilterTimer;               ///< 会话搜索防抖
     QTimer m_draftTimer;                    ///< 草稿保存防抖

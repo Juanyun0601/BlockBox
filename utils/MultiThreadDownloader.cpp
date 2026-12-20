@@ -371,6 +371,13 @@ void MultiThreadDownloader::onSegmentFinished()
         return;
     }
 
+    // 服务器明确拒绝访问（节点限流 / 防盗链 / 地址失效）：原地重试只会一直失败，
+    // 直接报错让上层换下一个下载节点
+    if (status == 401 || status == 403 || status == 404 || status == 416) {
+        failDownload(QStringLiteral("下载节点拒绝访问（HTTP %1），请换一个节点重试").arg(status));
+        return;
+    }
+
     // 一点数据都没拿到：才计入失败次数，退避后断点续传重试
     retrySegment(segIndex, seg.lastError);
 }

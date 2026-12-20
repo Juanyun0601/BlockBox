@@ -79,6 +79,7 @@
 #include "utils/CommandAssistant/LevelDatReader.h"
 #include "utils/HardwareMonitor.h"
 #include "utils/IconHelper.h"
+#include "utils/QuickLaunchManager.h"
 #include "utils/ThemeManager.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
@@ -2234,7 +2235,13 @@ void HomePage::rebuildRustInstanceContent()
     auto *row = new QHBoxLayout(empty);
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(10);
-    auto *label = new QLabel(tr("还没有 Rust 版实例，先安装版本再新建一个实例"), empty);
+    auto *label = new QLabel(
+#ifdef Q_OS_ANDROID
+        tr("手机版的实例由 Starling 自己管理；先安装手机版再从这里启动"),
+#else
+        tr("还没有 Rust 版实例，先安装版本再新建一个实例"),
+#endif
+        empty);
     label->setObjectName("homeEmptyLabel");
     row->addWidget(label);
     auto *installBtn = new QPushButton(tr("安装新实例"), empty);
@@ -2346,7 +2353,7 @@ QWidget* HomePage::buildRustInstanceCard(const HorizonInstance &inst, QWidget *p
   moreBtn->setIcon(IconHelper::loadColoredIcon(
       ":/Images/Icons/grid.svg", QColor(ThemeManager::instance()->currentThemeColor()), 16));
   moreBtn->setIconSize(QSize(16, 16));
-  connect(moreBtn, &QPushButton::clicked, this, [this, id, moreBtn]()
+  connect(moreBtn, &QPushButton::clicked, this, [this, id, inst, moreBtn]()
   {
     QMenu menu(this);
     QAction *launch = menu.addAction(tr("启动游戏"));
@@ -2355,6 +2362,7 @@ QWidget* HomePage::buildRustInstanceCard(const HorizonInstance &inst, QWidget *p
     QAction *health = menu.addAction(tr("启动前体检"));
     QAction *logs = menu.addAction(tr("日志与诊断"));
     QAction *saves = menu.addAction(tr("存档与内容"));
+    QAction *shortcut = menu.addAction(tr("发送快捷启动到桌面"));
     menu.addSeparator();
     QAction *folder = menu.addAction(tr("打开实例文件夹"));
     QAction *picked = menu.exec(moreBtn->mapToGlobal(QPoint(0, moreBtn->height())));
@@ -2370,6 +2378,29 @@ QWidget* HomePage::buildRustInstanceCard(const HorizonInstance &inst, QWidget *p
       emit rustInstanceLogsRequested(id);
     else if (picked == saves)
       emit rustInstanceSavesRequested(id);
+    else if (picked == shortcut)
+    {
+      QPixmap icon;
+      if (!inst.iconPath.isEmpty() && QFile::exists(inst.iconPath))
+        icon.load(inst.iconPath);
+      if (icon.isNull())
+        icon = IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/edition_rust.svg"),
+                                           QColor(QStringLiteral("#EA580C")), 192)
+                   .pixmap(192, 192);
+      QString message;
+      if (QuickLaunchManager::createRustInstanceShortcut(
+              inst.id, inst.name, HorizonPaths::instanceDir(inst.id), icon, &message))
+      {
+        AppMessageBox::information(
+            this, tr("已发送到桌面"),
+            tr("桌面已生成「%1」快捷启动文件，双击它就会启动这个 Rust 版实例。")
+                .arg(inst.name));
+      }
+      else
+      {
+        AppMessageBox::warning(this, tr("发送失败"), message);
+      }
+    }
     else if (picked == folder)
       emit rustInstanceFolderRequested(id);
   });

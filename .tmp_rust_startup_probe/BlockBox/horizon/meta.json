@@ -1,0 +1,13 @@
+{
+    "activeInstance": "rust-probe-1",
+    "instances": [
+        {
+            "createdAt": "2026-12-18T10:00:00",
+            "id": "rust-probe-1",
+            "lastPlayed": "2026-12-18T12:00:00",
+            "name": "RustProbeA",
+            "tag": ""
+        }
+    ],
+    "version": 1
+}

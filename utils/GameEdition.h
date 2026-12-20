@@ -33,7 +33,7 @@ QString name(GameEdition edition);
 /** 版本的一句话说明（版本选择弹窗里用） */
 QString description(GameEdition edition);
 
-/** 版本图标资源路径（"Java版/基岩版"用斜二测方块，Rust 版用锈铁块保持同一套视觉） */
+/** 版本图标资源路径（Java 版 / 基岩版用斜二测方块，Rust 版用 Horizon 官方图标） */
 QString iconPath(GameEdition edition);
 
 /** 版本主色：翠绿 / 青 / 锈橙 */

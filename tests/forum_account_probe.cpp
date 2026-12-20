@@ -6,7 +6,7 @@
  *   guest     未登录总览（名称应为「未登录」，右侧有登录 / 注册）
  *   login     点「登录」后的登录卡
  *   register  点「注册」后的注册卡
- *   member    用论坛账号登录 → 总览 + 我的主题 / 我的回复 / 我的收藏 / 账号设置
+ *   member    用论坛账号登录 → 总览 + 内容（回复 / 资源收藏）/ 账号设置
  *   dark      深色主题下的未登录总览
  *
  * 用法：forum_account_probe <mode> [baseUrl] [username] [password]
@@ -698,21 +698,43 @@ int main(int argc, char **argv)
                                       && !nameLabel->text().isEmpty());
         fprintf(stderr, "[probe] 当前名称：%s\n", nameLabel ? qPrintable(nameLabel->text()) : "-");
 
-        const QList<QPair<QString, QString>> tabs = {
-            {QStringLiteral("我的回复"), QStringLiteral("member_replies")},
-            {QStringLiteral("我的收藏"), QStringLiteral("member_bookmarks")},
-            {QStringLiteral("账号设置"), QStringLiteral("member_settings")},
-        };
-        for (const auto &item : tabs)
+        // 页签已收成「内容」等一级页签 + 组内子页签：先点一级页签，再点组内对应的子页
+        struct ProbeTab
         {
-            QPushButton *tab = findVisibleButton(window.page(), item.first);
-            expect(qPrintable(QStringLiteral("找到页签 ") + item.first), tab != nullptr);
-            if (tab)
+            const char *group;
+            const char *sub;
+            QString shot;
+        };
+        const QList<ProbeTab> tabs = {
+            {"内容", "回复", QStringLiteral("member_replies")},
+            {"内容", "资源收藏", QStringLiteral("member_bookmarks")},
+            {"账号设置", nullptr, QStringLiteral("member_settings")},
+        };
+        for (const ProbeTab &item : tabs)
+        {
+            QPushButton *groupTab = findVisibleButton(window.page(), QString::fromUtf8(item.group));
+            expect(qPrintable(QStringLiteral("找到页签 ") + QString::fromUtf8(item.group)),
+                   groupTab != nullptr);
+            if (!groupTab)
+                continue;
+            groupTab->click();
+            waitMs(400);
+            if (item.sub)
             {
-                tab->click();
-                waitMs(1500);
-                grab(window, item.second);
+                QPushButton *subTab = findVisibleButton(window.page(), QString::fromUtf8(item.sub));
+                expect(qPrintable(QStringLiteral("找到子页签 ") + QString::fromUtf8(item.sub)),
+                       subTab != nullptr);
+                if (subTab)
+                {
+                    subTab->click();
+                    waitMs(1500);
+                }
             }
+            else
+            {
+                waitMs(1500);
+            }
+            grab(window, item.shot);
         }
 
         // 账号设置里的昵称输入框应已回填论坛昵称
@@ -1020,8 +1042,16 @@ int main(int argc, char **argv)
     }
     else if (notificationsMode)
     {
+        // 通知收在「消息」分组里：先进消息组，再点子页签「通知」
+        QPushButton *groupTab = findVisibleButton(window.page(), QStringLiteral("消息"));
+        expect("找到「消息」页签", groupTab != nullptr);
+        if (groupTab)
+        {
+            groupTab->click();
+            waitMs(500);
+        }
         QPushButton *tab = findVisibleButton(window.page(), QStringLiteral("通知"));
-        expect("找到通知页签", tab != nullptr);
+        expect("找到通知子页签", tab != nullptr);
         if (tab)
         {
             tab->click();

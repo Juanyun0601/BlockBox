@@ -1357,7 +1357,7 @@ void ModDetailPage::rebuildLinkButtons()
             });
         } else if (!link.url.isEmpty()) {
             connect(btn, &QPushButton::clicked, this, [this, link]() {
-                LinkRouter::instance()->open(QUrl(link.url), this);
+                LinkRouter::instance()->open(QUrl(link.url), this, LinkRouter::OpenMode::Ask);
             });
         } else {
             btn->setEnabled(false);
@@ -1464,8 +1464,8 @@ void ModDetailPage::buildDescriptionBlock(QVBoxLayout *parentLayout)
     // 描述区不再限制高度：文字按完整内容向下排版，由页面整体滚动
     m_descriptionBrowser = new AutoHeightTextBrowser();
     m_descriptionBrowser->setObjectName("modDetailDescBrowser");
-    // 描述正文里的资源页链接也留在软件里打开，别的照旧走浏览器
-    LinkRouter::wireTextBrowser(m_descriptionBrowser);
+    // 描述正文里的链接：先问用方块盒子内置窗口还是默认浏览器打开
+    LinkRouter::wireTextBrowser(m_descriptionBrowser, LinkRouter::OpenMode::Ask);
     m_descriptionBrowser->setReadOnly(true);
     m_descriptionBrowser->setHtml(desc);
     sectionLayout->addWidget(m_descriptionBrowser);
@@ -2102,7 +2102,7 @@ void ModDetailPage::setMcmodUrl(const QString &url)
             disconnect(btn, nullptr, nullptr, nullptr);
             QString urlCopy = url;
             connect(btn, &QPushButton::clicked, this, [this, urlCopy]() {
-                LinkRouter::instance()->open(QUrl(urlCopy), this);
+                LinkRouter::instance()->open(QUrl(urlCopy), this, LinkRouter::OpenMode::Ask);
             });
             break;
         }

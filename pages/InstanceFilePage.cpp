@@ -5,6 +5,7 @@
  * @date   2026-06-27
  */
 #include "InstanceFilePage.h"
+#include "components/CardHoverReveal.h"
 #include "ResourcesPage.h"
 #include "components/BlurLoadingOverlay.h"
 #include "components/CardActionBar.h"
@@ -1003,6 +1004,8 @@ QWidget *InstanceFilePage::createFileCard(const QString &filePath, const QString
 
     actionBar->finish();
     mainLayout->addWidget(actionBar);
+
+    CardHoverReveal::attach(card);
 
     createSelectionOverlay(card);
 

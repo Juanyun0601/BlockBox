@@ -5,7 +5,7 @@
  * @date   2026-11-14
  *
  * 创作中心列表点开一个作品进来（创作中心内部子页，不是公开的帖子详情）。
- * 集中看这一个作品的数据（浏览 / 回复 / 下载）、插件作品的历史版本，
+ * 集中看这一个作品的数据（浏览 / 回复 / 下载）、插件 / 资源作品的历史版本，
  * 并提供编辑、上传新版本、删除，以及跳到公开的帖子详情。
  */
 #pragma once
@@ -33,7 +33,6 @@ public:
 
     /** 展示一个作品：拉详情刷新数据与正文，插件作品再拉版本历史 */
     void openWork(const ForumThreadInfo &thread);
-
     /**
      * @brief 编辑作品的公共弹窗（标题 + 标签 + 正文），创作中心列表也用它
      * @return 是否确认保存（false = 取消或标题为空）
@@ -61,11 +60,15 @@ private:
     void loadVersions();
     void renderWork();
     void renderVersions(const QVector<ForumPluginVersionInfo> &versions);
+    /** 资源作品（模组 / 资源包 / 光影包 / 数据包）的版本清单 */
+    void renderResourceVersions();
     void editWork();
     void deleteWork();
     /** 改合集：把作品归档到某个合集、新建一个合集，或移出合集 */
     void changeCollection();
     void uploadNewVersion();
+    /** 打开「上传新版本」弹窗：选文件并填版本信息，传到作品下 */
+    void uploadNewResourceVersion();
     void setStatus(const QString &text, bool error = false);
 
     ForumThreadInfo m_thread;         ///< 当前作品（列表带入，详情刷新后覆盖）

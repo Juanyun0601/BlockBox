@@ -30,6 +30,9 @@
 
 namespace {
 
+/** 角色页「正版角色」的选中状态：正版角色不在账户列表里，只能单独记一个开关 */
+const char kAuthenticRoleKey[] = "rust/authenticRoleSelected";
+
 /** 启动器界面语言 → 游戏 options.txt 里的语言标签（Horizon 与原版同一套写法） */
 QString gameLanguageTag(LanguageManager::Language lang)
 {
@@ -119,10 +122,29 @@ HorizonLaunchRole roleOfType(const QString &type)
     return HorizonLaunchRole::ThirdParty;
 }
 
+bool authenticRoleSelected()
+{
+    if (!SettingsManager::instance())
+        return false;
+    return SettingsManager::instance()
+        ->getProperty(QString::fromLatin1(kAuthenticRoleKey), false)
+        .toBool();
+}
+
+void setAuthenticRoleSelected(bool selected)
+{
+    if (!SettingsManager::instance())
+        return;
+    SettingsManager::instance()->setProperty(QString::fromLatin1(kAuthenticRoleKey), selected);
+}
+
 QString currentAccountName()
 {
     if (!SettingsManager::instance())
         return QString();
+    // 选中正版角色时，进游戏用的是 Horizon 里的微软账号名，不在游戏账户列表里
+    if (authenticRoleSelected())
+        return HorizonSession::instance()->accountName();
     return SettingsManager::instance()->getDefaultAccount().username;
 }
 
@@ -135,6 +157,9 @@ QString currentAccountType()
 
 HorizonLaunchRole currentRole()
 {
+    // 角色页明确选中了「正版角色」：Rust 版交给 Horizon 用那个微软账号做正版校验
+    if (authenticRoleSelected())
+        return HorizonLaunchRole::Microsoft;
     if (!SettingsManager::instance() || SettingsManager::instance()->getAccounts().isEmpty())
         return HorizonLaunchRole::Microsoft; // 一个游戏账户都没有：保持原来的正版校验流程
     return roleOfType(currentAccountType());
@@ -603,7 +628,8 @@ bool HorizonSession::isGameRunning() const
     return m_gameProcess != nullptr;
 }
 
-void HorizonSession::startPlay(const QString &instanceId)
+void HorizonSession::startPlay(const QString &instanceId, const QString &quickSaveName,
+                               const QString &quickServer)
 {
     if (m_gameProcess) {
         fail(tr("已经有一个 Rust 版实例在运行了。"));
@@ -629,6 +655,26 @@ void HorizonSession::startPlay(const QString &instanceId)
         fail(tr("这个版本的资源还没准备，先准备一次资源（需要你自己的 26.3）。"));
         return;
     }
+
+    // 快捷启动临时指定的目标：存档名不能跳出 saves 目录，服务器地址非空时覆盖
+    // 实例设置里存的地址；都不指定时完全沿用实例设置。
+    const QString saveName = quickSaveName.trimmed();
+    if (!saveName.isEmpty()) {
+        const bool safe = saveName != QStringLiteral(".") && saveName != QStringLiteral("..")
+                          && !saveName.contains(QLatin1Char('/'))
+                          && !saveName.contains(QLatin1Char('\\'));
+        if (!safe) {
+            fail(tr("存档名无效，无法进入这个存档。"));
+            return;
+        }
+        if (!QDir(HorizonPaths::savesDir(instanceId) + QLatin1Char('/') + saveName).exists()) {
+            fail(tr("存档「%1」已经不在了，可能被删除或改名了。").arg(saveName));
+            return;
+        }
+    }
+    const QString serverAddress = quickServer.trimmed().isEmpty()
+                                      ? instance.serverAddress
+                                      : quickServer.trimmed();
     // 启动身份：微软正版交给官方 play（官方自己校验正版）；
     // 离线 / 第三方角色绕开官方校验，由方块盒子直接拉起游戏客户端
     const HorizonLaunchRole role = HorizonIdentity::currentRole();
@@ -796,8 +842,10 @@ void HorizonSession::startPlay(const QString &instanceId)
              << QStringLiteral("--home")
              << QDir::toNativeSeparators(HorizonPaths::instanceDir(instance.id))
              << QStringLiteral("--session-file") << QDir::toNativeSeparators(m_sessionFile);
-        if (!instance.serverAddress.isEmpty()) {
-            args << QStringLiteral("--quickPlayMultiplayer") << instance.serverAddress;
+        if (!saveName.isEmpty()) {
+            args << QStringLiteral("--quickPlaySingleplayer") << saveName;
+        } else if (!serverAddress.isEmpty()) {
+            args << QStringLiteral("--quickPlayMultiplayer") << serverAddress;
         }
         if (!instance.extraArgs.isEmpty()) {
             const QStringList extra = QProcess::splitCommand(instance.extraArgs);
@@ -809,9 +857,12 @@ void HorizonSession::startPlay(const QString &instanceId)
         }
     } else {
         args << QStringLiteral("play") << QStringLiteral("--version") << instance.tag;
-        if (!instance.serverAddress.isEmpty()) {
+        if (!saveName.isEmpty()) {
+            args << QStringLiteral("--arg") << QStringLiteral("--quickPlaySingleplayer")
+                 << QStringLiteral("--arg") << saveName;
+        } else if (!serverAddress.isEmpty()) {
             args << QStringLiteral("--arg") << QStringLiteral("--server")
-                 << QStringLiteral("--arg") << instance.serverAddress;
+                 << QStringLiteral("--arg") << serverAddress;
         }
         if (!instance.extraArgs.isEmpty()) {
             const QStringList extra = QProcess::splitCommand(instance.extraArgs);
@@ -836,8 +887,10 @@ void HorizonSession::startPlay(const QString &instanceId)
                              .arg(playerName));
         }
     }
-    if (!instance.serverAddress.isEmpty())
-        emit gameLog(tr("启动后直接进入服务器：%1").arg(instance.serverAddress));
+    if (!saveName.isEmpty())
+        emit gameLog(tr("启动后直接进入存档：%1").arg(saveName));
+    else if (!serverAddress.isEmpty())
+        emit gameLog(tr("启动后直接进入服务器：%1").arg(serverAddress));
     process->start(program, args);
 }
 

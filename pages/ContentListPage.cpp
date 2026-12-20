@@ -1,4 +1,5 @@
 #include "ContentListPage.h"
+#include "components/CardHoverReveal.h"
 #include "components/BlurLoadingOverlay.h"
 #include "components/FavoriteFolderDialog.h"
 #include "components/LocalCategoryDialog.h"
@@ -675,6 +676,8 @@ QWidget *ContentListPage::createListCard(const ModInfo &info)
     btnLayout->addWidget(deleteBtn);
 
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(card);
 
     return card;
 }

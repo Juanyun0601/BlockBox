@@ -1,6 +1,8 @@
 #include "LinkRouter.h"
 
+#include "components/AppMessageBox.h"
 #include "components/NotificationManager.h"
+#include "components/WebPageWindow.h"
 #include "utils/ForumAccountService.h"
 #include "utils/SettingsManager.h"
 #include "utils/mod/CurseForgeAPI.h"
@@ -8,6 +10,7 @@
 
 #include <QApplication>
 #include <QDesktopServices>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSharedPointer>
 #include <QTextBrowser>
@@ -70,6 +73,17 @@ QWidget *toastHost(QWidget *context)
             return window;
     }
     return QApplication::activeWindow();
+}
+
+/// 弹窗里显示的链接，太长时在中间省略，避免撑破弹窗宽度
+QString shortenLink(const QUrl &url, int maxLength = 64)
+{
+    const QString text = url.toDisplayString();
+    if (text.size() <= maxLength)
+        return text;
+    const int head = maxLength / 2 - 1;
+    const int tail = maxLength - head - 1;
+    return text.left(head) + QChar(0x2026) + text.right(tail);
 }
 
 } // namespace
@@ -174,16 +188,17 @@ LinkRouter::Target LinkRouter::classify(const QUrl &url)
     return target;
 }
 
-void LinkRouter::wireTextBrowser(QTextBrowser *browser)
+void LinkRouter::wireTextBrowser(QTextBrowser *browser, OpenMode mode)
 {
     if (!browser)
         return;
 
     browser->setOpenLinks(false);
     browser->setOpenExternalLinks(false);
-    QObject::connect(browser, &QTextBrowser::anchorClicked, browser, [browser](const QUrl &url) {
-        LinkRouter::instance()->open(url, browser);
-    });
+    QObject::connect(browser, &QTextBrowser::anchorClicked, browser,
+                     [browser, mode](const QUrl &url) {
+                         LinkRouter::instance()->open(url, browser, mode);
+                     });
 }
 
 void LinkRouter::setHandlers(const Handlers &handlers)
@@ -191,7 +206,7 @@ void LinkRouter::setHandlers(const Handlers &handlers)
     m_handlers = handlers;
 }
 
-void LinkRouter::open(const QUrl &url, QWidget *context)
+void LinkRouter::open(const QUrl &url, QWidget *context, OpenMode mode)
 {
     if (!url.isValid())
         return;
@@ -215,6 +230,25 @@ void LinkRouter::open(const QUrl &url, QWidget *context)
         && scheme != QLatin1String("blockbox"))
     {
         return;
+    }
+
+    // 在线资源详情页点的网页链接：先问用方块盒子内置窗口还是默认浏览器打开
+    if (mode == OpenMode::Ask
+        && (scheme == QLatin1String("http") || scheme == QLatin1String("https"))
+        && WebPageWindow::isSupported())
+    {
+        switch (askWhereToOpen(resolved, context))
+        {
+        case OpenChoice::InApp:
+            openInWebWindow(resolved, context);
+            return;
+        case OpenChoice::Browser:
+            openInBrowser(resolved);
+            return;
+        case OpenChoice::Cancelled:
+        default:
+            return;
+        }
     }
 
     const Target target = classify(resolved);
@@ -266,6 +300,82 @@ void LinkRouter::openInBrowser(const QUrl &url)
 {
     if (url.isValid())
         QDesktopServices::openUrl(url);
+}
+
+LinkRouter::OpenChoice LinkRouter::askWhereToOpen(const QUrl &url, QWidget *context)
+{
+    AppMessageBox box(toastHost(context));
+    box.setWindowTitle(tr("打开链接"));
+    box.setIcon(AppMessageBox::Question);
+    box.setText(tr("要用哪种方式打开这个链接？"));
+    box.setInformativeText(tr("链接：%1").arg(shortenLink(url)));
+
+    QPushButton *inAppButton = box.addButton(tr("方块盒子内置窗口"), AppMessageBox::AcceptRole);
+    QPushButton *browserButton = box.addButton(tr("默认浏览器"), AppMessageBox::ActionRole);
+    box.addButton(tr("取消"), AppMessageBox::RejectRole);
+    box.setDefaultButton(inAppButton);
+    box.exec();
+
+    if (box.clickedButton() == inAppButton)
+        return OpenChoice::InApp;
+    if (box.clickedButton() == browserButton)
+        return OpenChoice::Browser;
+    return OpenChoice::Cancelled;
+}
+
+bool LinkRouter::openInAppWindow(const QUrl &url, const QString &title, QWidget *context,
+                                 const QString &kindKey, const QStringList &stayHosts)
+{
+    if (!url.isValid() || !WebPageWindow::isSupported())
+        return false;
+
+    if (!m_pageWindow) {
+        m_pageWindow = new WebPageWindow(this);
+        connect(m_pageWindow, &WebPageWindow::failed, this, [this](const QString &) {
+            const QUrl failedUrl = m_pageWindow ? m_pageWindow->currentUrl() : QUrl();
+            notify(nullptr, tr("内置窗口打不开，已用默认浏览器打开"));
+            if (failedUrl.isValid())
+                openInBrowser(failedUrl);
+        });
+        connect(m_pageWindow, &WebPageWindow::downloadRequested, this,
+                [this](const QUrl &downloadUrl, const QString &fileName, const QUrl &pageUrl) {
+                    // 还在列表里点开的那个项目页时才用记下的类型；窗口里跳到别的项目就按文件后缀认
+                    const bool samePage = m_pageUrl.isValid() && pageUrl.isValid()
+                                          && m_pageUrl.host().compare(pageUrl.host(),
+                                                                      Qt::CaseInsensitive) == 0
+                                          && m_pageUrl.path() == pageUrl.path();
+                    const QString kind = samePage ? m_pageKindKey : QString();
+                    if (m_handlers.handleHorizonDownload) {
+                        m_handlers.handleHorizonDownload(downloadUrl, fileName, pageUrl, kind);
+                    } else {
+                        notify(nullptr, tr("这个资源要先回到在线资源列表再点下载。"));
+                    }
+                });
+    }
+
+    const bool started = m_pageWindow->open(url, title, toastHost(context), stayHosts);
+    if (started) {
+        m_pageKindKey = kindKey;
+        m_pageUrl = url;
+    } else {
+        m_pageKindKey.clear();
+        m_pageUrl.clear();
+    }
+    return started;
+}
+
+void LinkRouter::openInWebWindow(const QUrl &url, QWidget *context)
+{
+    if (!openInAppWindow(url, QString(), context)) {
+        notify(context, tr("内置窗口打不开，已用默认浏览器打开"));
+        openInBrowser(url);
+    }
+}
+
+void LinkRouter::setWebPageDownloadStatus(const QString &text, bool busy)
+{
+    if (m_pageWindow)
+        m_pageWindow->setDownloadStatus(text, busy);
 }
 
 void LinkRouter::notify(QWidget *context, const QString &text)

@@ -30,6 +30,18 @@ public class BlockBoxActivity extends QtActivity {
         super.onCreate(savedInstanceState);
         // 此时 Qt 还在初始化，不回调 C++，只把载荷暂存起来
         BlockBoxBridge.onActivityCreated(this, getIntent());
+        try { SdlBridgeHelper.setActivity(this); } catch (Throwable ignored) { }
+        // SDL 的 Android 端需要在「SDLActivity 生命周期」里完成初始化；
+        // 我们的 Activity 是 QtActivity，不会走 SDLActivity.onCreate，只能手动补：
+        // setupJNI（nativeSetupJNI 注册全部 JNI 绑定）+ initialize（静态状态复位）+ setContext(this)。
+        try {
+            Class<?> sdl = Class.forName("org.libsdl.app.SDL");
+            sdl.getMethod("setupJNI").invoke(null);
+            sdl.getMethod("initialize").invoke(null);
+            sdl.getMethod("setContext", android.app.Activity.class).invoke(null, this);
+        } catch (Throwable t) {
+            android.util.Log.w("BlockBox", "SDL java init failed", t);
+        }
     }
 
     @Override
@@ -134,7 +146,18 @@ public class BlockBoxActivity extends QtActivity {
             }
         });
     }
+
+    @Override
+    public void onBackPressed() {
+        // 内嵌登录窗口开着时，返回键先关它（网页能后退就后退），别把整个启动器退了
+        if (AuthWebWindow.handleBackPressed()) {
+            return;
+        }
+        super.onBackPressed();
+    }
 }
+
+
 
 
 

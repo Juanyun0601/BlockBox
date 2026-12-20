@@ -1,4 +1,5 @@
 #include "ModDownloadPage.h"
+#include "components/CardHoverReveal.h"
 #include "../layouts/FlowLayout.h"
 #include "../layouts/MasonryLayout.h"
 #include "../utils/McimHelper.h"
@@ -1423,6 +1424,8 @@ void ModDownloadPage::addListCard(const ModInfo &info)
     btnLayout->addWidget(cartBtn);
 
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(card);
 
     card->installEventFilter(this);
     m_cardWidgets.append(card);

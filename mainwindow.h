@@ -12,6 +12,7 @@
 #include <QSet>
 #include <QShortcut>
 #include <QStringList>
+#include <QUrl>
 #include <QPointer>
 #include <QPixmap>
 
@@ -70,7 +71,9 @@ class BedrockInstanceSelectPage;
 class BedrockInstanceAssistantWindow;
 class RustEditionPage;
 class RustInstanceSelectPage;
+class RustInstanceWorkspacePage;
 class RustResourcesPage;
+class HorizonDownload;
 class InstanceManagePage;
 class AiChatPage;
 class McpServer;
@@ -427,6 +430,8 @@ private slots:
                                  const QuickLaunchManager::Target &target);
     /** 快捷启动目标公共校验+启动：实例/存档还在才启动，跨实例先切换（文件与安卓载荷两个入口共用） */
     void launchValidatedQuickLaunchTarget(const QuickLaunchManager::Target &target);
+    /** Rust 版快捷启动目标：切到 Rust 版并按存档 / 服务器 / 实例启动（手机端拉起手机版 Rust 版） */
+    void launchValidatedRustQuickLaunchTarget(const QuickLaunchManager::Target &target);
     /** 联机大厅 / 好友房间「一键加入」：按房间要求挑最合适的实例，缺东西时先问用户再补装 */
     void onLobbyJoinRequested(const ForumLobbyRoom &room, const QString &address, quint16 port);
     /** 开始「正在游玩」上报：立刻报一次，之后每 40 秒续一次（游戏已在运行时调用） */
@@ -554,7 +559,7 @@ private:
     /** 基岩版社区资源浏览页/详情页（CurseForge 源，基岩版模式下使用） */
     BedrockContentPage *m_bedrockContentPage = nullptr;
     BedrockContentDetailPage *m_bedrockContentDetailPage = nullptr;
-    /** 基岩版版本下载页（多源 mcappx/mcapks/bbk 版本列表）与版本详情下载页 */
+    /** 基岩版版本下载页（桌面端多源 mcappx/mcapks/bbk；移动端只用 mcapks.net 接口的 Android 版列表）与版本详情下载页 */
     BedrockDownloadPage *m_bedrockDownloadPage = nullptr;
     BedrockVersionDetailPage *m_bedrockVersionDetailPage = nullptr;
     /** 基岩版实例管理页（多实例选择/新建/导入/启动） */
@@ -565,8 +570,15 @@ private:
     RustEditionPage *m_rustEditionPage = nullptr;
     /** Rust 版实例列表（卡片式，与 Java / 基岩版实例页一致） */
     RustInstanceSelectPage *m_rustInstanceSelectPage = nullptr;
+    /** Rust 版实例工作区（左侧子导航：概览 / 设置 / 存档 / 模组 / 资源包 / 光影包 / 数据包 / 日志） */
+    RustInstanceWorkspacePage *m_rustInstanceWorkspacePage = nullptr;
     /** Rust 版资源页（整合包 / 模组 / 资源包 / 光影包 / 数据包） */
     RustResourcesPage *m_rustResourcesPage = nullptr;
+    /** 手机端正在下载的 Horizon 网页资源（下载完交给 Starling 导入） */
+    HorizonDownload *m_horizonWebDownload = nullptr;
+    /** 当前内置网页窗口里发起的一次 Horizon 安装（用来把结果显示回浏览器窗口） */
+    bool m_horizonWebDownloadActive = false;
+    QString m_horizonWebDownloadTitle;
     AiChatPage *m_aiChatPage = nullptr;
     /** 本地 MCP 服务器（外部 AI 客户端接入，默认关闭） */
     McpServer *m_mcpServer = nullptr;
@@ -1251,7 +1263,7 @@ private:
     void showBedrockContentDetailPage(const ModInfo &info, int bedrockClassId);
     /** 基岩版子导航 childIndex → CurseForge classId（1资源包/2材质包/3地图/4脚本/10附加包，其余 0=全部） */
     static int bedrockClassIdForChildIndex(int childIndex);
-    /** 基岩版版本下载页（mcappx/mcapks/bbk 多源列表；顶栏返回回资源主页） */
+    /** 基岩版版本下载页（电脑端 mcappx/mcapks/bbk 多源列表；手机端只用 mcapks.net 接口；顶栏返回回资源主页） */
     void showBedrockDownloadPage();
     /** 打开基岩版版本详情下载页 */
     void showBedrockVersionDetailPage(const struct BedrockVersionEntry &entry);
@@ -1273,6 +1285,8 @@ private:
     void ensureRustEditionPage();
     /** 打开 Rust 控制台并定位到某个实例的指定分区（日志 / 存档等） */
     void showRustInstanceConsole(const QString &instanceId, int section);
+    /** 打开 Rust 实例工作区（左侧子导航），tab 取 RustInstanceWorkspacePage::Tab */
+    void showRustInstanceWorkspace(const QString &instanceId, int tab);
     /** 设置页「版本与更新」入口：直接落到控制台的版本分区 */
     Q_INVOKABLE void showRustBuildsPage();
     /** 设置页「Rust 版账号」入口：直接落到控制台的账号分区 */
@@ -1281,7 +1295,17 @@ private:
     /** category 取 RustResourcesPage::Category 的整数值 */
     void showRustResourcesPage(int category);
     /** Rust 版资源下载：交给 Horizon 官方启动器安装到当前 Rust 实例 */
-    void installRustContent(const ModInfo &info, ContentType type);
+    void installRustContent(const ModInfo &info, ContentType type,
+                            const QString &instanceIdOverride = QString());
+    /** 在内置窗口里打开 Horizon 项目页；打不开时回退默认浏览器 */
+    void openHorizonResourcePage(const QUrl &pageUrl, const QString &title = QString(),
+                                 const QString &kindKey = QString());
+    /** 内置窗口里点了 Horizon 资源下载：桌面端装进当前实例，手机端交给 Starling */
+    void handleHorizonWebDownload(const QUrl &url, const QString &fileName,
+                                  const QUrl &pageUrl, const QString &kindKey = QString());
+    /** 手机端把从 Horizon 网页下载的资源交给 Starling 导入 */
+    void installHorizonDownloadOnAndroid(const QUrl &url, const QString &fileName,
+                                         const ModInfo &info, ContentType type);
     /** Rust 版方块盒子资源详情页：复用 Java 版资源详情版面，下载后导入 Rust 实例 */
     void showRustContentDetailPage(const ModInfo &info, ContentType type);
     /** 下载论坛资源的某个版本，并安装进当前 Rust 实例 */

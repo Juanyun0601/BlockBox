@@ -5,6 +5,7 @@
  * @date   2026-10-31
  */
 #include "InstanceRecordingsPage.h"
+#include "components/CardHoverReveal.h"
 
 #include "components/AppMessageBox.h"
 #include "utils/IconHelper.h"
@@ -830,6 +831,8 @@ QWidget *InstanceRecordingsPage::createRecordingCard(const RecordingEntry &entry
     btnLayout->addWidget(deleteBtn);
 
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(card);
 
     return card;
 }

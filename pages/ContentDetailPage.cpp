@@ -10,6 +10,7 @@
 #include "utils/mod/ModrinthAPI.h"
 #include "utils/mod/ModScanner.h"
 #include "components/AutoHeightTextBrowser.h"
+#include "components/ForumResourceVersionDialog.h"
 #include "components/NotificationManager.h"
 #include "components/ShareToFriendDialog.h"
 #include "components/ScreenshotViewer.h"
@@ -17,6 +18,7 @@
 #include "utils/ForumAccountService.h"
 #include "utils/ForumContentService.h"
 #include <QDesktopServices>
+#include <QDialog>
 #include <QEvent>
 #include <QGraphicsDropShadowEffect>
 #include <QMenu>
@@ -237,8 +239,10 @@ void ContentDetailPage::fetchDetail()
         return;
     }
 
-    // 已经带着完整详情进来的（例如从模组详情页跳转）不必重复请求
-    if (!m_modInfo.versionFiles.isEmpty() || !m_modInfo.dependencies.isEmpty()) {
+    // 已经带着完整详情进来的（例如从模组详情页跳转）不必重复请求；
+    // 方块盒子资源仍拉一次：要拿到作者 id 才能判断能不能上传新版本
+    if (source != QStringLiteral("blockbox")
+        && (!m_modInfo.versionFiles.isEmpty() || !m_modInfo.dependencies.isEmpty())) {
         m_detailFetchedKey = key;
         hideLoading();
         return;
@@ -260,8 +264,7 @@ void ContentDetailPage::fetchDetail()
             [this](const ForumResourceInfo &resource) {
                 if (m_pendingDetailSource != QStringLiteral("blockbox"))
                     return;
-                m_pendingDetailSource.clear();
-                receiveDetail(forumResourceToModInfo(resource, true));
+                applyForumResource(resource);
             },
             [this](const QString &error, int) {
                 if (m_pendingDetailSource != QStringLiteral("blockbox"))
@@ -276,6 +279,47 @@ void ContentDetailPage::fetchDetail()
         m_curseforgeAPI->fetchModDetail(id);
     else
         m_modrinthAPI->fetchModDetail(id);
+}
+
+void ContentDetailPage::applyForumResource(const ForumResourceInfo &resource)
+{
+    m_pendingDetailSource.clear();
+    m_forumResourceId = resource.id;
+    m_forumResourceKind = resource.kind;
+    m_forumResourceName = resource.name;
+    m_forumResourceAuthorId = resource.author.id;
+    receiveDetail(forumResourceToModInfo(resource, true));
+    updateAuthorBlock();
+}
+
+void ContentDetailPage::updateAuthorBlock()
+{
+    if (!m_authorSection)
+        return;
+    const QString source = m_currentSource.isEmpty() ? m_modInfo.source : m_currentSource;
+    const auto *account = ForumAccountService::instance();
+    const bool mine = source == QStringLiteral("blockbox") && m_forumResourceId > 0
+                      && m_forumResourceAuthorId > 0 && account->isLoggedIn()
+                      && account->user().id == m_forumResourceAuthorId;
+    m_authorSection->setVisible(mine);
+}
+
+void ContentDetailPage::uploadNewResourceVersion()
+{
+    if (m_forumResourceId <= 0 || m_forumResourceKind.isEmpty())
+        return;
+
+    const bool rustEdition =
+        SettingsManager::instance()->currentGameEdition() == GameEdition::Rust;
+    ForumResourceVersionDialog dialog(m_forumResourceKind, m_forumResourceId, m_forumResourceName,
+                                      rustEdition, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.uploadedVersion().isValid())
+        return;
+
+    NotificationManager::showSuccess(this, tr("新版本已上传，资源详情会马上刷新"));
+    // 重新拉一次资源详情：版本列表和筛选选项都换成最新的
+    m_detailFetchedKey.clear();
+    fetchDetail();
 }
 
 void ContentDetailPage::initUI()
@@ -438,6 +482,10 @@ void ContentDetailPage::clearContent()
 void ContentDetailPage::setModInfo(const ModInfo &info)
 {
     m_modInfo = info;
+    m_forumResourceId = 0;
+    m_forumResourceAuthorId = 0;
+    m_forumResourceKind.clear();
+    m_forumResourceName.clear();
     resetTranslation();
 
     if (m_sourceSwitchBar) {
@@ -460,6 +508,7 @@ void ContentDetailPage::setModInfo(const ModInfo &info)
     buildLeftSidebar();
     buildRightMain();
     loadIcon();
+    updateAuthorBlock();
 
     // 实例里已装情况可能变了，重新识别下载列表三态
     startInstallStateCheck();
@@ -925,6 +974,7 @@ void ContentDetailPage::buildLeftSidebar()
 
     // 一键安装放在筛选、版本列表之上：进详情页第一眼就能完成"装好能用"的操作
     buildInstallBlock(leftLayout);
+    buildAuthorBlock(leftLayout);
     buildFilterBlock(leftLayout);
     buildDependenciesBlock(leftLayout);
     buildDownloadListBlock(leftLayout);
@@ -978,6 +1028,35 @@ void ContentDetailPage::buildInstallBlock(QVBoxLayout *parentLayout)
     sectionLayout->addWidget(hint);
 
     parentLayout->addWidget(section);
+}
+
+void ContentDetailPage::buildAuthorBlock(QVBoxLayout *parentLayout)
+{
+    m_authorSection = new QWidget();
+    m_authorSection->setObjectName("modDetailSection");
+    auto *sectionLayout = new QVBoxLayout(m_authorSection);
+    sectionLayout->setContentsMargins(12, 12, 12, 12);
+    sectionLayout->setSpacing(8);
+
+    auto *title = new QLabel(tr("作者操作"));
+    title->setObjectName("modDetailSectionTitle");
+    sectionLayout->addWidget(title);
+
+    m_uploadVersionButton = new QPushButton(tr("上传新版本"), m_authorSection);
+    m_uploadVersionButton->setObjectName("forumGhostButton");
+    m_uploadVersionButton->setCursor(Qt::PointingHandCursor);
+    m_uploadVersionButton->setMinimumHeight(36);
+    connect(m_uploadVersionButton, &QPushButton::clicked,
+            this, &ContentDetailPage::uploadNewResourceVersion);
+    sectionLayout->addWidget(m_uploadVersionButton);
+
+    auto *hint = new QLabel(tr("选好新版本文件并填好版本信息后，这里和资源列表会马上看到最新版"), m_authorSection);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(StyleKit::mutedLabel());
+    sectionLayout->addWidget(hint);
+
+    m_authorSection->setVisible(false);
+    parentLayout->addWidget(m_authorSection);
 }
 
 void ContentDetailPage::buildRightMain()
@@ -1266,16 +1345,21 @@ void ContentDetailPage::buildDownloadListBlock(QVBoxLayout *parentLayout)
     m_downloadListLayout->setContentsMargins(0, 0, 0, 0);
     m_downloadListLayout->setSpacing(6);
 
-    if (m_modInfo.versionFiles.isEmpty()) {
-        ModVersionFile vf;
-        vf.version = m_modInfo.latestVersion;
-        vf.gameVersions = m_modInfo.gameVersions;
-        vf.loaders = m_modInfo.loaders;
-        vf.downloadUrl = m_modInfo.downloadUrl;
-        m_downloadListLayout->addWidget(createDownloadCard(vf));
-    } else {
-        for (const ModVersionFile &vf : m_modInfo.versionFiles)
+    const bool hasAnyVersion = !m_modInfo.versionFiles.isEmpty()
+                               || !m_modInfo.latestVersion.isEmpty()
+                               || !m_modInfo.downloadUrl.isEmpty();
+    if (hasAnyVersion) {
+        if (m_modInfo.versionFiles.isEmpty()) {
+            ModVersionFile vf;
+            vf.version = m_modInfo.latestVersion;
+            vf.gameVersions = m_modInfo.gameVersions;
+            vf.loaders = m_modInfo.loaders;
+            vf.downloadUrl = m_modInfo.downloadUrl;
             m_downloadListLayout->addWidget(createDownloadCard(vf));
+        } else {
+            for (const ModVersionFile &vf : m_modInfo.versionFiles)
+                m_downloadListLayout->addWidget(createDownloadCard(vf));
+        }
     }
 
     sectionLayout->addWidget(m_downloadContainer);
@@ -1283,7 +1367,14 @@ void ContentDetailPage::buildDownloadListBlock(QVBoxLayout *parentLayout)
     m_downloadEmptyHint = new QLabel(tr("没有符合当前筛选条件的版本"));
     m_downloadEmptyHint->setObjectName("modDetailEmptyHint");
     m_downloadEmptyHint->setWordWrap(true);
-    m_downloadEmptyHint->hide();
+    if (!hasAnyVersion) {
+        m_downloadEmptyHint->setText(
+            m_currentSource == QLatin1String("blockbox") ? tr("还没有可下载的版本，作者上传后这里会出现")
+                                                         : tr("暂时没有可下载的版本"));
+        m_downloadEmptyHint->show();
+    } else {
+        m_downloadEmptyHint->hide();
+    }
     sectionLayout->addWidget(m_downloadEmptyHint);
 
     // 分页控制栏（微透明玻璃态卡片，与资源列表页底部翻页栏一致）
@@ -1676,7 +1767,7 @@ void ContentDetailPage::rebuildLinkButtons()
             });
         } else if (!link.url.isEmpty()) {
             connect(btn, &QPushButton::clicked, this, [this, link]() {
-                LinkRouter::instance()->open(QUrl(link.url), this);
+                LinkRouter::instance()->open(QUrl(link.url), this, LinkRouter::OpenMode::Ask);
             });
         } else {
             btn->setEnabled(false);
@@ -1781,8 +1872,8 @@ void ContentDetailPage::buildDescriptionBlock(QVBoxLayout *parentLayout)
     // 描述区不再限制高度：文字按完整内容向下排版，由页面整体滚动
     m_descriptionBrowser = new AutoHeightTextBrowser();
     m_descriptionBrowser->setObjectName("modDetailDescBrowser");
-    // 描述正文里的资源页链接也留在软件里打开，别的照旧走浏览器
-    LinkRouter::wireTextBrowser(m_descriptionBrowser);
+    // 描述正文里的链接：先问用方块盒子内置窗口还是默认浏览器打开
+    LinkRouter::wireTextBrowser(m_descriptionBrowser, LinkRouter::OpenMode::Ask);
     m_descriptionBrowser->setReadOnly(true);
     m_descriptionBrowser->setHtml(desc);
     sectionLayout->addWidget(m_descriptionBrowser);
@@ -2262,6 +2353,8 @@ void ContentDetailPage::receiveDetail(const ModInfo &detail)
         for (const ModVersionFile &vf : detail.versionFiles)
             m_downloadListLayout->addWidget(createDownloadCard(vf));
 
+        if (m_downloadEmptyHint)
+            m_downloadEmptyHint->setText(tr("没有符合当前筛选条件的版本"));
         applyDownloadFilter();
 
         // 详情回包后重新识别安装状态
@@ -2358,7 +2451,7 @@ void ContentDetailPage::setMcmodUrl(const QString &url)
             disconnect(btn, nullptr, nullptr, nullptr);
             QString urlCopy = url;
             connect(btn, &QPushButton::clicked, this, [this, urlCopy]() {
-                LinkRouter::instance()->open(QUrl(urlCopy), this);
+                LinkRouter::instance()->open(QUrl(urlCopy), this, LinkRouter::OpenMode::Ask);
             });
             break;
         }

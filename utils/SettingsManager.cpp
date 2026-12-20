@@ -273,21 +273,32 @@ void SettingsManager::addMicrosoftAccount(const QString &username, const QString
 {
     // 先获取现有账户
     QList<AccountInfo> accounts = getAccounts();
-    
-    // 检查是否已存在同名账户
-    for (int i = 0; i < accounts.size(); ++i) {
-        if (accounts[i].username == username) {
-            return; // 账户已存在
-        }
-    }
-    
+
     // 如果是默认账户，将其他账户的默认状态取消
     if (isDefault) {
         for (int i = 0; i < accounts.size(); ++i) {
             accounts[i].isDefault = false;
         }
     }
-    
+
+    // 已存在同名账户：这是重新登录，更新令牌和角色信息，别直接丢掉新令牌
+    for (int i = 0; i < accounts.size(); ++i) {
+        if (accounts[i].username == username) {
+            accounts[i].type = "Microsoft";
+            accounts[i].serverUrl.clear();
+            accounts[i].accessToken = accessToken;
+            accounts[i].refreshToken = refreshToken;
+            if (!uuid.isEmpty())
+                accounts[i].uuid = uuid;
+            if (!skinUrl.isEmpty())
+                accounts[i].skinUrl = skinUrl;
+            if (isDefault)
+                accounts[i].isDefault = true;
+            saveAccountsToSettings(accounts);
+            return;
+        }
+    }
+
     // 添加新Microsoft账户
     AccountInfo newAccount;
     newAccount.username = username;
@@ -299,7 +310,7 @@ void SettingsManager::addMicrosoftAccount(const QString &username, const QString
     newAccount.uuid = uuid;
     newAccount.skinUrl = skinUrl;
     accounts.append(newAccount);
-    
+
     // 保存账户列表
     saveAccountsToSettings(accounts);
 }
@@ -850,7 +861,7 @@ void SettingsManager::setNeoForgeDownloadSource(NeoForgeDownloadSource source)
 
 DownloadSource SettingsManager::getDownloadSource() const
 {
-    return static_cast<DownloadSource>(m_settings->value("download/source", 0).toInt());
+    return static_cast<DownloadSource>(m_settings->value("download/source", static_cast<int>(DownloadSource::Auto)).toInt());
 }
 
 void SettingsManager::setDownloadSource(DownloadSource source)
@@ -1164,20 +1175,6 @@ void SettingsManager::setCurrentGameEdition(GameEdition edition)
     m_settings->sync();
 }
 
-bool SettingsManager::isExperimentalBedrockEnabled() const
-{
-    return m_settings->value("experimental/bedrock", false).toBool();
-}
-
-void SettingsManager::setExperimentalBedrockEnabled(bool enabled)
-{
-    if (isExperimentalBedrockEnabled() == enabled)
-        return;
-
-    m_settings->setValue("experimental/bedrock", enabled);
-    emit experimentalBedrockChanged(enabled);
-}
-
 bool SettingsManager::isExperimentalMap3dEnabled() const
 {
     return m_settings->value("experimental/map3d", false).toBool();
@@ -1190,20 +1187,6 @@ void SettingsManager::setExperimentalMap3dEnabled(bool enabled)
 
     m_settings->setValue("experimental/map3d", enabled);
     emit experimentalMap3dChanged(enabled);
-}
-
-bool SettingsManager::isExperimentalRustEnabled() const
-{
-    return m_settings->value("experimental/rust", false).toBool();
-}
-
-void SettingsManager::setExperimentalRustEnabled(bool enabled)
-{
-    if (isExperimentalRustEnabled() == enabled)
-        return;
-
-    m_settings->setValue("experimental/rust", enabled);
-    emit experimentalRustChanged(enabled);
 }
 
 QString SettingsManager::defaultForumBaseUrl()

@@ -3161,9 +3161,14 @@ QString AiService::executeGetSettings()
     QString srcName;
     switch (downloadSrc)
     {
-    case DownloadSource::Official: srcName = QStringLiteral("官方"); break;
+    case DownloadSource::Official: srcName = QStringLiteral("仅官方"); break;
     case DownloadSource::BMCL: srcName = QStringLiteral("BMCLAPI"); break;
-    case DownloadSource::Auto: srcName = QStringLiteral("自动"); break;
+    case DownloadSource::Auto: srcName = QStringLiteral("自动（多源聚合）"); break;
+    case DownloadSource::Fastmirror: srcName = QStringLiteral("FastMinecraftMirror"); break;
+    case DownloadSource::Sjtu: srcName = QStringLiteral("上海交大镜像"); break;
+    case DownloadSource::Starcloud: srcName = QStringLiteral("Starcloud 加速"); break;
+    case DownloadSource::Custom: srcName = QStringLiteral("自定义镜像"); break;
+    case DownloadSource::Rainyun: srcName = QStringLiteral("RainYun"); break;
     }
     lines.append(QStringLiteral("总下载源: %1").arg(srcName));
     lines.append(QStringLiteral("下载线程数: %1").arg(sm->getDownloadThreadCount()));

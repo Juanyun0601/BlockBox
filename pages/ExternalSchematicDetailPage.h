@@ -11,12 +11,15 @@
  */
 #pragma once
 
+#include <functional>
+
 #include <QImage>
 #include <QList>
 #include <QVector>
 #include <QWidget>
 
 #include "utils/Schematic/BuildSchematicsApi.h"
+#include "utils/Schematic/ProjectionPreviewCache.h"
 #include "utils/Schematic/RedenSchematicApi.h"
 
 class QLabel;
@@ -80,8 +83,22 @@ private:
     void downloadRedenAttachment(const RedenAttachmentInfo &attachment);
     void downloadBuildSchematic();
 
+    /** 把选中的投影取回临时缓存，用于预览 / 材料清单（不用先保存文件） */
+    void ensureCachedForPreview(const QString &sourceKey, const QString &fileName,
+                                const QString &purpose,
+                                const ProjectionPreviewCache::StartFn &start,
+                                const std::function<void(const QString &)> &onReady);
+    void previewRedenAttachment(int index);
+    void showRedenMaterials(int index);
+    void previewBuildSchematic();
+    void showBuildMaterials();
+    void setPreviewButtonsEnabled(bool enabled);
+
     SchematicDetailShell *m_shell = nullptr;
     QLabel *m_railStatus = nullptr;
+    QPushButton *m_previewButton = nullptr;   ///< 「投影预览」按钮（下载卡里）
+    QPushButton *m_materialButton = nullptr;  ///< 「材料列表」按钮（下载卡里）
+    bool m_previewBusy = false;               ///< 正在取回投影用于预览 / 材料清单
 
     Source m_source = Source::None;
     RedenSchematicInfo m_reden;

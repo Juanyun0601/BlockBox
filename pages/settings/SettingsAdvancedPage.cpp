@@ -326,34 +326,13 @@ void SettingsPage::initAdvancedSettings()
     // ── 实验性内容 ──
     QVBoxLayout *experimentalCard = createSettingsCard(layout, tr("实验性内容"));
 
-    CustomCheckBox *bedrockCheck = new CustomCheckBox();
-    bedrockCheck->setChecked(SettingsManager::instance()->isExperimentalBedrockEnabled());
-
-    QHBoxLayout *bedrockRow = appendSettingRow(experimentalCard,
-        tr("基岩版"),
-        tr("开启后顶栏版本入口里可以切到基岩版。"),
-        tr("基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后会立即回到 Java 版。"),
-        true);
-    bedrockRow->addWidget(bedrockCheck);
-
-    connect(bedrockCheck, &CustomCheckBox::toggled, [](bool checked) {
-        SettingsManager::instance()->setExperimentalBedrockEnabled(checked);
-    });
-
-    CustomCheckBox *rustCheck = new CustomCheckBox();
-    rustCheck->setChecked(SettingsManager::instance()->isExperimentalRustEnabled());
-
-    QHBoxLayout *rustRow = appendSettingRow(experimentalCard,
-        tr("Rust 版"),
-        tr("开启后顶栏版本入口里可以切到 Rust 版（Horizon）。"),
-        tr("切过去能装运行时、装版本、准备资源并启动；需要你自己的正版 26.3 与一次微软账号登录。"
-           "关闭后会立即回到 Java 版。"),
-        true);
-    rustRow->addWidget(rustCheck);
-
-    connect(rustCheck, &CustomCheckBox::toggled, [](bool checked) {
-        SettingsManager::instance()->setExperimentalRustEnabled(checked);
-    });
+    // 基岩版 / Rust 版：不再需要在这里手动开启，顶栏版本入口始终能切，
+    // 只在版本选择窗口里保留「实验性」标识提醒用户这两版尚在打磨。
+    appendSettingRow(experimentalCard,
+        tr("基岩版 / Rust 版"),
+        tr("两者仍属于实验性功能，可以直接在顶栏的版本入口里切换，无需在这里开启。"),
+        QString(),
+        false);
 
     CustomCheckBox *map3dCheck = new CustomCheckBox();
     map3dCheck->setChecked(SettingsManager::instance()->isExperimentalMap3dEnabled());

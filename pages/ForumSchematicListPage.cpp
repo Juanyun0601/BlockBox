@@ -6,6 +6,7 @@
  */
 
 #include "ForumSchematicListPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QAction>
 #include <QComboBox>
@@ -156,6 +157,151 @@ QPixmap circularAvatarPixmap(const QImage &image, int size)
     painter.drawPixmap(0, 0, scaled, cropX, cropY, size, size);
     painter.end();
     return canvas;
+}
+
+/* ── 在线投影列表：四个来源共用的卡片外观 ──────────────────────────
+ * 卡片比普通资源列表卡高一点：左侧放 56px 预览图（没有封面就用标题首字），
+ * 右侧是「来源 + 标题」（可带少量状态徽标）和一行信息（格式、大小、下载数…）。
+ * 信息行和标题都会随窗口变窄自动省略，不会再被长芯片挤出卡片。 */
+constexpr int kProjectionCardHeight = 86;
+constexpr int kProjectionIconSize = 56;
+constexpr qreal kProjectionIconRadius = 14;
+
+struct ProjectionCardParts
+{
+    ForumKit::ClickableCard *card = nullptr;
+    QHBoxLayout *row = nullptr;
+};
+
+/** 一行信息：空段跳过，各段之间用「·」隔开 */
+QString joinMetaParts(QStringList parts)
+{
+    parts.removeAll(QString());
+    return parts.join(QStringLiteral(" · "));
+}
+
+/** 卡片小胶囊：来源用不同色调区分，其余同一套胶囊样式 */
+QLabel *makeProjectionChip(QWidget *parent, const QString &text, const QString &tone)
+{
+    auto *chip = new QLabel(text, parent);
+    chip->setObjectName(QStringLiteral("modChip"));
+    chip->setProperty("cardRole", "chip");
+    if (!tone.isEmpty())
+        chip->setProperty("chipTone", tone);
+    chip->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    return chip;
+}
+
+/** 卡片右侧操作按钮：首位主操作带一层浅主题色底，其余保持安静的图标按钮 */
+QPushButton *makeProjectionActionButton(QWidget *parent, const QString &iconPath,
+                                        const QString &tip, bool primary)
+{
+    auto *btn = new QPushButton(parent);
+    btn->setObjectName(QStringLiteral("modCardActionBtn"));
+    btn->setProperty("cardRole", "actionBtn");
+    if (primary)
+        btn->setProperty("primaryAction", true);
+    btn->setFixedSize(32, 32);
+    btn->setToolTip(tip);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setIcon(IconHelper::loadColoredIcon(
+        iconPath, QColor(ThemeManager::instance()->currentThemeColor()), 18));
+    btn->setIconSize(QSize(18, 18));
+    return btn;
+}
+
+/** 建一张投影卡片的公共骨架；操作按钮由调用方接着放进 parts.row */
+ProjectionCardParts createProjectionCard(QWidget *host,
+                                         const QString &title,
+                                         const QString &sourceName,
+                                         const QString &sourceTone,
+                                         const QList<QPair<QString, QString>> &badges,
+                                         const QStringList &metaParts,
+                                         const QString &glyph,
+                                         const QString &previewUrl,
+                                         const QString &previewReferer,
+                                         const QString &tooltip)
+{
+    auto *card = new ForumKit::ClickableCard(host);
+    card->setObjectName(QStringLiteral("modCardListItem"));
+    card->setProperty("cardRole", "container");
+    card->setFixedHeight(kProjectionCardHeight);
+    CardHoverReveal::attach(card);
+    if (!tooltip.isEmpty())
+        card->setToolTip(tooltip);
+
+    auto *row = new QHBoxLayout(card);
+    row->setContentsMargins(14, 12, 14, 12);
+    row->setSpacing(14);
+
+    // 预览图：有封面就异步换成圆角图，没封面保留标题首字的主题色占位
+    auto *icon = new QLabel(card);
+    icon->setObjectName(QStringLiteral("modCardIcon"));
+    icon->setProperty("cardRole", "icon");
+    icon->setProperty("projectionIcon", true);
+    icon->setFixedSize(kProjectionIconSize, kProjectionIconSize);
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setText(glyph);
+    row->addWidget(icon, 0, Qt::AlignVCenter);
+
+    if (!previewUrl.isEmpty())
+    {
+        QPointer<QLabel> iconGuard(icon);
+        ForumImageStore::instance()->requestImage(
+            previewUrl,
+            [iconGuard](const QImage &image) {
+                if (iconGuard.isNull())
+                    return;
+                const QPixmap rounded =
+                    roundedPreviewPixmap(image, kProjectionIconSize, kProjectionIconRadius);
+                if (!rounded.isNull())
+                    iconGuard->setPixmap(rounded);
+            },
+            previewReferer);
+    }
+
+    auto *info = new QVBoxLayout();
+    info->setSpacing(5);
+    info->setContentsMargins(0, 0, 0, 0);
+
+    auto *titleRow = new QHBoxLayout();
+    titleRow->setSpacing(8);
+    titleRow->setContentsMargins(0, 0, 0, 0);
+    titleRow->addWidget(makeProjectionChip(card, sourceName, sourceTone), 0,
+                        Qt::AlignVCenter);
+
+    auto *name = new ForumKit::ElidedLabel(card);
+    name->setObjectName(QStringLiteral("modCardName"));
+    name->setProperty("cardRole", "name");
+    name->setProperty("projectionTitle", true);
+    name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    name->setFullText(title);
+    titleRow->addWidget(name, 1, Qt::AlignVCenter);
+
+    for (const auto &badge : badges)
+    {
+        if (badge.first.trimmed().isEmpty())
+            continue;
+        titleRow->addWidget(makeProjectionChip(card, badge.first, badge.second), 0,
+                            Qt::AlignVCenter);
+    }
+    info->addLayout(titleRow);
+
+    auto *meta = new ForumKit::ElidedLabel(card);
+    meta->setObjectName(QStringLiteral("projectionCardMeta"));
+    meta->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    meta->setFullText(joinMetaParts(metaParts));
+    info->addWidget(meta);
+
+    // 标题 / 信息行也会自己带整行省略——统一挂上整张卡的说明，悬停任何位置都能看全
+    if (!tooltip.isEmpty())
+    {
+        name->setToolTip(tooltip);
+        meta->setToolTip(tooltip);
+    }
+
+    row->addLayout(info, 1);
+    return {card, row};
 }
 
 } // namespace
@@ -982,82 +1128,32 @@ void ForumSchematicListPage::renderBlockBoxCard(const ForumThreadInfo &thread)
 {
     const QString displayName = schematicCardTitle(thread);
     const QString fileTip = schematicCardTip(thread);
-    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    // 卡片外观与「插件」「下载模组」等列表页的列表卡片同款
-    auto *card = new ForumKit::ClickableCard(m_listHost);
-    card->setObjectName(QStringLiteral("modCardListItem"));
-    card->setProperty("cardRole", "container");
-    card->setFixedHeight(76);
     QStringList cardTipBits;
     if (!fileTip.isEmpty())
         cardTipBits << fileTip;
     cardTipBits << tr("单击卡片进入帖子详情");
-    card->setToolTip(cardTipBits.join(QStringLiteral("\n")));
 
-    auto *rowLayout = new QHBoxLayout(card);
-    rowLayout->setContentsMargins(14, 12, 14, 12);
-    rowLayout->setSpacing(14);
-
-    // 图标：投影没有封面图，用标题首字占位
-    auto *icon = new QLabel(card);
-    icon->setObjectName(QStringLiteral("modCardIcon"));
-    icon->setProperty("cardRole", "icon");
-    icon->setFixedSize(48, 48);
-    icon->setAlignment(Qt::AlignCenter);
-    icon->setText(displayName.left(1).toUpper());
-    rowLayout->addWidget(icon);
-
-    auto *infoLayout = new QVBoxLayout();
-    infoLayout->setSpacing(6);
-    infoLayout->setContentsMargins(0, 0, 0, 0);
-
-    auto *name = ForumKit::makeElided(card, displayName);
-    name->setObjectName(QStringLiteral("modCardName"));
-    name->setProperty("cardRole", "name");
-    if (!fileTip.isEmpty())
-        name->setToolTip(fileTip);
-    infoLayout->addWidget(name);
-
-    auto *chipsWidget = new QWidget(card);
-    auto *chipsLayout = new QHBoxLayout(chipsWidget);
-    chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        if (text.isEmpty())
-            return;
-        auto *chip = new QLabel(text, chipsWidget);
-        chip->setObjectName(QStringLiteral("modChip"));
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
-    };
-    addChip(tr("方块盒子"));
+    QStringList metaParts;
     const QString suffix = QFileInfo(thread.schematic.fileName).suffix().toUpper();
-    if (!suffix.isEmpty())
-        addChip(suffix);
+    metaParts << suffix;
     // 一帖挂了好几份（主世界 / 下界…）：先说清有几个版本，免得以为只有这一份
     if (thread.schematic.versionCount() > 1)
-        addChip(tr("%1 个版本").arg(thread.schematic.versionCount()));
+        metaParts << tr("%1 个版本").arg(thread.schematic.versionCount());
     if (thread.schematic.fileSize > 0)
-        addChip(ForumKit::humanFileSize(thread.schematic.fileSize));
-    addChip(tr("%1 次下载").arg(thread.schematic.downloads));
-    addChip(thread.authorName.isEmpty() ? tr("作者未知") : thread.authorName);
-    addChip(tr("%1 评论").arg(thread.comments));
-    chipsLayout->addStretch();
-    infoLayout->addWidget(chipsWidget);
-    rowLayout->addLayout(infoLayout, 1);
+        metaParts << ForumKit::humanFileSize(thread.schematic.fileSize);
+    metaParts << tr("%1 次下载").arg(thread.schematic.downloads);
+    metaParts << (thread.authorName.isEmpty() ? tr("作者未知") : thread.authorName);
+    metaParts << tr("%1 评论").arg(thread.comments);
 
-    auto createBtn = [&](const QString &iconPath, const QString &tip) -> QPushButton * {
-        auto *btn = new QPushButton(card);
-        btn->setObjectName(QStringLiteral("modCardActionBtn"));
-        btn->setProperty("cardRole", "actionBtn");
-        btn->setFixedSize(32, 32);
-        btn->setToolTip(tip);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setIcon(IconHelper::loadColoredIcon(iconPath, themeColor, 18));
-        btn->setIconSize(QSize(18, 18));
-        return btn;
-    };
+    const ProjectionCardParts parts = createProjectionCard(
+        m_listHost, displayName, tr("方块盒子"), QString(),
+        QList<QPair<QString, QString>>(), metaParts,
+        displayName.left(1).toUpper(),
+        /*previewUrl*/ QString(), /*previewReferer*/ QString(),
+        cardTipBits.join(QStringLiteral("\n")));
+    auto *card = parts.card;
+    auto *rowLayout = parts.row;
 
     auto *btnLayout = new QHBoxLayout();
     btnLayout->setSpacing(4);
@@ -1067,16 +1163,16 @@ void ForumSchematicListPage::renderBlockBoxCard(const ForumThreadInfo &thread)
     const QString fileName = thread.schematic.fileName;
     // 整张卡可点：单击（不拖拽）直接进帖子详情
     card->onClick = [this, threadId]() { emit threadOpenRequested(threadId); };
-    QPushButton *downloadButton = createBtn(QStringLiteral(":/Images/Icons/download.svg"),
-                                            tr("下载到实例"));
+    QPushButton *downloadButton = makeProjectionActionButton(
+        card, QStringLiteral(":/Images/Icons/download.svg"), tr("下载到实例"), true);
     connect(downloadButton, &QPushButton::clicked, this,
             [this, threadId, displayName, fileName]() {
                 downloadSchematic(threadId, displayName, fileName);
             });
     btnLayout->addWidget(downloadButton);
 
-    QPushButton *openThreadButton = createBtn(
-        QStringLiteral(":/Images/Icons/external_link.svg"), tr("看原帖"));
+    QPushButton *openThreadButton = makeProjectionActionButton(
+        card, QStringLiteral(":/Images/Icons/external_link.svg"), tr("看原帖"), false);
     connect(openThreadButton, &QPushButton::clicked, this,
             [this, threadId]() { emit threadOpenRequested(threadId); });
     btnLayout->addWidget(openThreadButton);
@@ -1089,95 +1185,38 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
 {
     const QString displayName =
         post.title.trimmed().isEmpty() ? tr("未命名投影") : post.title.trimmed();
-    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    auto *card = new ForumKit::ClickableCard(m_listHost);
-    card->setObjectName(QStringLiteral("modCardListItem"));
-    card->setProperty("cardRole", "container");
-    card->setFixedHeight(76);
     QStringList tipBits;
     tipBits << (post.summary.trimmed().isEmpty() ? displayName : post.summary.trimmed());
     tipBits << tr("单击卡片查看详情");
-    card->setToolTip(tipBits.join(QStringLiteral("\n")));
 
-    auto *rowLayout = new QHBoxLayout(card);
-    rowLayout->setContentsMargins(14, 12, 14, 12);
-    rowLayout->setSpacing(14);
-
-    auto *icon = new QLabel(card);
-    icon->setObjectName(QStringLiteral("modCardIcon"));
-    icon->setProperty("cardRole", "icon");
-    icon->setFixedSize(48, 48);
-    icon->setAlignment(Qt::AlignCenter);
-    icon->setText(initialOf(displayName));
-    rowLayout->addWidget(icon);
-
-    // 帖子带预览图（正视图 / 侧视图…）就异步换掉首字占位，一眼看出是什么建筑
-    const QString previewUrl = post.previewImageUrl();
-    if (!previewUrl.isEmpty())
-    {
-        QPointer<QLabel> iconGuard(icon);
-        ForumImageStore::instance()->requestImage(previewUrl, [iconGuard](const QImage &image) {
-            if (iconGuard.isNull())
-                return;
-            const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
-            if (!rounded.isNull())
-                iconGuard->setPixmap(rounded);
-        });
-    }
-
-    auto *infoLayout = new QVBoxLayout();
-    infoLayout->setSpacing(6);
-    infoLayout->setContentsMargins(0, 0, 0, 0);
-
-    auto *name = ForumKit::makeElided(card, displayName);
-    name->setObjectName(QStringLiteral("modCardName"));
-    name->setProperty("cardRole", "name");
-    infoLayout->addWidget(name);
-
-    auto *chipsWidget = new QWidget(card);
-    auto *chipsLayout = new QHBoxLayout(chipsWidget);
-    chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        if (text.isEmpty())
-            return;
-        auto *chip = new QLabel(text, chipsWidget);
-        chip->setObjectName(QStringLiteral("modChip"));
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
-    };
-
-    addChip(tr("拾木空间"));
-    addChip(post.categoryName);
-    if (post.isFeatured)
-        addChip(tr("精华"));
+    QStringList metaParts;
+    metaParts << post.categoryName;
     if (post.files.size() > 1)
-        addChip(tr("%1 个文件").arg(post.files.size()));
+        metaParts << tr("%1 个文件").arg(post.files.size());
     if (post.totalSize() > 0)
-        addChip(ForumKit::humanFileSize(post.totalSize()));
-    addChip(shimuPriceText(post));
-    addChip(post.authorName.isEmpty() ? tr("作者未知") : post.authorName);
+        metaParts << ForumKit::humanFileSize(post.totalSize());
+    metaParts << (post.authorName.isEmpty() ? tr("作者未知") : post.authorName);
     // 发布日期（只取年月日，时间太长放不下）
     if (post.createTime.size() >= 10)
-        addChip(post.createTime.left(10));
+        metaParts << post.createTime.left(10);
     if (post.commentCount > 0)
-        addChip(tr("%1 评论").arg(post.commentCount));
-    chipsLayout->addStretch();
-    infoLayout->addWidget(chipsWidget);
-    rowLayout->addLayout(infoLayout, 1);
+        metaParts << tr("%1 评论").arg(post.commentCount);
 
-    auto createBtn = [&](const QString &iconPath, const QString &tip) -> QPushButton * {
-        auto *btn = new QPushButton(card);
-        btn->setObjectName(QStringLiteral("modCardActionBtn"));
-        btn->setProperty("cardRole", "actionBtn");
-        btn->setFixedSize(32, 32);
-        btn->setToolTip(tip);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setIcon(IconHelper::loadColoredIcon(iconPath, themeColor, 18));
-        btn->setIconSize(QSize(18, 18));
-        return btn;
-    };
+    QList<QPair<QString, QString>> badges;
+    if (post.isFeatured)
+        badges << qMakePair(tr("精华"), QString());
+    const QString price = shimuPriceText(post);
+    if (!price.isEmpty())
+        badges << qMakePair(price, post.purchased ? QStringLiteral("neutral")
+                                                  : QStringLiteral("warning"));
+
+    const ProjectionCardParts parts = createProjectionCard(
+        m_listHost, displayName, tr("拾木空间"), QStringLiteral("warning"), badges,
+        metaParts, initialOf(displayName), post.previewImageUrl(), QString(),
+        tipBits.join(QStringLiteral("\n")));
+    auto *card = parts.card;
+    auto *rowLayout = parts.row;
 
     auto *btnLayout = new QHBoxLayout();
     btnLayout->setSpacing(4);
@@ -1186,9 +1225,10 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
     const ShimuPostInfo postCopy = post;
     // 整张卡可点：单击（不拖拽）直接进应用内的投影帖详情
     card->onClick = [this, postCopy]() { emit shimuPostOpenRequested(postCopy); };
-    QPushButton *downloadButton = createBtn(
-        QStringLiteral(":/Images/Icons/download.svg"),
-        post.isPaid && !post.purchased ? tr("付费投影，先去拾木空间购买") : tr("下载到实例"));
+    QPushButton *downloadButton = makeProjectionActionButton(
+        card, QStringLiteral(":/Images/Icons/download.svg"),
+        post.isPaid && !post.purchased ? tr("付费投影，先去拾木空间购买") : tr("下载到实例"),
+        true);
     connect(downloadButton, &QPushButton::clicked, this, [this, postCopy]() {
         if (postCopy.isPaid && !postCopy.purchased)
         {
@@ -1227,8 +1267,8 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
     });
     btnLayout->addWidget(downloadButton);
 
-    QPushButton *openButton = createBtn(QStringLiteral(":/Images/Icons/overview.svg"),
-                                        tr("查看详情"));
+    QPushButton *openButton = makeProjectionActionButton(
+        card, QStringLiteral(":/Images/Icons/overview.svg"), tr("查看详情"), false);
     connect(openButton, &QPushButton::clicked, this,
             [this, postCopy]() { emit shimuPostOpenRequested(postCopy); });
     btnLayout->addWidget(openButton);
@@ -1240,12 +1280,7 @@ void ForumSchematicListPage::renderShimuCard(const ShimuPostInfo &post)
 void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
 {
     const QString displayName = item.name.trimmed().isEmpty() ? tr("未命名投影") : item.name.trimmed();
-    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    auto *card = new ForumKit::ClickableCard(m_listHost);
-    card->setObjectName(QStringLiteral("modCardListItem"));
-    card->setProperty("cardRole", "container");
-    card->setFixedHeight(76);
     QStringList tipBits;
     tipBits << displayName;
     if (!item.summary.isEmpty())
@@ -1253,82 +1288,27 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
     if (!item.sourceLink.isEmpty())
         tipBits << tr("原作者链接：%1").arg(item.sourceLink);
     tipBits << tr("单击卡片看详情");
-    card->setToolTip(tipBits.join(QStringLiteral("\n")));
 
-    auto *rowLayout = new QHBoxLayout(card);
-    rowLayout->setContentsMargins(14, 12, 14, 12);
-    rowLayout->setSpacing(14);
-
-    auto *icon = new QLabel(card);
-    icon->setObjectName(QStringLiteral("modCardIcon"));
-    icon->setProperty("cardRole", "icon");
-    icon->setFixedSize(48, 48);
-    icon->setAlignment(Qt::AlignCenter);
-    icon->setText(initialOf(displayName));
-    rowLayout->addWidget(icon);
-
-    if (!item.imageUrl.isEmpty())
-    {
-        QPointer<QLabel> iconGuard(icon);
-        // Reden 的图床有防盗链：不带 Referer 一律 403
-        ForumImageStore::instance()->requestImage(
-            item.imageUrl,
-            [iconGuard](const QImage &image) {
-                if (iconGuard.isNull())
-                    return;
-                const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
-                if (!rounded.isNull())
-                    iconGuard->setPixmap(rounded);
-            },
-            QStringLiteral("https://redenmc.com/"));
-    }
-
-    auto *infoLayout = new QVBoxLayout();
-    infoLayout->setSpacing(6);
-    infoLayout->setContentsMargins(0, 0, 0, 0);
-
-    auto *name = ForumKit::makeElided(card, displayName);
-    name->setObjectName(QStringLiteral("modCardName"));
-    name->setProperty("cardRole", "name");
-    infoLayout->addWidget(name);
-
-    auto *chipsWidget = new QWidget(card);
-    auto *chipsLayout = new QHBoxLayout(chipsWidget);
-    chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        if (text.isEmpty())
-            return;
-        auto *chip = new QLabel(text, chipsWidget);
-        chip->setObjectName(QStringLiteral("modChip"));
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
-    };
-
-    addChip(tr("Reden"));
-    addChip(item.isGenerator() ? tr("参数生成") : tr("文件分享"));
+    QStringList metaParts;
     if (!item.tags.isEmpty())
-        addChip(item.tags.first());
-    addChip(item.newestVersion());
+        metaParts << item.tags.first();
+    metaParts << item.newestVersion();
     if (item.downloads > 0)
-        addChip(tr("%1 次下载").arg(item.downloads));
-    addChip(item.authorName.isEmpty() ? tr("作者未知") : item.authorName);
-    addChip(dateOfMillis(item.updatedAt));
-    chipsLayout->addStretch();
-    infoLayout->addWidget(chipsWidget);
-    rowLayout->addLayout(infoLayout, 1);
+        metaParts << tr("%1 次下载").arg(item.downloads);
+    metaParts << (item.authorName.isEmpty() ? tr("作者未知") : item.authorName);
+    metaParts << dateOfMillis(item.updatedAt);
 
-    auto createBtn = [&](const QString &iconPath, const QString &tip) -> QPushButton * {
-        auto *btn = new QPushButton(card);
-        btn->setObjectName(QStringLiteral("modCardActionBtn"));
-        btn->setProperty("cardRole", "actionBtn");
-        btn->setFixedSize(32, 32);
-        btn->setToolTip(tip);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setIcon(IconHelper::loadColoredIcon(iconPath, themeColor, 18));
-        btn->setIconSize(QSize(18, 18));
-        return btn;
-    };
+    QList<QPair<QString, QString>> badges;
+    if (item.isGenerator())
+        badges << qMakePair(tr("参数生成"), QStringLiteral("warning"));
+
+    const ProjectionCardParts parts = createProjectionCard(
+        m_listHost, displayName, tr("Reden"), QStringLiteral("info"), badges,
+        metaParts, initialOf(displayName), item.imageUrl,
+        QStringLiteral("https://redenmc.com/"),
+        tipBits.join(QStringLiteral("\n")));
+    auto *card = parts.card;
+    auto *rowLayout = parts.row;
 
     auto *btnLayout = new QHBoxLayout();
     btnLayout->setSpacing(4);
@@ -1340,9 +1320,9 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
     if (item.isGenerator())
     {
         // 参数生成型要在网站上按尺寸现生成，启动器里下不到文件
-        QPushButton *generateButton = createBtn(
-            QStringLiteral(":/Images/Icons/globe.svg"),
-            tr("参数生成型投影，点这里去 Reden 网站生成并下载"));
+        QPushButton *generateButton = makeProjectionActionButton(
+            card, QStringLiteral(":/Images/Icons/globe.svg"),
+            tr("参数生成型投影，点这里去 Reden 网站生成并下载"), true);
         connect(generateButton, &QPushButton::clicked, this, [this, itemCopy]() {
             m_statusLabel->setText(tr("参数生成型投影要在 Reden 网站上按尺寸生成，已用浏览器打开原帖"));
             m_statusLabel->show();
@@ -1352,14 +1332,14 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
     }
     else
     {
-        QPushButton *downloadButton =
-            createBtn(QStringLiteral(":/Images/Icons/download.svg"), tr("下载到实例"));
+        QPushButton *downloadButton = makeProjectionActionButton(
+            card, QStringLiteral(":/Images/Icons/download.svg"), tr("下载到实例"), true);
         connect(downloadButton, &QPushButton::clicked, this,
                 [this, itemCopy]() { downloadRedenItem(itemCopy); });
         btnLayout->addWidget(downloadButton);
     }
-    QPushButton *openButton = createBtn(QStringLiteral(":/Images/Icons/overview.svg"),
-                                        tr("查看详情"));
+    QPushButton *openButton = makeProjectionActionButton(
+        card, QStringLiteral(":/Images/Icons/overview.svg"), tr("查看详情"), false);
     connect(openButton, &QPushButton::clicked, this,
             [this, itemCopy]() { emit redenItemOpenRequested(itemCopy); });
     btnLayout->addWidget(openButton);
@@ -1371,85 +1351,31 @@ void ForumSchematicListPage::renderRedenCard(const RedenSchematicInfo &item)
 void ForumSchematicListPage::renderBuildSchematicCard(const BuildSchematicInfo &item)
 {
     const QString displayName = item.title.trimmed();
-    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    auto *card = new ForumKit::ClickableCard(m_listHost);
-    card->setObjectName(QStringLiteral("modCardListItem"));
-    card->setProperty("cardRole", "container");
-    card->setFixedHeight(76);
-    card->setToolTip(tr("%1\n单击卡片看详情：作者、适配版本、方块数、材料清单和下载都在启动器里")
-                         .arg(displayName));
+    QStringList metaParts;
+    metaParts << item.category;
+    metaParts << item.version;
+    metaParts << item.dimension;
 
-    auto *rowLayout = new QHBoxLayout(card);
-    rowLayout->setContentsMargins(14, 12, 14, 12);
-    rowLayout->setSpacing(14);
-
-    auto *icon = new QLabel(card);
-    icon->setObjectName(QStringLiteral("modCardIcon"));
-    icon->setProperty("cardRole", "icon");
-    icon->setFixedSize(48, 48);
-    icon->setAlignment(Qt::AlignCenter);
-    icon->setText(initialOf(displayName));
-    rowLayout->addWidget(icon);
-
-    if (!item.previewUrl.isEmpty())
-    {
-        QPointer<QLabel> iconGuard(icon);
-        ForumImageStore::instance()->requestImage(item.previewUrl, [iconGuard](const QImage &image) {
-            if (iconGuard.isNull())
-                return;
-            const QPixmap rounded = roundedPreviewPixmap(image, 48, 12);
-            if (!rounded.isNull())
-                iconGuard->setPixmap(rounded);
-        });
-    }
-
-    auto *infoLayout = new QVBoxLayout();
-    infoLayout->setSpacing(6);
-    infoLayout->setContentsMargins(0, 0, 0, 0);
-
-    auto *name = ForumKit::makeElided(card, displayName);
-    name->setObjectName(QStringLiteral("modCardName"));
-    name->setProperty("cardRole", "name");
-    infoLayout->addWidget(name);
-
-    auto *chipsWidget = new QWidget(card);
-    auto *chipsLayout = new QHBoxLayout(chipsWidget);
-    chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        if (text.isEmpty())
-            return;
-        auto *chip = new QLabel(text, chipsWidget);
-        chip->setObjectName(QStringLiteral("modChip"));
-        chip->setProperty("cardRole", "chip");
-        chipsLayout->addWidget(chip);
-    };
-
-    addChip(tr("BuildSchematics"));
-    addChip(item.category);
-    addChip(item.version);
-    addChip(item.dimension);
-    chipsLayout->addStretch();
-    infoLayout->addWidget(chipsWidget);
-    rowLayout->addLayout(infoLayout, 1);
+    const ProjectionCardParts parts = createProjectionCard(
+        m_listHost, displayName, tr("BuildSchematics"), QStringLiteral("neutral"),
+        QList<QPair<QString, QString>>(), metaParts, initialOf(displayName),
+        item.previewUrl, QString(),
+        tr("%1\n单击卡片看详情：作者、适配版本、方块数、材料清单和下载都在启动器里")
+            .arg(displayName));
+    auto *card = parts.card;
+    auto *rowLayout = parts.row;
 
     auto *btnLayout = new QHBoxLayout();
     btnLayout->setSpacing(4);
     btnLayout->setContentsMargins(0, 0, 0, 0);
 
-    auto *openButton = new QPushButton(card);
-    openButton->setObjectName(QStringLiteral("modCardActionBtn"));
-    openButton->setProperty("cardRole", "actionBtn");
-    openButton->setFixedSize(32, 32);
-    openButton->setToolTip(tr("查看详情（作者 / 材料清单 / 下载）"));
-    openButton->setCursor(Qt::PointingHandCursor);
-    openButton->setIcon(
-        IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/overview.svg"), themeColor, 18));
-    openButton->setIconSize(QSize(18, 18));
     const BuildSchematicInfo itemCopy = item;
     // 整张卡可点：单击进应用内的投影详情页
     card->onClick = [this, itemCopy]() { emit buildSchematicOpenRequested(itemCopy); };
+    QPushButton *openButton = makeProjectionActionButton(
+        card, QStringLiteral(":/Images/Icons/overview.svg"),
+        tr("查看详情（作者 / 材料清单 / 下载）"), true);
     connect(openButton, &QPushButton::clicked, this,
             [this, itemCopy]() { emit buildSchematicOpenRequested(itemCopy); });
     btnLayout->addWidget(openButton);

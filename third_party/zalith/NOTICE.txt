@@ -1,0 +1,12 @@
+方块盒子 · 安卓端 Java 版运行组件（来源说明）
+
+本目录里的文件取自 Zalith Launcher 2（https://github.com/ZalithLauncher/ZalithLauncher2），
+用于在安卓上把 Minecraft Java 版跑起来：LWJGL 的安卓分支、SDL3 窗口层、GL 翻译层。
+
+  lwjgl-pojav.jar   从 Zalith 的 lwjgl-glfw-classes.jar 中筛出的 org/lwjgl/** 与 android/util 兼容层
+                    （不含 Zalith 自己的启动代码）。LWJGL 本体为 BSD-3-Clause。
+  libs/*.so         arm64-v8a 预编译库：liblwjgl*.so、libSDL3.so、libng_gl4es.so、libgl4es_114.so、
+                    libshaderconv.so、libEGL_angle.so、libGLESv2_angle.so、libopenal.so、libc++_shared.so
+
+许可：Zalith Launcher 2 与方块盒子同为 GPL-3.0，可直接复用其二进制与代码；
+LWJGL 采用 BSD-3-Clause（保留其版权声明）。

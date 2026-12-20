@@ -17,10 +17,13 @@
  * 在桌面生成 "<名称>.blockbox" 快捷启动文件，并通过 HKCU 注册表注册
  * ".blockbox" 扩展名与方块盒子的关联（无需管理员权限）。双击该文件即可
  * 打开方块盒子，并按文件里记录的目标直接启动：实例、某个存档，或某台服务器。
+ * Java 版与 Rust 版共用同一套文件与载荷格式，载荷里的 edition 字段区分版本。
  *
  * 安卓端没有桌面文件的概念：同名入口改为调用系统 ShortcutManager 把目标
  * 固定到手机桌面（系统确认后出现带图标的快捷方式），载荷 JSON 与
  * .blockbox 文件完全同一格式，点图标拉起应用后走同一条启动链。
+ * Rust 版在手机上的「实例」是独立的手机版应用，所以手机桌面固定的是
+ * 「打开手机版 Rust 版」的入口。
  *
  * 文件结构（图标与数据合一，从前往后）：
  *   [多尺寸 ICO 图标数据][载荷标记\n][JSON 载荷]
@@ -32,6 +35,13 @@
 class QuickLaunchManager
 {
 public:
+    /** 快捷启动目标所属的方块盒子版本 */
+    enum class Edition
+    {
+        Java,   ///< Java 版（含基岩版共用同一套实例目录）
+        Rust    ///< Rust 版（Horizon 实例）
+    };
+
     /** 快捷启动目标类型 */
     enum class Kind
     {
@@ -43,9 +53,12 @@ public:
     /** 解析出来的快捷启动目标 */
     struct Target
     {
+        Edition edition = Edition::Java;
         Kind kind = Kind::Instance;
-        /** 目标实例目录（三种类型都必填） */
+        /** 目标实例目录（Java 实例目录；Rust 版为 Horizon 实例目录，手机版 Rust 版可为空） */
         QString instancePath;
+        /** Rust 版实例 ID（Horizon meta.json 里的 id）；Java 版为空 */
+        QString instanceId;
         /** 实例显示名（写入载荷，仅用于展示） */
         QString instanceName;
         /** 桌面文件显示名（为空时按类型自动生成） */
@@ -71,7 +84,28 @@ public:
                                      const QString &address, quint16 port,
                                      const QPixmap &icon = QPixmap(),
                                      QString *errorMessage = nullptr);
-    /** 按目标结构创建快捷启动文件（上面三个入口的公共实现，Windows 专用） */
+
+    // ── Rust 版（Horizon）：存档、服务器、实例的桌面快捷启动 ──
+    /** 桌面创建 Rust 版实例的快捷启动（Windows 生成 .blockbox 文件） */
+    static bool createRustInstanceShortcut(const QString &instanceId, const QString &instanceName,
+                                           const QString &instancePath,
+                                           const QPixmap &icon = QPixmap(),
+                                           QString *errorMessage = nullptr);
+    /** 桌面创建「启动 Rust 版并直接进入存档」的快捷启动 */
+    static bool createRustSaveShortcut(const QString &instanceId, const QString &instanceName,
+                                       const QString &instancePath, const QString &saveName,
+                                       const QPixmap &icon = QPixmap(),
+                                       QString *errorMessage = nullptr);
+    /** 桌面创建「启动 Rust 版并自动连接服务器」的快捷启动 */
+    static bool createRustServerShortcut(const QString &instanceId, const QString &instanceName,
+                                         const QString &instancePath, const QString &serverName,
+                                         const QString &address, quint16 port,
+                                         const QPixmap &icon = QPixmap(),
+                                         QString *errorMessage = nullptr);
+    /** 安卓：把手机版 Rust 版固定到手机桌面（点图标拉起方块盒子后打开手机版） */
+    static bool createRustMobileShortcut(const QString &title, const QPixmap &icon,
+                                         QString *errorMessage = nullptr);
+    /** 按目标结构创建快捷启动文件（上面入口的公共实现，Windows 专用） */
     static bool createShortcut(const Target &target, QString *errorMessage = nullptr);
     /** 安卓：把目标固定到手机桌面（系统 ShortcutManager，确认后出现快捷方式）；仅安卓有真实实现 */
     static bool createHomeScreenShortcut(const Target &target, QString *errorMessage = nullptr);

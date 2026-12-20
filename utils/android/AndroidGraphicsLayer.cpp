@@ -417,16 +417,39 @@ bool prepare(Layer &layer, QString *error)
 #endif
 }
 
+namespace {
+// Android 10 上「游戏类（URLClassLoader）按绝对路径 dlopen 应用数据目录里的 .so」
+// 会被 linker 的匿名命名空间拒绝；所以只给库的短名（去掉 lib 前缀和 .so 后缀），
+// 让 LWJGL 走 System.loadLibrary，安卓就会去 APK 的 lib/<abi>/ 里找（随包带的）。
+QString sonameOf(const QString &path)
+{
+#if defined(Q_OS_ANDROID)
+    QString name = QFileInfo(path).fileName();
+    if (name.startsWith(QLatin1String("lib")))
+        name.remove(0, 3);
+    if (name.endsWith(QLatin1String(".so")))
+        name.chop(3);
+    const QString packaged = QCoreApplication::applicationDirPath()
+                             + QLatin1Char('/') + QStringLiteral("lib") + name + QStringLiteral(".so");
+    if (QFileInfo::exists(packaged)) {
+        return name;
+    }
+#else
+    Q_UNUSED(path);
+#endif
+    return path;
+}
+} // namespace
 QStringList vmOptions(const Layer &layer)
 {
     QStringList options;
     if (layer.glfwLib.isEmpty())
         return options;
-    options << QStringLiteral("-Dorg.lwjgl.glfw.libname=%1").arg(layer.glfwLib);
+    options << QStringLiteral("-Dorg.lwjgl.glfw.libname=%1").arg(sonameOf(layer.glfwLib));
     if (!layer.glLib.isEmpty())
-        options << QStringLiteral("-Dorg.lwjgl.opengl.libname=%1").arg(layer.glLib);
+        options << QStringLiteral("-Dorg.lwjgl.opengl.libname=%1").arg(sonameOf(layer.glLib));
     if (!layer.openalLib.isEmpty())
-        options << QStringLiteral("-Dorg.lwjgl.openal.libname=%1").arg(layer.openalLib);
+        options << QStringLiteral("-Dorg.lwjgl.openal.libname=%1").arg(sonameOf(layer.openalLib));
     return options;
 }
 
@@ -635,3 +658,5 @@ bool injectChar(uint codepoint)
 #endif  // Q_OS_ANDROID
 
 } // namespace AndroidGraphicsLayer
+
+

@@ -6,6 +6,7 @@
  */
 
 #include "ForumPluginListPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -470,6 +471,8 @@ void ForumPluginListPage::renderLoaded()
             btnLayout->addWidget(openThreadButton);
         }
         rowLayout->addLayout(btnLayout);
+
+        CardHoverReveal::attach(card);
 
         m_listLayout->addWidget(card);
     }

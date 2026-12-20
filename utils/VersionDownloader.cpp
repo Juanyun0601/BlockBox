@@ -28,6 +28,7 @@
 #include "net/HttpMetaCache.h"
 
 #include <QStandardPaths>
+#include <algorithm>
 #include <functional>
 #include <memory>
 
@@ -37,48 +38,294 @@
 
 namespace {
 
-// 官方地址 ↔ BMCLAPI 镜像地址互转。只处理原版下载会遇到的几类主机，
-// 避免误改写其它 URL（例如社区资源地址）。
-QString bmclMirrorUrl(const QString &url)
+const QString kOfficialManifestUrl =
+    QStringLiteral("https://launchermeta.mojang.com/mc/game/version_manifest_v2.json");
+const QString kStarcloudMirrorRoot = QStringLiteral("starcloud.cn-nb1.rains3.com/mc");
+
+// 只改写 Mojang 的原版下载域名；Modrinth / CurseForge / Fabric 等第三方地址原样放行
+bool takeUrlPrefix(const QString &url, const QString &prefix, QString *rest = nullptr)
 {
-    QString mirror = url;
-    mirror.replace(QStringLiteral("https://launchermeta.mojang.com"),
-                   QStringLiteral("https://bmclapi2.bangbang93.com"));
-    mirror.replace(QStringLiteral("https://piston-meta.mojang.com"),
-                   QStringLiteral("https://bmclapi2.bangbang93.com"));
-    mirror.replace(QStringLiteral("https://piston-data.mojang.com/v1/objects"),
-                   QStringLiteral("https://bmclapi2.bangbang93.com/v1/objects"));
-    mirror.replace(QStringLiteral("https://launcher.mojang.com/v1/objects"),
-                   QStringLiteral("https://bmclapi2.bangbang93.com/v1/objects"));
-    mirror.replace(QStringLiteral("https://libraries.minecraft.net"),
-                   QStringLiteral("https://bmclapi2.bangbang93.com/maven"));
-    mirror.replace(QStringLiteral("https://resources.download.minecraft.net"),
-                   QStringLiteral("https://bmclapi2.bangbang93.com/assets"));
-    return mirror;
+    if (!url.startsWith(prefix, Qt::CaseInsensitive))
+        return false;
+    if (rest)
+        *rest = url.mid(prefix.length());
+    return true;
 }
 
+QString normalizeMirrorRoot(const QString &raw)
+{
+    QString value = raw.trimmed();
+    if (value.isEmpty())
+        return QString();
+    if (value.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
+        value = value.mid(8);
+    else if (value.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive))
+        value = value.mid(7);
+    value = value.trimmed();
+    while (value.startsWith(QLatin1Char('/')))
+        value.remove(0, 1);
+    while (value.endsWith(QLatin1Char('/')))
+        value.chop(1);
+    return value;
+}
+
+QString customMirrorRoot()
+{
+    return normalizeMirrorRoot(
+        SettingsManager::instance()->getProperty(QStringLiteral("download/customMirrorUrl")).toString());
+}
+
+// BMCLAPI / RainYun / Starcloud / 自定义镜像布局：meta 与 data 路径不变，只换主机；
+// assets 走 /assets，库走 /maven。
+QString rewriteRoot(const QString &url, const QString &mirror)
+{
+    if (mirror.isEmpty())
+        return url;
+    const QStringList metaHosts = {
+        QStringLiteral("piston-meta.mojang.com"),
+        QStringLiteral("piston-data.mojang.com"),
+        QStringLiteral("launchermeta.mojang.com"),
+        QStringLiteral("launcher.mojang.com"),
+    };
+    for (const QString &host : metaHosts) {
+        QString rest;
+        if (takeUrlPrefix(url, QStringLiteral("https://") + host, &rest))
+            return QStringLiteral("https://") + mirror + rest;
+    }
+    QString rest;
+    if (takeUrlPrefix(url, QStringLiteral("https://resources.download.minecraft.net"), &rest))
+        return QStringLiteral("https://") + mirror + QStringLiteral("/assets") + rest;
+    if (takeUrlPrefix(url, QStringLiteral("https://libraries.minecraft.net"), &rest)
+        || takeUrlPrefix(url, QStringLiteral("https://libraries.mojang.com"), &rest))
+        return QStringLiteral("https://") + mirror + QStringLiteral("/maven") + rest;
+    return url;
+}
+
+// 上海交大镜像：meta/data 路径不变，资源走 /assets，库走 /libraries（不是 /maven）
+QString rewriteSjtu(const QString &url)
+{
+    const QString root = QStringLiteral("mirror.sjtu.edu.cn/minecraft");
+    const QStringList metaHosts = {
+        QStringLiteral("piston-meta.mojang.com"),
+        QStringLiteral("piston-data.mojang.com"),
+        QStringLiteral("launchermeta.mojang.com"),
+        QStringLiteral("launcher.mojang.com"),
+    };
+    for (const QString &host : metaHosts) {
+        QString rest;
+        if (takeUrlPrefix(url, QStringLiteral("https://") + host, &rest))
+            return QStringLiteral("https://") + root + rest;
+    }
+    QString rest;
+    if (takeUrlPrefix(url, QStringLiteral("https://resources.download.minecraft.net"), &rest))
+        return QStringLiteral("https://") + root + QStringLiteral("/assets") + rest;
+    if (takeUrlPrefix(url, QStringLiteral("https://libraries.minecraft.net"), &rest)
+        || takeUrlPrefix(url, QStringLiteral("https://libraries.mojang.com"), &rest))
+        return QStringLiteral("https://") + root + QStringLiteral("/libraries") + rest;
+    return url;
+}
+
+// FastMinecraftMirror：按服务拆到独立子域
+QString rewriteFastmirror(const QString &url)
+{
+    const QList<QPair<QString, QString>> hosts = {
+        {QStringLiteral("piston-meta.mojang.com"), QStringLiteral("launchermeta.fastmcmirror.org")},
+        {QStringLiteral("launchermeta.mojang.com"), QStringLiteral("launchermeta.fastmcmirror.org")},
+        {QStringLiteral("piston-data.mojang.com"), QStringLiteral("launcher.fastmcmirror.org")},
+        {QStringLiteral("launcher.mojang.com"), QStringLiteral("launcher.fastmcmirror.org")},
+    };
+    for (const auto &entry : hosts) {
+        QString rest;
+        if (takeUrlPrefix(url, QStringLiteral("https://") + entry.first, &rest))
+            return QStringLiteral("https://") + entry.second + rest;
+    }
+    QString rest;
+    if (takeUrlPrefix(url, QStringLiteral("https://resources.download.minecraft.net"), &rest))
+        return QStringLiteral("https://resources.fastmcmirror.org") + rest;
+    if (takeUrlPrefix(url, QStringLiteral("https://libraries.minecraft.net"), &rest)
+        || takeUrlPrefix(url, QStringLiteral("https://libraries.mojang.com"), &rest))
+        return QStringLiteral("https://libraries.fastmcmirror.org") + rest;
+    return url;
+}
+
+// 把已知镜像地址还原为官方地址，便于在切换源 / 自动多源时重新改写
 QString officialMirrorUrl(const QString &url)
 {
     QString official = url;
-    official.replace(QStringLiteral("https://bmclapi2.bangbang93.com/maven"),
-                     QStringLiteral("https://libraries.minecraft.net"));
-    official.replace(QStringLiteral("https://bmclapi2.bangbang93.com/assets"),
-                     QStringLiteral("https://resources.download.minecraft.net"));
-    official.replace(QStringLiteral("https://bmclapi2.bangbang93.com/v1/objects"),
-                     QStringLiteral("https://piston-data.mojang.com/v1/objects"));
-    official.replace(QStringLiteral("https://bmclapi2.bangbang93.com"),
-                     QStringLiteral("https://launchermeta.mojang.com"));
+    // 按路径更具体的先处理（资源 / 库 / 客户端），最后再处理镜像根
+    const QStringList roots = {
+        QStringLiteral("bmclapi2.bangbang93.com"),
+        QStringLiteral("mirrors.rainyun.com"),
+        QStringLiteral("mirror.sjtu.edu.cn/minecraft"),
+        QStringLiteral("starcloud.cn-nb1.rains3.com/mc"),
+    };
+    for (const QString &root : roots) {
+        const QString base = QStringLiteral("https://") + root;
+        if (takeUrlPrefix(official, base + QStringLiteral("/libraries"))) {
+            official.replace(base + QStringLiteral("/libraries"),
+                             QStringLiteral("https://libraries.minecraft.net"));
+        } else if (takeUrlPrefix(official, base + QStringLiteral("/maven"))) {
+            official.replace(base + QStringLiteral("/maven"),
+                             QStringLiteral("https://libraries.minecraft.net"));
+        } else if (takeUrlPrefix(official, base + QStringLiteral("/assets"))) {
+            official.replace(base + QStringLiteral("/assets"),
+                             QStringLiteral("https://resources.download.minecraft.net"));
+        } else if (takeUrlPrefix(official, base + QStringLiteral("/v1/objects"))) {
+            official.replace(base + QStringLiteral("/v1/objects"),
+                             QStringLiteral("https://piston-data.mojang.com/v1/objects"));
+        } else if (takeUrlPrefix(official, base)) {
+            official.replace(base, QStringLiteral("https://launchermeta.mojang.com"));
+        }
+    }
+
+    const QStringList fastmirrorHosts = {
+        QStringLiteral("launchermeta.fastmcmirror.org"),
+        QStringLiteral("launcher.fastmcmirror.org"),
+        QStringLiteral("resources.fastmcmirror.org"),
+        QStringLiteral("libraries.fastmcmirror.org"),
+    };
+    for (const QString &host : fastmirrorHosts) {
+        const QString base = QStringLiteral("https://") + host;
+        if (host == QLatin1String("launchermeta.fastmcmirror.org")) {
+            if (takeUrlPrefix(official, base))
+                official.replace(base, QStringLiteral("https://launchermeta.mojang.com"));
+        } else if (host == QLatin1String("launcher.fastmcmirror.org")) {
+            if (takeUrlPrefix(official, base))
+                official.replace(base, QStringLiteral("https://piston-data.mojang.com"));
+        } else if (host == QLatin1String("resources.fastmcmirror.org")) {
+            if (takeUrlPrefix(official, base))
+                official.replace(base, QStringLiteral("https://resources.download.minecraft.net"));
+        } else if (host == QLatin1String("libraries.fastmcmirror.org")) {
+            if (takeUrlPrefix(official, base))
+                official.replace(base, QStringLiteral("https://libraries.minecraft.net"));
+        }
+    }
+
+    const QString customRoot = customMirrorRoot();
+    if (!customRoot.isEmpty()) {
+        const QString base = QStringLiteral("https://") + customRoot;
+        if (takeUrlPrefix(official, base + QStringLiteral("/libraries"))) {
+            official.replace(base + QStringLiteral("/libraries"),
+                             QStringLiteral("https://libraries.minecraft.net"));
+        } else if (takeUrlPrefix(official, base + QStringLiteral("/maven"))) {
+            official.replace(base + QStringLiteral("/maven"),
+                             QStringLiteral("https://libraries.minecraft.net"));
+        } else if (takeUrlPrefix(official, base + QStringLiteral("/assets"))) {
+            official.replace(base + QStringLiteral("/assets"),
+                             QStringLiteral("https://resources.download.minecraft.net"));
+        } else if (takeUrlPrefix(official, base + QStringLiteral("/v1/objects"))) {
+            official.replace(base + QStringLiteral("/v1/objects"),
+                             QStringLiteral("https://piston-data.mojang.com/v1/objects"));
+        } else if (takeUrlPrefix(official, base)) {
+            official.replace(base, QStringLiteral("https://launchermeta.mojang.com"));
+        }
+    }
     return official;
 }
 
+/// 把官方地址改写成指定下载源的地址；该源没有对应路径时原样返回
+QString downloadUrlForSource(const QString &url, VersionDownloader::DownloadSource source)
+{
+    if (url.isEmpty())
+        return url;
+    const QString official = officialMirrorUrl(url);
+    switch (source) {
+    case VersionDownloader::Official:
+        return official;
+    case VersionDownloader::BMCL:
+        return rewriteRoot(official, QStringLiteral("bmclapi2.bangbang93.com"));
+    case VersionDownloader::Fastmirror:
+        return rewriteFastmirror(official);
+    case VersionDownloader::Sjtu:
+        return rewriteSjtu(official);
+    case VersionDownloader::Starcloud:
+        return rewriteRoot(official, kStarcloudMirrorRoot);
+    case VersionDownloader::Custom: {
+        const QString root = customMirrorRoot();
+        return root.isEmpty() ? official : rewriteRoot(official, root);
+    }
+    case VersionDownloader::Rainyun:
+        return rewriteRoot(official, QStringLiteral("mirrors.rainyun.com"));
+    case VersionDownloader::Auto:
+        return official;
+    }
+    return official;
+}
+
+QStringList candidateUrlsFor(const QString &url,
+                             const QList<VersionDownloader::DownloadSource> &order)
+{
+    QStringList candidates;
+    if (url.isEmpty())
+        return candidates;
+    for (VersionDownloader::DownloadSource source : order) {
+        const QString candidate = downloadUrlForSource(url, source);
+        if (!candidate.isEmpty() && !candidates.contains(candidate))
+            candidates << candidate;
+    }
+    if (candidates.isEmpty())
+        candidates << officialMirrorUrl(url);
+    return candidates;
+}
+
+/// 自动（多源聚合）的默认候选顺序：Fastmirror → Starcloud → 自定义 → BMCLAPI → 官方
+QList<VersionDownloader::DownloadSource> defaultAutoSourceOrder()
+{
+    QList<VersionDownloader::DownloadSource> order;
+    order << VersionDownloader::Fastmirror;
+    order << VersionDownloader::Starcloud;
+    if (!customMirrorRoot().isEmpty())
+        order << VersionDownloader::Custom;
+    order << VersionDownloader::BMCL;
+    order << VersionDownloader::Official;
+    return order;
+}
+
+QString sourceDisplayName(VersionDownloader::DownloadSource source)
+{
+    switch (source) {
+    case VersionDownloader::BMCL:
+        return QCoreApplication::translate("VersionDownloader", "BMCLAPI");
+    case VersionDownloader::Fastmirror:
+        return QCoreApplication::translate("VersionDownloader", "FastMinecraftMirror");
+    case VersionDownloader::Sjtu:
+        return QCoreApplication::translate("VersionDownloader", "上海交大镜像");
+    case VersionDownloader::Starcloud:
+        return QCoreApplication::translate("VersionDownloader", "Starcloud 加速");
+    case VersionDownloader::Custom:
+        return QCoreApplication::translate("VersionDownloader", "自定义镜像");
+    case VersionDownloader::Rainyun:
+        return QCoreApplication::translate("VersionDownloader", "RainYun");
+    case VersionDownloader::Auto:
+        return QCoreApplication::translate("VersionDownloader", "自动（多源聚合）");
+    case VersionDownloader::Official:
+        break;
+    }
+    return QCoreApplication::translate("VersionDownloader", "仅官方");
+}
+
 } // namespace
+
+VersionDownloader::DownloadSource VersionDownloader::fromSetting(int settingSource)
+{
+    switch (static_cast<::DownloadSource>(settingSource)) {
+    case ::DownloadSource::BMCL:       return BMCL;
+    case ::DownloadSource::Auto:       return Auto;
+    case ::DownloadSource::Fastmirror: return Fastmirror;
+    case ::DownloadSource::Sjtu:       return Sjtu;
+    case ::DownloadSource::Starcloud:  return Starcloud;
+    case ::DownloadSource::Custom:     return Custom;
+    case ::DownloadSource::Rainyun:    return Rainyun;
+    case ::DownloadSource::Official:   break;
+    }
+    return Official;
+}
 
 VersionDownloader* VersionDownloader::m_instance = nullptr;
 static QMutex s_vdInstanceMutex;
 
 VersionDownloader::VersionDownloader()
     : m_downloadSource(Official)
-    , m_effectiveSource(Official)
     , m_currentPhase(DownloadPhase::Idle)
     , m_isDownloading(false)
     , m_isPaused(false)
@@ -130,6 +377,7 @@ void VersionDownloader::downloadVanillaTo(const QString &versionId, const QStrin
     }
 
     m_currentVersionId = versionId;
+    ++m_taskGeneration;
     // 修改现有实例时，直接以既有实例目录为目标，实例目录与名称保持不变
     m_currentInstancePath = targetInstancePath;
     // 新任务开始：使上一个任务遗留的在途复用扫描结果作废
@@ -170,68 +418,83 @@ void VersionDownloader::downloadVanillaTo(const QString &versionId, const QStrin
     emit statusChanged(QString("开始下载 Minecraft %1...").arg(versionId));
     updateTaskStatus(tr("开始下载"));
 
-    // 先探测官方 CDN：国内网络常见的不是“连不上立刻报错”，而是一直挂到
-    // 超时；如果每个文件都先等官方超时再换镜像，安装会看起来卡在 0%/几十%。
-    // 探测失败时整条任务改用 BMCL 镜像，后续文件不再逐个等官方超时。
-    m_effectiveSource = m_downloadSource;
-    if (m_effectiveSource == Official)
+    // 构造本次任务的候选源顺序：手动选源时只用该源；自动（多源聚合）时
+    // 先测速排序，再把多个源作为同一文件的回退候选逐个尝试。
+    m_sourceOrder.clear();
+    if (m_downloadSource == Auto)
     {
-        emit statusChanged(tr("正在检测官方下载源..."));
-        probeOfficialCdn([this]() { fetchManifest(); });
+        m_sourceOrder = defaultAutoSourceOrder();
+        emit statusChanged(tr("正在自动调度下载源（多源聚合测速中）..."));
+        probeAutoDownloadSource([this]() { fetchManifest(); });
     }
     else
     {
+        m_sourceOrder << m_downloadSource;
         fetchManifest();
     }
 }
 
-void VersionDownloader::probeOfficialCdn(std::function<void()> onReady)
+void VersionDownloader::probeAutoDownloadSource(std::function<void()> onReady)
 {
     struct ProbeState {
-        int pending = 2;
-        bool failed = false;
-        bool finished = false;
+        int pending = 0;
+        QHash<int, qint64> latencyMs;
+        QList<DownloadSource> order;
     };
-    auto state = std::make_shared<ProbeState>();
+    auto state = QSharedPointer<ProbeState>::create();
+    const int taskGeneration = m_taskGeneration;
+    state->order = m_sourceOrder;
+    state->pending = state->order.size();
 
-    auto finish = [this, state, onReady]() {
-        if (state->finished)
-            return;
-        state->finished = true;
-        if (!m_isDownloading || m_isPaused)
-            return;
-        if (state->failed)
-        {
-            m_effectiveSource = BMCL;
-            emit statusChanged(tr("官方下载源不可用，已自动改用 BMCL 镜像"));
-            updateTaskStatus(tr("改用 BMCL 镜像下载"));
-        }
-        onReady();
-    };
-
-    // 只探测大文件 CDN 是否可连通：只要服务器有任何 HTTP 响应就算通，
-    // 404/403 不代表网络不通；连接超时/拒绝/域名解析失败才算不可用
-    auto probe = [this, state, finish](const QUrl &url) {
-        QNetworkRequest request(url);
+    for (DownloadSource source : state->order) {
+        QString probeUrl = downloadUrlForSource(kOfficialManifestUrl, source);
+        if (probeUrl.isEmpty())
+            probeUrl = kOfficialManifestUrl;
+        QNetworkRequest request{QUrl(probeUrl)};
         request.setTransferTimeout(4000);
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
         QNetworkReply *reply = Net::networkAccessManager()->head(request);
-        // 探测请求不放进 m_activeReplies：取消下载时让它在 4 秒超时后自行收尾，
-        // 避免和 abortAllActiveReplies 的 deleteLater 重复释放
-        connect(reply, &QNetworkReply::finished, this, [this, reply, state, finish]() {
-            reply->deleteLater();
-            if (!reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid()
-                && reply->error() != QNetworkReply::NoError)
-            {
-                state->failed = true;
-            }
-            --state->pending;
-            if (state->pending <= 0)
-                finish();
-        });
-    };
+        auto timer = QSharedPointer<QElapsedTimer>::create();
+        timer->start();
 
-    probe(QUrl(QStringLiteral("https://piston-data.mojang.com/")));
-    probe(QUrl(QStringLiteral("https://resources.download.minecraft.net/")));
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, state, source, timer, onReady, taskGeneration]() {
+            reply->deleteLater();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (status >= 200 && status < 400 && reply->error() == QNetworkReply::NoError)
+                state->latencyMs.insert(static_cast<int>(source), qMax<qint64>(1, timer->elapsed()));
+
+            if (--state->pending > 0)
+                return;
+            if (taskGeneration != m_taskGeneration || !m_isDownloading || m_isPaused)
+                return;
+
+            QList<DownloadSource> ordered = state->order;
+            std::stable_sort(ordered.begin(), ordered.end(),
+                             [&state](DownloadSource a, DownloadSource b) {
+                const int ka = static_cast<int>(a);
+                const int kb = static_cast<int>(b);
+                const bool okA = state->latencyMs.contains(ka);
+                const bool okB = state->latencyMs.contains(kb);
+                if (okA != okB)
+                    return okA;
+                if (okA && state->latencyMs.value(ka) != state->latencyMs.value(kb))
+                    return state->latencyMs.value(ka) < state->latencyMs.value(kb);
+                return false;
+            });
+            m_sourceOrder = ordered;
+
+            QStringList names;
+            for (DownloadSource source : m_sourceOrder)
+                names << sourceDisplayName(source);
+            emit statusChanged(tr("自动（多源聚合）：将依次尝试 %1").arg(names.join(QStringLiteral("、"))));
+            updateTaskStatus(tr("自动（多源聚合）：正在按测速顺序下载"));
+            onReady();
+        });
+    }
+
+    if (state->pending == 0)
+        onReady();
 }
 
 void VersionDownloader::cancelDownload()
@@ -449,16 +712,9 @@ void VersionDownloader::fetchManifest()
     emit statusChanged(tr("正在获取版本清单..."));
     updateTaskStatus(tr("正在获取版本清单"));
 
-    // 双源：当前设置的源优先，另一个作回退（MultiMC 语义：候选列表逐个尝试）
-    const QString officialUrl =
-        QStringLiteral("https://launchermeta.mojang.com/mc/game/version_manifest_v2.json");
-    const QString bmclUrl =
-        QStringLiteral("https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json");
-    QStringList urls;
-    if (m_effectiveSource == BMCL)
-        urls << bmclUrl << officialUrl;
-    else
-        urls << officialUrl << bmclUrl;
+    // 按本次候选源顺序聚合所有可用下载地址（手动选源时只有单源，
+    // 自动（多源聚合）时会包含多个镜像并带官方兜底）。
+    const QStringList urls = candidateUrlsFor(kOfficialManifestUrl, m_sourceOrder);
 
     fetchJsonCached(urls, QStringLiteral("version_manifest_v2.json"),
         [this](bool ok, const QByteArray &data) {
@@ -516,18 +772,7 @@ void VersionDownloader::fetchVersionJson()
     updateTaskStatus(tr("正在获取版本详情"));
 
     QString versionUrl = cache->getVersionUrl(m_currentVersionId);
-    QString bmclUrl = versionUrl;
-    bmclUrl.replace(QStringLiteral("https://launchermeta.mojang.com"),
-                    QStringLiteral("https://bmclapi2.bangbang93.com"));
-    bmclUrl.replace(QStringLiteral("https://piston-meta.mojang.com"),
-                    QStringLiteral("https://bmclapi2.bangbang93.com"));
-
-    QStringList urls;
-    if (m_effectiveSource == BMCL)
-        urls << bmclUrl << versionUrl;
-    else
-        urls << versionUrl << bmclUrl;
-    urls.removeDuplicates();
+    const QStringList urls = candidateUrlsFor(versionUrl, m_sourceOrder);
 
     fetchJsonCached(urls, QStringLiteral("versions/") + m_currentVersionId
                         + QStringLiteral(".json"),
@@ -633,16 +878,9 @@ void VersionDownloader::downloadClientJarFromNetwork()
         return;
     }
 
-    // 无论首选源是官方还是 BMCL，都登记另一个源作为兜底：
-    // 国内网络经常能打开清单/版本 JSON，却连不上 piston-data / libraries /
-    // resources 这几个 CDN，此时只有清单有回退、客户端 JAR 没有回退，
-    // 安装会停在 0% 或依赖库阶段报「下载失败」。
-    m_clientJarFallbackUrl.clear();
-    const QString clientMirror = (m_effectiveSource == BMCL)
-        ? officialMirrorUrl(clientUrl)
-        : bmclMirrorUrl(clientUrl);
-    if (!clientMirror.isEmpty() && clientMirror != clientUrl)
-        m_clientJarFallbackUrl = clientMirror;
+    // 自动（多源聚合）时把各个镜像地址一并交给下载层作为候选，
+    // 手动选源时只保留选中源；不再额外混入其它镜像。
+    const QStringList clientUrls = candidateUrlsFor(clientUrl, m_sourceOrder);
     m_clientJarSha1.clear();
     if (m_currentVersionManifest.contains("downloads"))
     {
@@ -656,9 +894,8 @@ void VersionDownloader::downloadClientJarFromNetwork()
     emit statusChanged(tr("正在下载客户端 JAR 文件..."));
 
     // MultiMC net 层传输：Download + FileSink + SHA1 校验，
-    // BMCL 源携带官方地址作回退，无需再分段
-    downloadSingleFile(clientUrl, clientJarPath, m_clientJarSize, m_clientJarSha1,
-                       m_clientJarFallbackUrl, true);
+    // 自动（多源聚合）时携带多个候选地址依次回退
+    downloadSingleFile(clientUrls, clientJarPath, m_clientJarSize, m_clientJarSha1, true);
 }
 
 void VersionDownloader::startClientJarReuseScan(const QString &clientJarPath, qint64 clientSize,
@@ -719,23 +956,24 @@ void VersionDownloader::proceedAfterClientJar()
 // ── 文件传输：MultiMC net 层（Download + FileSink + ChecksumValidator）──
 // 传输、重试（含退避）、镜像回退、完整性校验全部由 Download/NetJob 负责；
 // 这里只负责并发槽位记账、字节进度聚合与阶段推进
-void VersionDownloader::downloadSingleFile(const QString &url, const QString &filePath,
+void VersionDownloader::downloadSingleFile(const QStringList &urls, const QString &filePath,
                                            qint64 fileSize, const QString &expectedHash,
-                                           const QString &fallbackUrl, bool isClientJar)
+                                           bool isClientJar)
 {
-    if (m_isPaused || !m_isDownloading) return;
+    if (m_isPaused || !m_isDownloading || urls.isEmpty()) return;
 
     NetFileParams params;
-    params.url = url;
     params.filePath = filePath;
     params.fileSize = fileSize;
     params.expectedHash = expectedHash;
-    params.fallbackUrl = fallbackUrl;
+    params.urls = urls;
     params.isClientJar = isClientJar;
 
-    auto dl = Net::Download::makeFile(QUrl(url), filePath);
-    if (!fallbackUrl.isEmpty() && fallbackUrl != url)
-        dl->addUrlFallback(QUrl(fallbackUrl));
+    auto dl = Net::Download::makeFile(QUrl(urls.first()), filePath);
+    for (int i = 1; i < urls.size(); ++i) {
+        if (!urls.at(i).isEmpty() && urls.at(i) != urls.first())
+            dl->addUrlFallback(QUrl(urls.at(i)));
+    }
     if (!expectedHash.isEmpty())
     {
         dl->addValidator(new Net::ChecksumValidator(
@@ -797,16 +1035,9 @@ void VersionDownloader::downloadLogConfigs()
 
     // 该文件不在 calculateTotalSize 的估算里，计入总量避免进度越界
     m_totalBytes += clientLogSize;
-    // 日志配置同样双源：首选源失败后换另一个镜像，失败也不阻塞安装
-    QString logPrimary = clientLogUrl;
-    QString logFallback = bmclMirrorUrl(clientLogUrl);
-    if (m_effectiveSource == BMCL)
-    {
-        logPrimary = logFallback;
-        logFallback = clientLogUrl;
-    }
-    downloadSingleFile(logPrimary, logConfigPath, clientLogSize, clientLogSha1,
-                       logFallback, false);
+    // 日志配置同样跟随候选源顺序（自动时聚合多源）；失败不阻塞安装
+    const QStringList logUrls = candidateUrlsFor(clientLogUrl, m_sourceOrder);
+    downloadSingleFile(logUrls, logConfigPath, clientLogSize, clientLogSha1, false);
 }
 
 void VersionDownloader::onNetFileSucceeded(const NetFileParams &params)
@@ -864,8 +1095,10 @@ void VersionDownloader::startPhaseJob(const QList<PendingDownload> &files, Downl
     for (const PendingDownload &dl : files)
     {
         auto dlAction = Net::Download::makeFile(QUrl(dl.url), dl.filePath);
-        if (!dl.fallbackUrl.isEmpty() && dl.fallbackUrl != dl.url)
-            dlAction->addUrlFallback(QUrl(dl.fallbackUrl));
+        for (const QString &fallback : dl.fallbackUrls) {
+            if (!fallback.isEmpty() && fallback != dl.url)
+                dlAction->addUrlFallback(QUrl(fallback));
+        }
         if (!dl.expectedHash.isEmpty())
         {
             dlAction->addValidator(new Net::ChecksumValidator(
@@ -1026,20 +1259,11 @@ void VersionDownloader::startLibrariesDownload()
                     dl.fileSize = artifact["size"].toVariant().toLongLong();
                     dl.expectedHash = artifact["sha1"].toString();
 
-                    // 首选源失败后自动换另一个源：BMCL 镜像后端可能单个故障，
-                    // 官方 CDN 在国内也可能连不上，两边互为兜底
-                    const QString libraryMirror = bmclMirrorUrl(dl.url);
-                    if (!libraryMirror.isEmpty() && libraryMirror != dl.url)
-                    {
-                        if (m_effectiveSource == BMCL)
-                        {
-                            dl.fallbackUrl = dl.url;
-                            dl.url = libraryMirror;
-                        }
-                        else
-                        {
-                            dl.fallbackUrl = libraryMirror;
-                        }
+                    // 自动（多源聚合）时把各镜像地址都作为候选；手动选源时只有该源
+                    const QStringList candidates = candidateUrlsFor(dl.url, m_sourceOrder);
+                    if (!candidates.isEmpty()) {
+                        dl.url = candidates.first();
+                        dl.fallbackUrls = candidates.mid(1);
                     }
 
                     all.append(dl);
@@ -1167,18 +1391,7 @@ void VersionDownloader::fetchAssetIndex()
     updateTaskStatus(tr("正在获取资源索引"));
 
     QString assetUrl = assetIndex["url"].toString();
-    QString bmclUrl = assetUrl;
-    bmclUrl.replace(QStringLiteral("https://launchermeta.mojang.com"),
-                    QStringLiteral("https://bmclapi2.bangbang93.com"));
-    bmclUrl.replace(QStringLiteral("https://piston-meta.mojang.com"),
-                    QStringLiteral("https://bmclapi2.bangbang93.com"));
-
-    QStringList urls;
-    if (m_effectiveSource == BMCL)
-        urls << bmclUrl << assetUrl;
-    else
-        urls << assetUrl << bmclUrl;
-    urls.removeDuplicates();
+    const QStringList urls = candidateUrlsFor(assetUrl, m_sourceOrder);
 
     fetchJsonCached(urls, QStringLiteral("asset_indexes/") + assetId
                         + QStringLiteral(".json"),
@@ -1247,19 +1460,10 @@ void VersionDownloader::startAssetsFromIndex(const QJsonObject &objects, const Q
         PendingDownload dl;
         const QString officialAssetUrl =
             QString("https://resources.download.minecraft.net/%1/%2").arg(hashPrefix, hash);
-        const QString bmclAssetUrl =
-            QString("https://bmclapi2.bangbang93.com/assets/%1/%2").arg(hashPrefix, hash);
-        if (m_effectiveSource == BMCL)
-        {
-            // 官方 CDN 与 BMCL 互为主备：镜像后端可能单个故障，官方 CDN 也可能被网络阻断
-            dl.url = bmclAssetUrl;
-            dl.fallbackUrl = officialAssetUrl;
-        }
-        else
-        {
-            dl.url = officialAssetUrl;
-            dl.fallbackUrl = bmclAssetUrl;
-        }
+        // 自动（多源聚合）时各镜像地址一并作为候选；手动选源时只用选中源
+        const QStringList candidates = candidateUrlsFor(officialAssetUrl, m_sourceOrder);
+        dl.url = candidates.isEmpty() ? officialAssetUrl : candidates.first();
+        dl.fallbackUrls = candidates.mid(1);
         dl.filePath = assetsPath + "/objects/" + hashPrefix + "/" + hash;
         dl.fileSize = asset["size"].toVariant().toLongLong();
         dl.expectedHash = hash;
@@ -1418,13 +1622,7 @@ QString VersionDownloader::getClientDownloadUrl(const QJsonObject &versionManife
     QJsonObject client = downloads["client"].toObject();
     QString url = client["url"].toString();
 
-    if (m_effectiveSource == BMCL)
-    {
-        // BMCLAPI 的客户端镜像端点保留 /v1 路径段（/objects/<hash>/client.jar 会 429）
-        url.replace("https://launcher.mojang.com/v1/objects", "https://bmclapi2.bangbang93.com/v1/objects");
-        url.replace("https://piston-data.mojang.com/v1/objects", "https://bmclapi2.bangbang93.com/v1/objects");
-    }
-
+    // 返回官方原始地址，由调用方按当前下载源决定主线路与回退线路
     return url;
 }
 

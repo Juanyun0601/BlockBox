@@ -5,7 +5,7 @@
  * @date   2026-11-14
  *
  * 从账户管理页资料卡进入（和账户页同一个顶层页面，返回键回到账户总览）。
- * 「作品」= 自己在论坛发布的主题：普通帖与挂了插件包 / 投影文件的作品帖都算。
+ * 「作品」= 自己在论坛发布的主题：普通帖与挂了插件包 / 投影文件 / 资源版本的作品帖都算。
  * 进入时把作品一次拉齐（上限内），之后翻页 / 类型筛选 / 标题标签搜索都在本地完成，
  * 汇总卡的数字就是全部作品的真实统计。每行带数据与编辑 / 详情 / 删除操作，
  * 也可以点开作品详情做版本管理。
@@ -54,13 +54,14 @@ signals:
     void publishRequested();
 
 private:
-    /** 作品类型筛选（投影 = 挂了投影文件的作品帖） */
+    /** 作品类型筛选（投影 = 挂了投影文件的作品帖，资源 = 模组 / 资源包 / 光影包 / 数据包） */
     enum class WorkFilter
     {
         All = 0,
         Plugin = 1,
         Schematic = 2,
-        Plain = 3,
+        Resource = 3,
+        Plain = 4,
     };
 
     void buildUi();
@@ -120,7 +121,7 @@ private:
     QVector<ForumClaimInfo> m_claims;
     QLineEdit *m_searchEdit = nullptr;
     QWidget *m_filterRow = nullptr;          ///< 类型筛选胶囊行（未登录时隐藏）
-    QPushButton *m_filterChips[4] = {nullptr, nullptr, nullptr, nullptr};
+    QPushButton *m_filterChips[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
     /** 合集筛选下拉 + 我的合集清单 */
     QComboBox *m_collectionCombo = nullptr;
     QVector<ForumCollectionInfo> m_collections;

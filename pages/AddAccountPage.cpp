@@ -6,6 +6,7 @@
  */
 #include "AddAccountPage.h"
 #include "MicrosoftLoginDialog.h"
+#include "components/WebLoginWindow.h"
 
 #include <QComboBox>
 #include <QDesktopServices>
@@ -268,7 +269,7 @@ void AddAccountPage::buildUi()
     microsoftLayout->addWidget(heroTitle);
 
     auto *heroDesc = new QLabel(
-        tr("跳转浏览器完成授权，登录后自动同步正版皮肤、成就与联机身份。"), microsoftTab);
+        tr("在方块盒子的登录窗口里完成授权，登录后自动同步正版皮肤、成就与联机身份。"), microsoftTab);
     heroDesc->setObjectName(QStringLiteral("loginHeroDesc"));
     heroDesc->setAlignment(Qt::AlignCenter);
     heroDesc->setWordWrap(true);
@@ -329,15 +330,14 @@ void AddAccountPage::buildUi()
     microsoftLayout->addWidget(m_microsoftLoginBtn);
 
     connect(m_microsoftLoginBtn, &QPushButton::clicked, this, [=]() {
-        // Rust 版：正版账号由 Horizon 官方启动器的设备码登录完成，不经过这里那条
-        // 尚未开放的微软 OAuth，所以先分流出去
+        // Rust 版：正版账号由 Horizon 官方启动器的设备码登录完成，所以先分流出去
         if (m_rustMode)
         {
             startRustSignIn();
             return;
         }
 
-        // 登录 API 还没批下来：先统一提示，不进浏览器授权流程
+        // 兜底：登录入口若被临时关闭，这里统一提示
         if (MicrosoftLoginDialog::isLoginUnavailable())
         {
             m_microsoftStatus->setText(MicrosoftLoginDialog::loginUnavailableMessage());
@@ -354,7 +354,7 @@ void AddAccountPage::buildUi()
         auto *loginDialog = new MicrosoftLoginDialog(this);
         connect(loginDialog, &MicrosoftLoginDialog::loginSucceeded,
                 this, [=](const QString &username, const QString &accessToken,
-                          const QString &refreshToken) {
+                          const QString &refreshToken, const QString &uuid) {
                     m_microsoftLoginBtn->setEnabled(true);
                     m_microsoftLoginBtn->setText(microsoftBtnLabel);
                     m_microsoftProgress->setVisible(false);
@@ -364,7 +364,7 @@ void AddAccountPage::buildUi()
                     if (SettingsManager::instance())
                     {
                         SettingsManager::instance()->addMicrosoftAccount(
-                            username, accessToken, refreshToken, QString(), QString(), true);
+                            username, accessToken, refreshToken, uuid, QString(), true);
                         saved = SettingsManager::instance()->accountExists(username);
                     }
 
@@ -384,11 +384,13 @@ void AddAccountPage::buildUi()
                     emit accountAdded(username);
                 });
 
-        connect(loginDialog, &MicrosoftLoginDialog::loginFailed, this, [=]() {
+        connect(loginDialog, &MicrosoftLoginDialog::loginFailed, this, [=](const QString &errorMessage) {
             m_microsoftLoginBtn->setEnabled(true);
             m_microsoftLoginBtn->setText(microsoftBtnLabel);
             m_microsoftProgress->setVisible(false);
-            m_microsoftStatus->setText(tr("登录失败"));
+            m_microsoftStatus->setText(errorMessage.isEmpty()
+                                           ? tr("登录失败")
+                                           : tr("登录失败：%1").arg(errorMessage));
             loginDialog->deleteLater();
         });
 
@@ -787,9 +789,9 @@ void AddAccountPage::applyRustModeUi()
     {
         m_microsoftHeroDesc->setText(
             m_rustMode
-                ? tr("Rust 版的正版账号由 Horizon 官方启动器校验：点下面的按钮取得验证码，"
-                     "在浏览器里输一次，之后所有 Rust 版实例共用这个账号。")
-                : tr("跳转浏览器完成授权，登录后自动同步正版皮肤、成就与联机身份。"));
+                ? tr("Rust 版的正版账号由 Horizon 官方启动器校验：点下面的按钮，"
+                     "在方块盒子的登录窗口里完成一次微软登录，之后所有 Rust 版实例共用这个账号。")
+                : tr("在方块盒子的登录窗口里完成授权，登录后自动同步正版皮肤、成就与联机身份。"));
     }
 
     // Rust 版没有 Java 的皮肤 / 成就那套，标签条整条收起来
@@ -884,14 +886,45 @@ void AddAccountPage::onRustSignInCode(const QString &url, const QString &code)
 
     if (m_rustCodeLabel)
     {
-        m_rustCodeLabel->setText(tr("在浏览器打开 %1 ，输入验证码 %2").arg(url, code));
+        m_rustCodeLabel->setText(
+            tr("在方块盒子的登录窗口里完成微软账号登录即可（页面会自动带上验证码；"
+               "要手动输入时验证码是 %2，验证页 %1）。").arg(url, code));
         m_rustCodeLabel->show();
     }
     if (m_microsoftStatus)
-        m_microsoftStatus->setText(tr("正在等待你在浏览器里完成授权，完成后这里会自动继续。"));
+        m_microsoftStatus->setText(tr("正在等待你在登录窗口里完成授权，完成后这里会自动继续。"));
 
-    // 直接替用户打开一次浏览器，少一步复制粘贴
-    QDesktopServices::openUrl(QUrl(url));
+    if (isVisible())
+    {
+        if (!m_rustLoginWindow)
+        {
+            m_rustLoginWindow = new WebLoginWindow(this);
+            connect(m_rustLoginWindow, &WebLoginWindow::closed, this, [this]() {
+                // 用户自己关掉登录窗口＝取消这次登录
+                if (auto *session = HorizonSession::instance()) {
+                    if (session->isSigningIn())
+                        session->cancelSignIn();
+                }
+            });
+            connect(m_rustLoginWindow, &WebLoginWindow::failed, this,
+                    [this](const QString &) {
+                        // 内嵌登录页不可用（缺少 WebView2 / 被安全软件拦下等）：退回系统浏览器
+                        auto *session = HorizonSession::instance();
+                        if (!session || !session->isSigningIn())
+                            return;
+                        QDesktopServices::openUrl(QUrl(session->signInUrl()));
+                        if (m_microsoftStatus)
+                            m_microsoftStatus->setText(
+                                tr("内嵌登录页打不开，已改用系统浏览器；输入验证码 %1 完成登录。")
+                                    .arg(session->signInCode()));
+                    });
+        }
+        if (!m_rustLoginWindow->open(url, tr("登录微软账号（Rust 版）"), code))
+        {
+            // 当前平台没有内嵌浏览器：照旧用系统浏览器
+            QDesktopServices::openUrl(QUrl(url));
+        }
+    }
     updateColumnHeight();
 }
 
@@ -899,6 +932,10 @@ void AddAccountPage::onRustSignInFinished(bool ok, const QString &message)
 {
     if (!m_rustMode)
         return;
+
+    // 登录已有结果：程序关掉内嵌登录窗口（不发 closed，避免又去取消登录）
+    if (m_rustLoginWindow)
+        m_rustLoginWindow->close();
 
     if (m_microsoftProgress)
     {
@@ -925,7 +962,8 @@ void AddAccountPage::onRustSignInFinished(bool ok, const QString &message)
     {
         if (m_microsoftStatus)
             m_microsoftStatus->setText(
-                tr("登录成功：%1。切到微软正版角色时，Rust 版就用这个账号做正版校验。")
+                tr("登录成功：%1。到「账户管理 > 角色」点一下这个正版角色，"
+                   "Rust 版就用它做正版校验启动。")
                     .arg(name.isEmpty() ? tr("微软账号") : name));
         // 结果就写在按钮下面，不再另弹提示：Rust 版那一页也连着同一个信号，
         // 两边各弹一次会叠出两张一样的卡片

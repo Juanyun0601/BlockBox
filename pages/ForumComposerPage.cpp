@@ -102,10 +102,8 @@ const QStringList kAttachmentExtensions = {
 
 /** 资源分享板块：模组 / 资源包 / 光影包 / 数据包 固定发到这里 */
 constexpr auto kResourceShareBoardSlug = "resource-share";
-/** 服务端 maxResourceBytes：资源文件单个上限 300 MB */
-constexpr qint64 kMaxResourceBytes = 300 * 1024 * 1024;
 
-/** 四种方块盒子资源分类的展示名（资源文件卡片 / 发布按钮用） */
+/** 四种方块盒子资源分类的展示名（发布按钮用） */
 QString forumResourceKindName(const QString &slug)
 {
     if (slug == QLatin1String("mod"))
@@ -225,7 +223,7 @@ void ForumComposerPage::buildUi()
     m_resourceModeButton->setCheckable(true);
     m_resourceModeButton->setAutoExclusive(true);
     m_resourceModeButton->setCursor(Qt::PointingHandCursor);
-    m_resourceModeButton->setToolTip(tr("发资源：先选分类，再上传文件（目前有插件、投影）"));
+    m_resourceModeButton->setToolTip(tr("发资源：选好分类再填作品信息，版本文件发布后再上传"));
     modeLayout->addWidget(m_resourceModeButton, 1);
 
     m_tutorialModeButton = new QPushButton(tr("教程"), m_modeBar);
@@ -328,7 +326,8 @@ void ForumComposerPage::buildUi()
     kindRowLayout->addWidget(kindChipsHost);
 
     auto *kindHint = new QLabel(
-        tr("模组 / 资源包 / 光影包 / 数据包发到「资源分享」板块，和 Modrinth 一样填简介、分类、许可证与版本信息；"
+        tr("模组 / 资源包 / 光影包 / 数据包发到「资源分享」板块，填好简介、分类、许可证与图标即可发布，"
+           "版本文件可以在发布后到创作中心或资源详情页上传；"
            "插件帖发到「插件分享」板块、投影帖发到「投影分享」板块"),
         m_kindRow);
     kindHint->setObjectName(QStringLiteral("forumMuted"));
@@ -551,50 +550,7 @@ void ForumComposerPage::buildUi()
     m_schematicCard->setVisible(false);
     cardLayout->addWidget(m_schematicCard);
 
-    // ── 资源文件卡片（资源模式的模组 / 资源包 / 光影包 / 数据包才显示） ──
-    m_resourceFileCard = ForumKit::makeCard(formCard);
-    auto *resourceFileLayout = new QHBoxLayout(m_resourceFileCard);
-    resourceFileLayout->setContentsMargins(12, 10, 12, 10);
-    resourceFileLayout->setSpacing(10);
-    auto *resourceFileIcon = new QLabel(QStringLiteral("📦"), m_resourceFileCard);
-    resourceFileIcon->setFixedSize(40, 40);
-    resourceFileIcon->setAlignment(Qt::AlignCenter);
-    resourceFileIcon->setStyleSheet(QStringLiteral(
-        "background:@BG_MUTED@;border:1px solid @BORDER@;border-radius:8px;font-size:20px;"));
-    resourceFileLayout->addWidget(resourceFileIcon);
-    auto *resourceFileTextLayout = new QVBoxLayout();
-    resourceFileTextLayout->setSpacing(2);
-    m_resourceFileNameLabel = new QLabel(m_resourceFileCard);
-    m_resourceFileNameLabel->setObjectName(QStringLiteral("forumStatus"));
-    m_resourceFileNameLabel->setWordWrap(true);
-    resourceFileTextLayout->addWidget(m_resourceFileNameLabel);
-    m_resourceFileMetaLabel = new QLabel(m_resourceFileCard);
-    m_resourceFileMetaLabel->setObjectName(QStringLiteral("forumStatus"));
-    m_resourceFileMetaLabel->setWordWrap(true);
-    resourceFileTextLayout->addWidget(m_resourceFileMetaLabel);
-    m_resourceFileHintLabel = new QLabel(m_resourceFileCard);
-    m_resourceFileHintLabel->setObjectName(QStringLiteral("forumStatus"));
-    m_resourceFileHintLabel->setWordWrap(true);
-    resourceFileTextLayout->addWidget(m_resourceFileHintLabel);
-    resourceFileLayout->addLayout(resourceFileTextLayout, 1);
-    m_resourceFileRemoveButton = new QPushButton(tr("移除"), m_resourceFileCard);
-    m_resourceFileRemoveButton->setObjectName(QStringLiteral("forumGhostButton"));
-    m_resourceFileRemoveButton->setCursor(Qt::PointingHandCursor);
-    m_resourceFileRemoveButton->setFixedHeight(26);
-    connect(m_resourceFileRemoveButton, &QPushButton::clicked,
-            this, &ForumComposerPage::clearResourceFile);
-    resourceFileLayout->addWidget(m_resourceFileRemoveButton);
-    m_resourceFileAddButton = new QPushButton(tr("选择文件…"), m_resourceFileCard);
-    m_resourceFileAddButton->setObjectName(QStringLiteral("forumGhostButton"));
-    m_resourceFileAddButton->setCursor(Qt::PointingHandCursor);
-    m_resourceFileAddButton->setFixedHeight(26);
-    connect(m_resourceFileAddButton, &QPushButton::clicked,
-            this, &ForumComposerPage::pickResourceFile);
-    resourceFileLayout->addWidget(m_resourceFileAddButton);
-    m_resourceFileCard->setVisible(false);
-    cardLayout->addWidget(m_resourceFileCard);
-
-    // ── 资源信息卡片：字段与 Modrinth 的项目 + 版本对齐 ──
+    // ── 资源信息卡片：作品信息（版本文件与版本信息在发布后上传） ──
     m_resourceMetaCard = ForumKit::makeCard(formCard);
     auto *metaLayout = new QVBoxLayout(m_resourceMetaCard);
     metaLayout->setContentsMargins(12, 10, 12, 10);
@@ -622,46 +578,6 @@ void ForumComposerPage::buildUi()
     m_resourceLicenseEdit->setMaxLength(40);
     metaRow1->addWidget(m_resourceLicenseEdit, 1);
     metaLayout->addLayout(metaRow1);
-
-    auto *versionRow = new QHBoxLayout();
-    versionRow->setContentsMargins(0, 0, 0, 0);
-    versionRow->setSpacing(8);
-    m_resourceVersionEdit = new QLineEdit(m_resourceMetaCard);
-    m_resourceVersionEdit->setObjectName(QStringLiteral("forumField"));
-    m_resourceVersionEdit->setPlaceholderText(tr("版本号，如 1.2.0（必填）"));
-    m_resourceVersionEdit->setMaxLength(40);
-    versionRow->addWidget(m_resourceVersionEdit, 1);
-    m_resourceReleaseTypeCombo = new QComboBox(m_resourceMetaCard);
-    m_resourceReleaseTypeCombo->setObjectName(QStringLiteral("forumField"));
-    m_resourceReleaseTypeCombo->addItem(tr("正式版"), QStringLiteral("release"));
-    m_resourceReleaseTypeCombo->addItem(tr("测试版"), QStringLiteral("beta"));
-    m_resourceReleaseTypeCombo->addItem(tr("快照 / Alpha"), QStringLiteral("alpha"));
-    m_resourceReleaseTypeCombo->setFixedHeight(36);
-    versionRow->addWidget(m_resourceReleaseTypeCombo);
-    metaLayout->addLayout(versionRow);
-
-    m_resourceGameVersionsEdit = new QLineEdit(m_resourceMetaCard);
-    m_resourceGameVersionsEdit->setObjectName(QStringLiteral("forumField"));
-    m_resourceGameVersionsEdit->setPlaceholderText(
-        tr("支持的游戏版本，用逗号分隔，如：1.20.1, 1.21（可空 = 不限）"));
-    metaLayout->addWidget(m_resourceGameVersionsEdit);
-
-    m_resourceLoaderRow = new QWidget(m_resourceMetaCard);
-    m_resourceLoaderRow->setAttribute(Qt::WA_StyledBackground, false);
-    auto *loaderRow = new QHBoxLayout(m_resourceLoaderRow);
-    loaderRow->setContentsMargins(0, 0, 0, 0);
-    m_resourceLoadersEdit = new QLineEdit(m_resourceLoaderRow);
-    m_resourceLoadersEdit->setObjectName(QStringLiteral("forumField"));
-    m_resourceLoadersEdit->setPlaceholderText(
-        tr("支持的加载器，用逗号分隔，如：fabric, forge（可空 = 不限）"));
-    loaderRow->addWidget(m_resourceLoadersEdit, 1);
-    metaLayout->addWidget(m_resourceLoaderRow);
-
-    m_resourceChangelogEdit = new QPlainTextEdit(m_resourceMetaCard);
-    m_resourceChangelogEdit->setObjectName(QStringLiteral("forumField"));
-    m_resourceChangelogEdit->setPlaceholderText(tr("这个版本的更新日志（可空，支持 Markdown）"));
-    m_resourceChangelogEdit->setFixedHeight(72);
-    metaLayout->addWidget(m_resourceChangelogEdit);
 
     // 图标：列表卡片与详情页都用它，不传就用版块渐变占位
     m_resourceIconRow = new QWidget(m_resourceMetaCard);
@@ -697,7 +613,8 @@ void ForumComposerPage::buildUi()
     metaLayout->addWidget(m_resourceIconRow);
 
     auto *metaHint = new QLabel(
-        tr("发布后会出现在「资源分享」板块，游戏里的「资源」页切到「方块盒子」源就能搜到、一键下载"),
+        tr("发布后会出现在「资源分享」板块；版本文件和版本信息在发布后于创作中心或资源详情页上传，"
+           "之后有更新也可以在那里继续传新版本。游戏里的「资源」页切到「方块盒子」源就能搜到、一键下载"),
         m_resourceMetaCard);
     metaHint->setObjectName(QStringLiteral("forumMuted"));
     metaHint->setWordWrap(true);
@@ -1283,20 +1200,8 @@ void ForumComposerPage::applyMode()
         m_pluginCard->setVisible(resourceMode && pluginKind);
     if (m_schematicCard)
         m_schematicCard->setVisible(resourceMode && schematicKind);
-    if (m_resourceFileCard)
-        m_resourceFileCard->setVisible(resourceMode && forumResourceKind);
     if (m_resourceMetaCard)
         m_resourceMetaCard->setVisible(resourceMode && forumResourceKind);
-    if (m_resourceLoaderRow)
-        m_resourceLoaderRow->setVisible(forumResourceKind && m_kindSlug == QLatin1String("mod")
-                                        && !m_rustEdition);
-    if (m_resourceGameVersionsEdit)
-    {
-        m_resourceGameVersionsEdit->setPlaceholderText(
-            m_rustEdition
-                ? tr("支持的游戏版本，用逗号分隔，如：26.3（Horizon 版本，可空 = 不限）")
-                : tr("支持的游戏版本，用逗号分隔，如：1.20.1, 1.21（可空 = 不限）"));
-    }
     if (m_attachmentCard)
         m_attachmentCard->setVisible(tutorialMode);
     if (m_linksRow)
@@ -1362,14 +1267,9 @@ void ForumComposerPage::applyMode()
             tr("发布投影必须至少带一份投影文件（.litematic / .schem 等，单份最大 50 MB）；"
                "主世界、下界等可以一次挂多份，各自命名"));
     }
-    // 方块盒子资源：换分类时旧文件类型可能对不上，清掉重新选
+    // 方块盒子资源：图标预览跟着当前分类 / 草稿刷新
     if (resourceMode && forumResourceKind)
-    {
-        if (m_resourceUpload.isValid() && m_resourceUpload.kind != m_kindSlug)
-            clearResourceFile();
-        refreshResourceFileCard();
         refreshResourceIconPreview();
-    }
     // 教程模式下提示附件容量口径（附件可选，不强制）
     if (m_attachmentHintLabel && tutorialMode && m_attachmentHintLabel->text().isEmpty())
     {
@@ -1504,16 +1404,10 @@ void ForumComposerPage::resetForm()
     m_statusLabel->setStyleSheet(QString());
     clearPluginAttachment();
     clearSchematicAttachment();
-    clearResourceFile();
     clearResourceIcon();
     if (m_resourceSummaryEdit) m_resourceSummaryEdit->clear();
     if (m_resourceCategoriesEdit) m_resourceCategoriesEdit->clear();
     if (m_resourceLicenseEdit) m_resourceLicenseEdit->clear();
-    if (m_resourceVersionEdit) m_resourceVersionEdit->clear();
-    if (m_resourceGameVersionsEdit) m_resourceGameVersionsEdit->clear();
-    if (m_resourceLoadersEdit) m_resourceLoadersEdit->clear();
-    if (m_resourceReleaseTypeCombo) m_resourceReleaseTypeCombo->setCurrentIndex(0);
-    if (m_resourceChangelogEdit) m_resourceChangelogEdit->clear();
     m_attachments.clear();
     m_attachmentPaths.clear();
     refreshTutorialAttachmentRows();
@@ -1981,158 +1875,6 @@ bool ForumComposerPage::isForumResourceKind() const
            || m_kindSlug == QLatin1String("resourcepack")
            || m_kindSlug == QLatin1String("shader")
            || m_kindSlug == QLatin1String("datapack");
-}
-
-void ForumComposerPage::refreshResourceFileCard()
-{
-    if (!m_resourceFileCard)
-        return;
-
-    // 卡片只在四种方块盒子资源分类下显示；文案跟着类型换
-    const QString kindNameText = forumResourceKindName(m_kindSlug);
-    if (m_resourceFileRemoveButton)
-        m_resourceFileRemoveButton->setVisible(!m_resourceUploading && m_resourceUpload.isValid());
-    if (m_resourceFileAddButton)
-    {
-        m_resourceFileAddButton->setEnabled(!m_resourceUploading);
-        m_resourceFileAddButton->setText(m_resourceUploading ? tr("上传中…") : tr("选择文件…"));
-    }
-
-    if (m_resourceUploading)
-    {
-        m_resourceFileNameLabel->setText(
-            QFileInfo(m_resourceFilePath).fileName().isEmpty() ? kindNameText
-                                                               : QFileInfo(m_resourceFilePath).fileName());
-        m_resourceFileMetaLabel->setText(tr("正在上传，等一下再发布"));
-        m_resourceFileHintLabel->setText(m_resourceFilePath);
-        return;
-    }
-    if (m_resourceUpload.isValid())
-    {
-        m_resourceFileNameLabel->setText(m_resourceUpload.fileName);
-        m_resourceFileMetaLabel->setText(ForumKit::humanFileSize(m_resourceUpload.fileSize));
-        m_resourceFileHintLabel->setText(tr("文件已就绪，发布时随主题一起上传"));
-        return;
-    }
-
-    m_resourceFileNameLabel->setText(tr("还没有选择%1文件").arg(kindNameText));
-    m_resourceFileMetaLabel->clear();
-    if (m_kindSlug == QLatin1String("mod"))
-        m_resourceFileHintLabel->setText(tr("发布模组必须带一个 .jar 文件（最大 300 MB）"));
-    else if (m_kindSlug == QLatin1String("datapack"))
-        m_resourceFileHintLabel->setText(tr("发布数据包必须带一个 .zip 文件（最大 300 MB）"));
-    else
-        m_resourceFileHintLabel->setText(
-            tr("发布%1必须带一个 .zip 文件（最大 300 MB）").arg(kindNameText));
-}
-
-void ForumComposerPage::clearResourceFile()
-{
-    m_resourceFilePath.clear();
-    m_resourceUpload = ForumResourceUpload();
-    m_resourceUploading = false;
-    refreshResourceFileCard();
-}
-
-void ForumComposerPage::pickResourceFile()
-{
-    if (m_resourceUploading || !isForumResourceKind())
-        return;
-
-    const QString kindNameText = forumResourceKindName(m_kindSlug);
-    QString filter;
-    const QString kind = m_kindSlug;
-    if (kind == QLatin1String("mod"))
-        filter = tr("模组文件 (*.jar)");
-    else if (kind == QLatin1String("datapack"))
-        filter = tr("数据包 (*.zip *.jar)");
-    else
-        filter = tr("压缩包 (*.zip)");
-
-    const QString path = QFileDialog::getOpenFileName(
-        this, tr("选择%1文件").arg(kindNameText), QString(), filter);
-    if (path.isEmpty())
-        return;
-    startResourceUpload(path);
-}
-
-/** 选好文件后真正开始上传；恢复草稿时也从本机路径走这里，校验逻辑只写一份 */
-void ForumComposerPage::startResourceUpload(const QString &path)
-{
-    if (m_resourceUploading || !isForumResourceKind() || path.isEmpty())
-        return;
-
-    const QString kind = m_kindSlug;
-    const QString kindNameText = forumResourceKindName(kind);
-    QStringList allowedExts;
-    if (kind == QLatin1String("mod"))
-        allowedExts = { QStringLiteral("jar") };
-    else if (kind == QLatin1String("datapack"))
-        allowedExts = { QStringLiteral("zip"), QStringLiteral("jar") };
-    else
-        allowedExts = { QStringLiteral("zip") };
-
-    const QFileInfo info(path);
-    if (!info.exists())
-    {
-        NotificationManager::showInfo(
-            this, tr("%1文件找不到了（%2），请重新选择")
-                      .arg(kindNameText, info.fileName()));
-        return;
-    }
-    const QString ext = info.suffix().toLower();
-    if (!allowedExts.contains(ext))
-    {
-        NotificationManager::showInfo(
-            this, tr("%1只接受这些格式：%2")
-                      .arg(kindNameText, allowedExts.join(QStringLiteral(" / "))));
-        return;
-    }
-    if (info.size() > kMaxResourceBytes)
-    {
-        NotificationManager::showInfo(
-            this, tr("%1文件超过 300 MB，服务器不收这么大，先删减一下").arg(kindNameText));
-        return;
-    }
-
-    clearResourceFile();
-    m_resourceFilePath = path;
-    m_resourceUploading = true;
-    refreshResourceFileCard();
-
-    ForumContentService::instance()->uploadResourceFile(
-        kind, path,
-        [this](int percent) {
-            if (m_resourceFileMetaLabel)
-                m_resourceFileMetaLabel->setText(tr("正在上传 %1%").arg(percent));
-        },
-        [this, kind](const ForumResourceUpload &upload) {
-            m_resourceUploading = false;
-            if (m_kindSlug != kind)
-            {
-                // 上传期间换了分类：文件类型对不上，直接作废让用户重选
-                m_resourceFilePath.clear();
-                m_resourceUpload = ForumResourceUpload();
-                refreshResourceFileCard();
-                NotificationManager::showInfo(this, tr("资源分类换了，请重新选择对应类型的文件"));
-                return;
-            }
-            m_resourceUpload = upload;
-            refreshResourceFileCard();
-        },
-        [this](const QString &message, int httpStatus) {
-            m_resourceUploading = false;
-            m_resourceFilePath.clear();
-            m_resourceUpload = ForumResourceUpload();
-            refreshResourceFileCard();
-            const bool wasSessionProblem =
-                ForumAccountService::instance()->needsHumanCheck() || httpStatus == 401;
-            if (wasSessionProblem)
-                NotificationManager::showInfo(
-                    this, tr("上传被拦下，处理好账号状态后重新选择文件：%1").arg(message));
-            else
-                NotificationManager::showInfo(this, message);
-        });
 }
 
 void ForumComposerPage::pickResourceIcon()
@@ -2664,17 +2406,6 @@ QJsonObject ForumComposerPage::collectDraft() const
             meta.insert(QStringLiteral("categories"), m_resourceCategoriesEdit->text());
         if (m_resourceLicenseEdit)
             meta.insert(QStringLiteral("license"), m_resourceLicenseEdit->text());
-        if (m_resourceVersionEdit)
-            meta.insert(QStringLiteral("version"), m_resourceVersionEdit->text());
-        if (m_resourceGameVersionsEdit)
-            meta.insert(QStringLiteral("gameVersions"), m_resourceGameVersionsEdit->text());
-        if (m_resourceLoadersEdit)
-            meta.insert(QStringLiteral("loaders"), m_resourceLoadersEdit->text());
-        if (m_resourceReleaseTypeCombo)
-            meta.insert(QStringLiteral("releaseType"),
-                        m_resourceReleaseTypeCombo->currentData().toString());
-        if (m_resourceChangelogEdit)
-            meta.insert(QStringLiteral("changelog"), m_resourceChangelogEdit->toPlainText());
         draft.insert(QStringLiteral("resource"), meta);
 
         // 相关链接
@@ -2706,8 +2437,6 @@ QJsonObject ForumComposerPage::collectDraft() const
         // 附件只记本机路径：上传回执过一段时间会失效，恢复时按路径重传
         if (!m_pluginFilePath.isEmpty())
             draft.insert(QStringLiteral("pluginPath"), m_pluginFilePath);
-        if (!m_resourceFilePath.isEmpty())
-            draft.insert(QStringLiteral("resourcePath"), m_resourceFilePath);
 
         QJsonArray schematics;
         for (const SchematicEntry &entry : m_schematics)
@@ -2833,21 +2562,6 @@ void ForumComposerPage::applyDraft(const QJsonObject &draft)
             m_resourceCategoriesEdit->setText(meta.value(QStringLiteral("categories")).toString());
         if (m_resourceLicenseEdit)
             m_resourceLicenseEdit->setText(meta.value(QStringLiteral("license")).toString());
-        if (m_resourceVersionEdit)
-            m_resourceVersionEdit->setText(meta.value(QStringLiteral("version")).toString());
-        if (m_resourceGameVersionsEdit)
-            m_resourceGameVersionsEdit->setText(meta.value(QStringLiteral("gameVersions")).toString());
-        if (m_resourceLoadersEdit)
-            m_resourceLoadersEdit->setText(meta.value(QStringLiteral("loaders")).toString());
-        if (m_resourceReleaseTypeCombo)
-        {
-            const int index =
-                m_resourceReleaseTypeCombo->findData(meta.value(QStringLiteral("releaseType")).toString());
-            if (index >= 0)
-                m_resourceReleaseTypeCombo->setCurrentIndex(index);
-        }
-        if (m_resourceChangelogEdit)
-            m_resourceChangelogEdit->setPlainText(meta.value(QStringLiteral("changelog")).toString());
 
         QVector<ForumResourceLink> links;
         for (const QJsonValue &value : draft.value(QStringLiteral("links")).toArray())
@@ -2875,22 +2589,14 @@ void ForumComposerPage::applyDraft(const QJsonObject &draft)
             m_repostNoteEdit->setText(source.value(QStringLiteral("note")).toString());
         updateRepostFields();
 
-        // 主文件 / 插件包 / 投影：文件还在就重新上传，传好就能直接发布
+        // 插件包 / 投影：文件还在就重新上传，传好就能直接发布
         const QString pluginPath = draft.value(QStringLiteral("pluginPath")).toString();
-        const QString resourcePath = draft.value(QStringLiteral("resourcePath")).toString();
         if (!pluginPath.isEmpty() && m_kindSlug == QLatin1String("plugin"))
         {
             if (QFileInfo::exists(pluginPath))
                 startPluginUpload(pluginPath);
             else
                 missing.append(QFileInfo(pluginPath).fileName());
-        }
-        if (!resourcePath.isEmpty() && isForumResourceKind())
-        {
-            if (QFileInfo::exists(resourcePath))
-                startResourceUpload(resourcePath);
-            else
-                missing.append(QFileInfo(resourcePath).fileName());
         }
 
         clearSchematicAttachment();
@@ -3012,8 +2718,7 @@ bool ForumComposerPage::hasDraftContent() const
         return true;
     if (!m_tagsEditor->tags().isEmpty())
         return true;
-    if (m_pluginUpload.isValid() || m_resourceUpload.isValid()
-        || m_resourceIconUpload.isValid())
+    if (m_pluginUpload.isValid() || m_resourceIconUpload.isValid())
         return true;
     if (!m_schematics.isEmpty() || !m_attachments.isEmpty())
         return true;
@@ -3026,10 +2731,6 @@ bool ForumComposerPage::hasDraftContent() const
     if (m_navUrlEdit && !m_navUrlEdit->text().trimmed().isEmpty())
         return true;
     if (m_resourceSummaryEdit && !m_resourceSummaryEdit->text().trimmed().isEmpty())
-        return true;
-    if (m_resourceChangelogEdit && !m_resourceChangelogEdit->toPlainText().trimmed().isEmpty())
-        return true;
-    if (m_resourceVersionEdit && !m_resourceVersionEdit->text().trimmed().isEmpty())
         return true;
     if (m_repostUrlEdit && !m_repostUrlEdit->text().trimmed().isEmpty())
         return true;
@@ -3138,7 +2839,7 @@ void ForumComposerPage::hideEvent(QHideEvent *event)
         const QString text =
             (m_titleEdit ? m_titleEdit->text() : QString())
             + (m_contentEdit ? m_contentEdit->toPlainText() : QString());
-        const bool hasFiles = m_pluginUpload.isValid() || m_resourceUpload.isValid()
+        const bool hasFiles = m_pluginUpload.isValid() || m_resourceIconUpload.isValid()
                               || !m_schematics.isEmpty() || !m_attachments.isEmpty();
         // 随手点一下又退出（几乎没写东西）就别留草稿了
         if (hasFiles || text.trimmed().size() >= 4)
@@ -3310,34 +3011,9 @@ void ForumComposerPage::submit()
         }
         else if (forumResourceKind)
         {
-            if (m_resourceUploading)
-            {
-                NotificationManager::showInfo(this, tr("资源文件还没传完，等一下再发布"));
-                return;
-            }
-            if (!m_resourceUpload.isValid())
-            {
-                NotificationManager::showInfo(
-                    this, tr("发布%1需要先选择一个资源文件").arg(forumResourceKindName(m_kindSlug)));
-                return;
-            }
             if (m_resourceIconUploading)
             {
                 NotificationManager::showInfo(this, tr("图标还没传完，等一下再发布"));
-                return;
-            }
-            const QString versionText = m_resourceVersionEdit ? m_resourceVersionEdit->text().trimmed()
-                                                               : QString();
-            if (versionText.isEmpty())
-            {
-                NotificationManager::showInfo(this, tr("请填写版本号（如 1.2.0）"));
-                if (m_resourceVersionEdit)
-                    m_resourceVersionEdit->setFocus();
-                return;
-            }
-            if (versionText.size() > 40)
-            {
-                NotificationManager::showInfo(this, tr("版本号太长了，最多 40 个字"));
                 return;
             }
         }
@@ -3496,7 +3172,8 @@ void ForumComposerPage::submit()
         }
         else if (forumResourceKind)
         {
-            // 方块盒子资源：作品信息按 Modrinth 的项目 + 版本提交（服务端固定发到资源分享板块）
+            // 方块盒子资源：只提交作品信息，版本文件发布后再到创作中心 / 资源详情页上传
+            // （服务端固定发到资源分享板块）
             const auto splitList = [](const QString &text, int maxItems) {
                 QStringList list;
                 const QStringList parts = text.split(QRegularExpression(QStringLiteral("[,，、]")),
@@ -3521,26 +3198,11 @@ void ForumComposerPage::submit()
             request.categories = m_resourceCategoriesEdit
                                      ? splitList(m_resourceCategoriesEdit->text(), 8)
                                      : QStringList();
-            request.uploadId = m_resourceUpload.uploadId;
             request.iconUploadId = m_resourceIconUpload.isValid() ? m_resourceIconUpload.id : 0;
             request.coverUploadId = coverUploadId;
             request.links = links;
             request.carousel = carouselItems;
             request.source = workSource;
-            request.version.version = m_resourceVersionEdit->text().trimmed();
-            request.version.gameVersions = m_resourceGameVersionsEdit
-                                               ? splitList(m_resourceGameVersionsEdit->text(), 64)
-                                               : QStringList();
-            request.version.loaders = (m_kindSlug == QLatin1String("mod") && !m_rustEdition
-                                       && m_resourceLoadersEdit)
-                                          ? splitList(m_resourceLoadersEdit->text(), 8)
-                                          : QStringList();
-            request.version.releaseType = m_resourceReleaseTypeCombo
-                                              ? m_resourceReleaseTypeCombo->currentData().toString()
-                                              : QStringLiteral("release");
-            request.version.changelog = m_resourceChangelogEdit
-                                            ? m_resourceChangelogEdit->toPlainText().trimmed()
-                                            : QString();
             request.collection = collection;
             ForumContentService::instance()->createResourceThread(
                 request, onCreated,

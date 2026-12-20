@@ -31,6 +31,7 @@ HorizonInstanceManager::HorizonInstanceManager(QObject *parent)
 void HorizonInstanceManager::load()
 {
     m_instances.clear();
+    m_categories.clear();
 
     QFile file(HorizonPaths::metaFile());
     if (!file.open(QIODevice::ReadOnly))
@@ -42,6 +43,13 @@ void HorizonInstanceManager::load()
 
     const QJsonObject root = doc.object();
     const QString savedActive = root.value(QStringLiteral("activeInstance")).toString();
+
+    const QJsonArray categoryArray = root.value(QStringLiteral("categories")).toArray();
+    for (const QJsonValue &value : categoryArray) {
+        const QString name = value.toString().trimmed();
+        if (!name.isEmpty() && !m_categories.contains(name))
+            m_categories.append(name);
+    }
 
     const QJsonArray array = root.value(QStringLiteral("instances")).toArray();
     for (const QJsonValue &value : array) {
@@ -58,6 +66,10 @@ void HorizonInstanceManager::load()
         if (!instance.iconPath.isEmpty() && !QFile::exists(instance.iconPath))
             instance.iconPath.clear(); // 图标被用户删掉时不至于卡片空白
         instance.previousTag = obj.value(QStringLiteral("previousTag")).toString();
+        instance.category = obj.value(QStringLiteral("category")).toString().trimmed();
+        // 老版本 meta.json 没有分类清单：实例身上带的新分类也补进列表，别丢
+        if (!instance.category.isEmpty() && !m_categories.contains(instance.category))
+            m_categories.append(instance.category);
         instance.minecraftDir = obj.value(QStringLiteral("minecraftDir")).toString();
         instance.serverAddress = obj.value(QStringLiteral("serverAddress")).toString();
         instance.extraArgs = obj.value(QStringLiteral("extraArgs")).toString();
@@ -84,6 +96,7 @@ bool HorizonInstanceManager::save() const
         obj.insert(QStringLiteral("iconPath"), instance.iconPath);
         obj.insert(QStringLiteral("tag"), instance.tag);
         obj.insert(QStringLiteral("previousTag"), instance.previousTag);
+        obj.insert(QStringLiteral("category"), instance.category);
         obj.insert(QStringLiteral("minecraftDir"), instance.minecraftDir);
         obj.insert(QStringLiteral("serverAddress"), instance.serverAddress);
         obj.insert(QStringLiteral("extraArgs"), instance.extraArgs);
@@ -97,6 +110,7 @@ bool HorizonInstanceManager::save() const
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("activeInstance"), m_activeInstanceId);
+    root.insert(QStringLiteral("categories"), QJsonArray::fromStringList(m_categories));
     root.insert(QStringLiteral("instances"), array);
 
     QDir().mkpath(HorizonPaths::dataRoot());
@@ -246,6 +260,95 @@ bool HorizonInstanceManager::setLaunchOptions(const QString &id, const QString &
     instance.extraArgs = extraArgs.trimmed();
     instance.autoBackup = autoBackup;
     instance.closeAfterLaunch = closeAfterLaunch;
+    save();
+    emit changed();
+    return true;
+}
+
+bool HorizonInstanceManager::setInstanceCategory(const QString &id, const QString &category)
+{
+    const int index = indexOf(id);
+    if (index < 0)
+        return false;
+
+    const QString normalized = category.trimmed();
+    if (m_instances[index].category == normalized)
+        return true;
+
+    // 归入一个还没建过的分类时顺手把它加到分类列表里
+    if (!normalized.isEmpty() && !m_categories.contains(normalized))
+        m_categories.append(normalized);
+
+    m_instances[index].category = normalized;
+    save();
+    emit changed();
+    return true;
+}
+
+bool HorizonInstanceManager::addCategory(const QString &name)
+{
+    const QString normalized = name.trimmed();
+    if (normalized.isEmpty() || m_categories.contains(normalized))
+        return false;
+    m_categories.append(normalized);
+    save();
+    emit changed();
+    return true;
+}
+
+bool HorizonInstanceManager::renameCategory(const QString &oldName, const QString &newName)
+{
+    const QString oldTrimmed = oldName.trimmed();
+    const QString newTrimmed = newName.trimmed();
+    if (oldTrimmed.isEmpty() || newTrimmed.isEmpty() || oldTrimmed == newTrimmed
+        || !m_categories.contains(oldTrimmed) || m_categories.contains(newTrimmed)) {
+        return false;
+    }
+
+    m_categories[m_categories.indexOf(oldTrimmed)] = newTrimmed;
+    for (HorizonInstance &instance : m_instances) {
+        if (instance.category == oldTrimmed)
+            instance.category = newTrimmed;
+    }
+    save();
+    emit changed();
+    return true;
+}
+
+bool HorizonInstanceManager::removeCategory(const QString &name)
+{
+    const QString normalized = name.trimmed();
+    if (normalized.isEmpty() || !m_categories.removeOne(normalized))
+        return false;
+    for (HorizonInstance &instance : m_instances) {
+        if (instance.category == normalized)
+            instance.category.clear();
+    }
+    save();
+    emit changed();
+    return true;
+}
+
+bool HorizonInstanceManager::copyInstanceSettings(const QString &fromId, const QString &toId)
+{
+    const int fromIndex = indexOf(fromId);
+    const int toIndex = indexOf(toId);
+    if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex)
+        return false;
+
+    const HorizonInstance &source = m_instances.at(fromIndex);
+    HorizonInstance &target = m_instances[toIndex];
+    target.iconPath = source.iconPath;
+    target.minecraftDir = source.minecraftDir;
+    target.serverAddress = source.serverAddress;
+    target.extraArgs = source.extraArgs;
+    target.autoBackup = source.autoBackup;
+    target.closeAfterLaunch = source.closeAfterLaunch;
+    if (!source.category.isEmpty()) {
+        if (!m_categories.contains(source.category))
+            m_categories.append(source.category);
+        target.category = source.category;
+    }
     save();
     emit changed();
     return true;

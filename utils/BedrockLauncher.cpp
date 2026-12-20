@@ -75,7 +75,8 @@ bool BedrockLauncher::queryInstalledInfo(bool preferPreviewOverride, bool hasOve
     ps.setProcessChannelMode(QProcess::MergedChannels);
     const QString script =
         QStringLiteral(
-            "$pkgs = Get-AppxPackage -Name 'Microsoft.MinecraftUWP','Microsoft.MinecraftWindowsBeta' -ErrorAction SilentlyContinue;"
+            "$pkgs = Get-AppxPackage -Name 'Microsoft.Minecraft*' -ErrorAction SilentlyContinue"
+            " | Where-Object { $_.Name -eq 'Microsoft.MinecraftUWP' -or $_.Name -eq 'Microsoft.MinecraftWindowsBeta' };"
             "if ($pkgs) { $pkgs | ForEach-Object {"
             "  [PSCustomObject]@{ Name = $_.Name; Version = $_.Version; PackageFamilyName = $_.PackageFamilyName; InstallLocation = $_.InstallLocation }"
             "} | ConvertTo-Json -Compress"

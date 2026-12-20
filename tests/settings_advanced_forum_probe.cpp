@@ -69,7 +69,7 @@ int main(int argc, char *argv[])
     SettingsPage page;
     page.resize(1180, 900);
     page.show();
-    page.setCurrentSettingsTab(5); // 5 = 高级设置
+    page.setCurrentSettingsTab(page.tabIndex(SettingsPage::AdvancedTab));
     QApplication::processEvents();
 
     QWidget *advanced = page.findChild<QWidget *>(QStringLiteral("settingsAdvancedContent"));

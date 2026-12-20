@@ -17,6 +17,8 @@
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
+class QTimer;
+
 class AuthManager : public QObject
 {
     Q_OBJECT
@@ -81,12 +83,19 @@ signals:
     // Microsoft登录相关信号
     void microsoftLoginStarted();
     void microsoftLoginProgressChanged(int progress);
-    void microsoftLoginSucceeded(const QString &username, const QString &accessToken, const QString &refreshToken);
+    /** 设备码已申请成功：在 verificationUri 输入 userCode 完成微软授权 */
+    void microsoftDeviceCodeReceived(const QString &userCode, const QString &verificationUri,
+                                     int expiresInSeconds);
+    void microsoftLoginSucceeded(const QString &username, const QString &accessToken,
+                                 const QString &refreshToken, const QString &uuid);
     void microsoftLoginFailed(const QString &errorMessage);
     void microsoftLoginCanceled();
     void microsoftAuthUrlReceived(const QString &authUrl);
 
 private slots:
+    void onMicrosoftDeviceCodeReplyFinished(QNetworkReply *reply);
+    void onMicrosoftDeviceCodeTokenReplyFinished(QNetworkReply *reply);
+    void onDeviceCodePollTimeout();
     void onMicrosoftTokenReplyFinished(QNetworkReply *reply);
     void onMicrosoftRefreshTokenReplyFinished(QNetworkReply *reply);
     void onMicrosoftXboxLiveTokenReplyFinished(QNetworkReply *reply);
@@ -130,6 +139,16 @@ private:
     QString m_microsoftCodeVerifier;
     QString m_microsoftCodeChallenge;
 
+    // 微软设备码登录（官方 Java 版 client_id 走 legacy live.com OAuth）
+    QTimer *m_deviceCodeTimer = nullptr;
+    QString m_deviceCode;             ///< 轮询换令牌用，不能展示给用户
+    QString m_deviceUserCode;         ///< 给用户看的验证码
+    QString m_deviceVerificationUri;  ///< 用户输入验证码的页面
+    qint64 m_deviceCodeDeadlineMs = 0;
+    int m_devicePollIntervalMs = 5000;
+    bool m_deviceCodePollInFlight = false;
+    int m_devicePollFailures = 0;
+
     // 令牌信息
     QString m_accessToken;
     QString m_refreshToken;
@@ -162,6 +181,8 @@ private:
     QString generateCodeChallenge(const QString &codeVerifier);
     // 构建Microsoft OAuth授权URL
     QString buildMicrosoftAuthUrl();
+    /** 停止设备码轮询并发出登录失败 */
+    void failMicrosoftLogin(const QString &message);
 
     // 微软登录流程步骤
     void getXboxLiveToken(const QString &accessToken);

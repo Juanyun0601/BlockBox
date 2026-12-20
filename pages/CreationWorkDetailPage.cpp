@@ -8,6 +8,7 @@
 #include "CreationWorkDetailPage.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDialog>
 #include <QFileDialog>
@@ -21,13 +22,32 @@
 #include <QVBoxLayout>
 
 #include "components/AppMessageBox.h"
+#include "components/ForumKit.h"
 #include "components/ForumPostBrowser.h"
+#include "components/ForumResourceVersionDialog.h"
 #include "components/ForumTagEditor.h"
 #include "components/NotificationManager.h"
 #include "utils/ForumAccountService.h"
+#include "utils/SettingsManager.h"
 #include "utils/StyleKit.h"
 #include "utils/links/LinkRouter.h"
 #include "utils/plugin/PluginManager.h"
+
+namespace
+{
+QString resourceKindLabel(const QString &kind)
+{
+    if (kind == QLatin1String("mod"))
+        return QCoreApplication::translate("CreationWorkDetailPage", "模组");
+    if (kind == QLatin1String("resourcepack"))
+        return QCoreApplication::translate("CreationWorkDetailPage", "资源包");
+    if (kind == QLatin1String("shader"))
+        return QCoreApplication::translate("CreationWorkDetailPage", "光影包");
+    if (kind == QLatin1String("datapack"))
+        return QCoreApplication::translate("CreationWorkDetailPage", "数据包");
+    return QCoreApplication::translate("CreationWorkDetailPage", "资源");
+}
+}
 
 CreationWorkDetailPage::CreationWorkDetailPage(QWidget *parent)
     : QWidget(parent)
@@ -231,10 +251,14 @@ void CreationWorkDetailPage::openWork(const ForumThreadInfo &thread)
     m_firstPostContent.clear();
     m_versionStatus->hide();
     setStatus(QString());
+    if (m_versionsLayout)
+        ForumKit::clearLayout(m_versionsLayout);
     renderWork();
     loadContent();
     if (thread.plugin.isValid())
         loadVersions();
+    else if (thread.resource.isValid())
+        renderResourceVersions();
 }
 
 void CreationWorkDetailPage::renderWork()
@@ -246,6 +270,10 @@ void CreationWorkDetailPage::renderWork()
         m_badgeLayout->addWidget(ForumKit::makeBadge(m_badgeLayout->parentWidget(), tr("插件")));
     if (m_thread.schematic.isValid())
         m_badgeLayout->addWidget(ForumKit::makeBadge(m_badgeLayout->parentWidget(), tr("投影")));
+    if (m_thread.resource.isValid())
+        m_badgeLayout->addWidget(
+            ForumKit::makeBadge(m_badgeLayout->parentWidget(),
+                                resourceKindLabel(m_thread.resource.kind)));
     if (m_thread.source.isRepost())
         m_badgeLayout->addWidget(ForumKit::makeBadge(m_badgeLayout->parentWidget(), tr("转载")));
     if (m_thread.pinned)
@@ -274,17 +302,21 @@ void CreationWorkDetailPage::renderWork()
 
     m_statViews->setText(QString::number(m_thread.views));
     m_statReplies->setText(QString::number(m_thread.replies));
-    // 下载量：插件 / 投影作品显示真实下载数，普通帖没有可下载的包
-    const bool hasPackage = m_thread.plugin.isValid() || m_thread.schematic.isValid();
-    m_statDownloads->setText(hasPackage
-                                 ? QString::number(m_thread.plugin.isValid()
-                                                       ? m_thread.plugin.downloads
-                                                       : m_thread.schematic.downloads)
-                                 : QStringLiteral("—"));
+    // 下载量：插件 / 投影 / 资源作品显示真实下载数，普通帖没有可下载的包
+    const bool hasPackage =
+        m_thread.plugin.isValid() || m_thread.schematic.isValid() || m_thread.resource.isValid();
+    qint64 downloads = 0;
+    if (m_thread.plugin.isValid())
+        downloads = m_thread.plugin.downloads;
+    else if (m_thread.schematic.isValid())
+        downloads = m_thread.schematic.downloads;
+    else if (m_thread.resource.isValid())
+        downloads = m_thread.resource.downloads;
+    m_statDownloads->setText(hasPackage ? QString::number(downloads) : QStringLiteral("—"));
     m_downloadTile->setVisible(hasPackage);
 
-    // 版本卡只有插件作品才有
-    m_versionsCard->setVisible(m_thread.plugin.isValid());
+    // 版本卡：插件作品和模组 / 资源包 / 光影包 / 数据包作品才有
+    m_versionsCard->setVisible(m_thread.plugin.isValid() || m_thread.resource.isValid());
 }
 
 void CreationWorkDetailPage::loadContent()
@@ -307,6 +339,8 @@ void CreationWorkDetailPage::loadContent()
             {
                 m_thread = detail.info;
                 renderWork();
+                if (m_thread.resource.isValid())
+                    renderResourceVersions();
             }
             if (!detail.posts.isEmpty() && detail.posts.first().isValid())
             {
@@ -377,6 +411,56 @@ void CreationWorkDetailPage::renderVersions(const QVector<ForumPluginVersionInfo
     }
 }
 
+void CreationWorkDetailPage::renderResourceVersions()
+{
+    if (!m_versionsLayout || !m_thread.resource.isValid())
+        return;
+    ForumKit::clearLayout(m_versionsLayout);
+    QWidget *section = m_versionsLayout->parentWidget();
+
+    const QVector<ForumResourceVersionInfo> &versions = m_thread.resource.versions;
+    if (versions.isEmpty())
+    {
+        auto *empty = ForumKit::makeMuted(
+            section, tr("还没有上传版本文件，点上面的「上传新版本」补上"));
+        m_versionsLayout->addWidget(empty);
+        return;
+    }
+
+    bool first = true;
+    for (const ForumResourceVersionInfo &version : versions)
+    {
+        QStringList parts;
+        parts << (version.version.isEmpty() ? tr("未标注版本") : tr("v%1").arg(version.version));
+        if (!version.name.isEmpty() && !version.version.isEmpty())
+            parts << version.name;
+        if (!version.gameVersions.isEmpty())
+            parts << version.gameVersions.join(QStringLiteral(", "));
+        if (m_thread.resource.kind == QLatin1String("mod") && !version.loaders.isEmpty())
+            parts << version.loaders.join(QStringLiteral(", "));
+        parts << ForumKit::humanFileSize(version.fileSize);
+        parts << tr("已下载 %1 次").arg(version.downloads);
+        if (version.releaseType == QLatin1String("beta"))
+            parts << tr("测试版");
+        else if (version.releaseType == QLatin1String("alpha"))
+            parts << tr("Alpha");
+        if (version.createdAt > 0)
+            parts << QDateTime::fromSecsSinceEpoch(version.createdAt)
+                         .toString(QStringLiteral("yyyy-MM-dd"));
+
+        auto *row = new QHBoxLayout();
+        row->setSpacing(6);
+        auto *text = new QLabel(parts.join(QStringLiteral(" · ")), section);
+        text->setObjectName(QStringLiteral("forumPluginHint"));
+        text->setWordWrap(true);
+        row->addWidget(text, 1);
+        if (first)
+            row->addWidget(ForumKit::makeBadge(section, tr("最新版")));
+        m_versionsLayout->addLayout(row);
+        first = false;
+    }
+}
+
 void CreationWorkDetailPage::editWork()
 {
     if (m_thread.id <= 0)
@@ -439,8 +523,13 @@ void CreationWorkDetailPage::editWork()
         return;
     }
     // 这里只改标题/正文：把作品上已绑的相关链接原样带回，避免被清空
-    const QVector<ForumResourceLink> keepLinks =
-        m_thread.plugin.isValid() ? m_thread.plugin.links : m_thread.schematic.links;
+    QVector<ForumResourceLink> keepLinks;
+    if (m_thread.plugin.isValid())
+        keepLinks = m_thread.plugin.links;
+    else if (m_thread.schematic.isValid())
+        keepLinks = m_thread.schematic.links;
+    else if (m_thread.resource.isValid())
+        keepLinks = m_thread.resource.links;
     ForumContentService::instance()->editThread(
         threadId, title, tags, keepLinks, saveMeta,
         [finish](const QString &message, int) { finish(message); });
@@ -562,7 +651,14 @@ void CreationWorkDetailPage::changeCollection()
 
 void CreationWorkDetailPage::uploadNewVersion()
 {
-    if (m_uploading || !m_thread.plugin.isValid() || m_thread.id <= 0)
+    if (m_uploading || m_thread.id <= 0)
+        return;
+    if (m_thread.resource.isValid() && !m_thread.plugin.isValid())
+    {
+        uploadNewResourceVersion();
+        return;
+    }
+    if (!m_thread.plugin.isValid())
         return;
 
     const QString path = QFileDialog::getOpenFileName(
@@ -621,6 +717,23 @@ void CreationWorkDetailPage::uploadNewVersion()
             m_versionStatus->setText(message);
             m_versionStatus->show();
         });
+}
+
+void CreationWorkDetailPage::uploadNewResourceVersion()
+{
+    if (m_uploading || m_thread.id <= 0 || !m_thread.resource.isValid())
+        return;
+
+    const bool rustEdition =
+        SettingsManager::instance()->currentGameEdition() == GameEdition::Rust;
+    ForumResourceVersionDialog dialog(m_thread.resource.kind, m_thread.resource.id,
+                                      m_thread.title, rustEdition, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.uploadedVersion().isValid())
+        return;
+
+    NotificationManager::showSuccess(this, tr("新版本已上传，旧版本留在了版本管理里"));
+    loadContent();
+    emit workChanged();
 }
 
 void CreationWorkDetailPage::setStatus(const QString &text, bool error)

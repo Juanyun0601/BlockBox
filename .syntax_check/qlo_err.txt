@@ -1,0 +1,4 @@
+utils/QuickLaunchManager.cpp: In static member function 'static bool QuickLaunchManager::createRustMobileShortcut(const QString&, const QPixmap&, QString*)':
+utils/QuickLaunchManager.cpp:417:66: warning: unused parameter 'title' [-Wunused-parameter]
+  417 | bool QuickLaunchManager::createRustMobileShortcut(const QString &title, const QPixmap &icon,
+      |                                                   ~~~~~~~~~~~~~~~^~~~~

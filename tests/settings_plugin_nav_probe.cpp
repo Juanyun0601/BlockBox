@@ -4,11 +4,11 @@
  *
  * 链接主程序全部目标文件（只重编被改动的翻译单元），验证：
  *   1. 「更多」落地页没有「插件管理」卡片，且进「更多」不再弹左侧子导航气泡；
- *   2. 「设置」子导航最后一项是「插件管理」，且序号等于 SettingsPage 的
+ *   2. 「设置」子导航启动器分组里有「插件」入口，且序号等于 SettingsPage 的
  *      pluginManageTabIndex()（设置内容页数量）；
- *   3. 点「插件管理」进入插件整页：侧边栏仍选中「设置」、子导航保持展开并高亮该项、
+ *   3. 点「插件」进入插件整页：侧边栏仍选中「设置」、子导航保持展开并高亮该项、
  *      顶栏标题是「方块盒子>设置>插件管理」；
- *   4. 从插件页点子导航里的「常规设置」能切回设置内容页（顶栏标题同步）；
+ *   4. 从插件页点子导航里的「常规」能切回设置内容页（顶栏标题同步）；
  *   5. 回到「更多」落地页，也不再出现「插件管理」。
  *
  * 只读本地设置与插件目录，不做下载 / 安装 / 登录。
@@ -164,7 +164,7 @@ int main(int argc, char *argv[])
     }
     grab(&w, outDir + QStringLiteral("/40_home.png"));
 
-    // ---- 1. 进入「设置」，看子导航最后一项 ----
+    // ---- 1. 进入「设置」，看启动器分组里的「插件」入口 ----
     QPushButton *settingsBtn = navButton(bar, 2);
     if (!settingsBtn) { failures += fail("侧边栏没找到「设置」(index 2)"); return 3; }
     settingsBtn->click();
@@ -177,34 +177,36 @@ int main(int argc, char *argv[])
     fflush(stderr);
     if (settingsItems.isEmpty()) {
         failures += fail("设置子导航没有条目");
-    } else if (settingsItems.last() != QString::fromUtf8("插件管理")) {
-        failures += fail("设置子导航最后一项不是「插件管理」");
+    } else if (!settingsItems.contains(QString::fromUtf8("插件"))) {
+        failures += fail("启动器分组里找不到「插件」");
     }
 
-    // 子导航序号必须和设置页给出的插件页序号一致（等于设置内容页数量）
+    // 「插件」是独立整页入口：序号取按钮属性（设置内容页数量），
+    // 不是它在子导航里的视觉位置。
     int pluginChildIndex = -1;
-    for (int i = 0; i < settingsItems.size(); ++i) {
-        if (settingsItems.at(i) == QString::fromUtf8("插件管理")) {
-            pluginChildIndex = i;
+    for (QPushButton *b : panel->findChildren<QPushButton *>(QStringLiteral("subNavButton"))) {
+        if (b && b->property("parentIndex").toInt() == 2
+            && b->text() == QString::fromUtf8("插件")) {
+            pluginChildIndex = b->property("childIndex").toInt();
             break;
         }
     }
     if (pluginChildIndex < 0) {
-        failures += fail("设置子导航里找不到「插件管理」");
+        failures += fail("设置子导航里找不到「插件」按钮");
     } else {
         settingsPage = w.findChild<SettingsPage *>();
         const int expected = settingsPage ? settingsPage->pluginManageTabIndex() : -1;
-        fprintf(stderr, "[probe] 插件管理子项序号=%d 设置内容页数=%d\n",
+        fprintf(stderr, "[probe] 插件子项序号=%d 设置内容页数=%d\n",
                 pluginChildIndex, expected);
         fflush(stderr);
         if (!settingsPage) {
             failures += fail("没找到 SettingsPage");
         } else if (!settingsPage->isPluginManageTab(pluginChildIndex) || pluginChildIndex != expected) {
-            failures += fail("插件管理子项序号与 SettingsPage 记录不一致");
+            failures += fail("插件子项序号与 SettingsPage 记录不一致");
         }
     }
 
-    // ---- 2. 点「插件管理」→ 插件整页，复用「设置」导航 ----
+    // ---- 2. 点「插件」→ 插件整页，复用「设置」导航 ----
     if (pluginChildIndex >= 0) {
         if (QPushButton *item = subNavButton(panel, 2, pluginChildIndex)) {
             item->click();
@@ -213,29 +215,29 @@ int main(int argc, char *argv[])
 
             pluginPage = w.findChild<PluginPage *>();
             if (!pluginPage || !pluginPage->isVisible())
-                failures += fail("点「插件管理」后插件页没有显示");
+                failures += fail("点「插件」后插件页没有显示");
             if (panel->currentParentIndex() != 2)
                 failures += fail("进入插件页后设置子导航被切走了");
             if (!panel->isVisible())
                 failures += fail("进入插件页后设置子导航收起了");
             if (QPushButton *nowItem = subNavButton(panel, 2, pluginChildIndex)) {
                 if (!nowItem->isChecked())
-                    failures += fail("进入插件页后「插件管理」没有高亮");
+                    failures += fail("进入插件页后「插件」没有高亮");
             } else {
-                failures += fail("重新展开设置子导航后找不到「插件管理」按钮");
+                failures += fail("重新展开设置子导航后找不到「插件」按钮");
             }
             const QString title = titleText(&w);
             fprintf(stderr, "[probe] 插件页顶栏标题：%s\n",
                     title.toLocal8Bit().constData());
             fflush(stderr);
-            if (!title.contains(QString::fromUtf8("插件管理")))
-                failures += fail("插件页顶栏标题里没有「插件管理」");
+            if (!title.contains(QString::fromUtf8("插件")))
+                failures += fail("插件页顶栏标题里没有「插件」");
         } else {
-            failures += fail("设置子导航里找不到「插件管理」按钮");
+            failures += fail("设置子导航里找不到「插件」按钮");
         }
     }
 
-    // ---- 3. 从插件页 / 设置子导航切回「常规设置」 ----
+    // ---- 3. 从插件页 / 设置子导航切回「常规」 ----
     if (QPushButton *general = subNavButton(panel, 2, 0)) {
         general->click();
         pump(&w, 1400);
@@ -243,14 +245,14 @@ int main(int argc, char *argv[])
         pluginPage = w.findChild<PluginPage *>();
         settingsPage = w.findChild<SettingsPage *>();
         if (pluginPage && pluginPage->isVisible())
-            failures += fail("切回「常规设置」后插件页还在显示");
+            failures += fail("切回「常规」后插件页还在显示");
         if (!settingsPage || !settingsPage->isVisible())
-            failures += fail("切回「常规设置」后设置页没有显示");
+            failures += fail("切回「常规」后设置页没有显示");
         const QString title = titleText(&w);
-        if (!title.contains(QString::fromUtf8("常规设置")))
-            failures += fail("切回「常规设置」后顶栏标题没更新");
+        if (!title.contains(QString::fromUtf8("常规")))
+            failures += fail("切回「常规」后顶栏标题没更新");
     } else {
-        failures += fail("设置子导航里找不到「常规设置」按钮");
+        failures += fail("设置子导航里找不到「常规」按钮");
     }
 
     // ---- 4. 「更多」里不再有插件管理（落地页卡片），且不再弹子导航气泡 ----

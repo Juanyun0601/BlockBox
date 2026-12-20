@@ -151,6 +151,21 @@ public final class BlockBoxBridge {
     /** native 回调：C++ 侧 AndroidBridge::setExternalUrlHandler 注册 */
     public static native void dispatchExternalUrl(String url);
 
+    /** native 回调：内嵌登录窗口被用户关掉（C++ 侧 AndroidBridge 注册） */
+    public static native void dispatchWebLoginClosed();
+
+    /** native 回调：内嵌登录窗口里的页面打不开（C++ 侧 AndroidBridge 注册） */
+    public static native void dispatchWebLoginError(String message);
+
+    /** native 回调：内嵌网页窗口被用户关掉（C++ 侧 AndroidBridge 注册） */
+    public static native void dispatchWebPageClosed();
+
+    /** native 回调：内嵌网页窗口里的页面打不开（C++ 侧 AndroidBridge 注册） */
+    public static native void dispatchWebPageError(String message);
+
+    /** native 回调：内嵌网页窗口里点了下载（下载地址 / 建议文件名 / 所在页面） */
+    public static native void dispatchWebPageDownload(String url, String fileName, String pageUrl);
+
     /**
      * 把一个快捷启动目标固定到手机桌面（系统会先弹确认框，用户点了「添加」才落图标）。
      *

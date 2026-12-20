@@ -6,6 +6,8 @@
  */
 #include "RustEditionPage.h"
 
+#include "RustInstanceWorkspacePage.h"
+
 #include <QApplication>
 #include <QClipboard>
 #include <QColor>
@@ -40,9 +42,12 @@
 #include "components/LaunchLogDialog.h"
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
+#include "components/WebLoginWindow.h"
 #include "pages/settings/RustInstanceSettingsPage.h"
 #include "platform.h"
 #include "utils/DownloadTaskManager.h"
+#include "utils/IconHelper.h"
+#include "utils/QuickLaunchManager.h"
 #include "utils/SettingsManager.h"
 #include "utils/ThemeManager.h"
 #include "utils/horizon/HorizonCatalog.h"
@@ -83,6 +88,14 @@ QPushButton *makeButton(QWidget *parent, const QString &text, bool primary)
                                   : QStringLiteral("appDialogBtn"));
     button->setCursor(Qt::PointingHandCursor);
     return button;
+}
+
+/** Rust 版默认图标（快捷方式图标用，尺寸给大一点方便桌面缩放着陆） */
+QPixmap rustBadgePixmap(int size = 192)
+{
+    return IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/edition_rust.svg"),
+                                       QColor(QStringLiteral("#EA580C")), size)
+        .pixmap(size, size);
 }
 
 bool looksLikeMinecraftDir(const QString &path)
@@ -132,9 +145,40 @@ RustEditionPage::RustEditionPage(QWidget *parent)
 
     connect(m_catalog, &HorizonCatalog::fetchedChanged, this, &RustEditionPage::refreshBuildCombo);
     connect(m_catalog, &HorizonCatalog::fetchedChanged, this, &RustEditionPage::refreshUpdateHint);
+    // 实例管理页点「升级」时清单可能还没拉过：拿到清单后接着升级
+    connect(m_catalog, &HorizonCatalog::fetchedChanged, this, [this]() {
+        if (!m_pendingCatalogUpgrade)
+            return;
+        m_pendingCatalogUpgrade = false;
+        const QString instanceId = m_pendingUpdateInstanceId;
+        m_pendingUpdateInstanceId.clear();
+        if (m_instances->instanceById(instanceId).id.isEmpty()) {
+            emit instanceUpgradeFinished(instanceId, false, tr("这个实例已经不存在了。"));
+            return;
+        }
+        const HorizonCatalogRelease newest = m_catalog->newest();
+        if (newest.tag.isEmpty()) {
+            const QString message = tr("读不到版本清单，检查一下网络或镜像设置。");
+            NotificationManager::showError(this, message);
+            emit instanceUpgradeFinished(instanceId, false, message);
+            return;
+        }
+        startInstanceUpgrade(instanceId, newest.tag);
+    });
     connect(m_catalog, &HorizonCatalog::fetchFailed, this, [this](const QString &message) {
+        if (isAndroidMode()) {
+            refreshAndroidUi();
+            return;
+        }
         m_buildStatus->setText(message);
         updateActionState();
+        if (m_pendingCatalogUpgrade) {
+            m_pendingCatalogUpgrade = false;
+            const QString instanceId = m_pendingUpdateInstanceId;
+            m_pendingUpdateInstanceId.clear();
+            NotificationManager::showError(this, message);
+            emit instanceUpgradeFinished(instanceId, false, message);
+        }
     });
 
     connect(m_installer, &HorizonGameInstaller::progress, this, &RustEditionPage::onBuildProgress);
@@ -164,57 +208,63 @@ RustEditionPage::RustEditionPage(QWidget *parent)
         updateActionState();
     });
 
-    // 安卓端：Rust 版跑的是社区移植版（Starling），状态与下载进度单独一条线
+    // 安卓端：界面和电脑版是同一套，状态、下载进度与安装结果来自社区移植版（Starling）
     if (isAndroidMode()) {
         auto *port = HorizonAndroidAppService::instance();
         connect(port, &HorizonAndroidAppService::stateChanged, this,
                 &RustEditionPage::refreshAndroidUi);
         connect(port, &HorizonAndroidAppService::releaseFailed, this,
                 [this](const QString &message) {
-                    if (m_androidHint) {
-                        m_androidHint->setText(message);
-                        m_androidHint->show();
+                    if (m_updateHint) {
+                        m_updateHint->setText(message);
+                        m_updateHint->show();
                     }
                     appendLog(message);
                     refreshAndroidUi();
                 });
         connect(port, &HorizonAndroidAppService::downloadProgress, this,
                 [this](qint64 received, qint64 total) {
-                    if (!m_androidProgress)
-                        return;
-                    m_androidProgress->setVisible(true);
-                    if (total > 0) {
-                        m_androidProgress->setRange(0, 100);
-                        m_androidProgress->setValue(
-                            static_cast<int>(received * 100 / total));
-                        if (m_androidProgressLabel) {
-                            m_androidProgressLabel->setText(
-                                tr("正在下载安装包：%1 / %2")
-                                    .arg(HorizonPaths::humanSize(received),
-                                         HorizonPaths::humanSize(total)));
-                        }
-                    } else {
-                        m_androidProgress->setRange(0, 0);
-                        if (m_androidProgressLabel) {
-                            m_androidProgressLabel->setText(
-                                tr("正在下载安装包：%1")
-                                    .arg(HorizonPaths::humanSize(received)));
+                    if (m_runtimeProgressBar) {
+                        m_runtimeProgressBar->setVisible(true);
+                        if (total > 0) {
+                            m_runtimeProgressBar->setRange(0, 100);
+                            m_runtimeProgressBar->setValue(
+                                static_cast<int>(received * 100 / total));
+                        } else {
+                            m_runtimeProgressBar->setRange(0, 0);
                         }
                     }
+                    const QString progressText =
+                        total > 0
+                            ? tr("正在下载手机版安装包：%1 / %2")
+                                  .arg(HorizonPaths::humanSize(received),
+                                       HorizonPaths::humanSize(total))
+                            : tr("正在下载手机版安装包：%1")
+                                  .arg(HorizonPaths::humanSize(received));
+                    if (m_runtimeProgressLabel) {
+                        m_runtimeProgressLabel->setText(progressText);
+                        m_runtimeProgressLabel->show();
+                    }
+                    if (m_updateHint) {
+                        m_updateHint->setText(progressText);
+                        m_updateHint->show();
+                    }
+                    if (m_flowStatus)
+                        m_flowStatus->setText(progressText);
                 });
         connect(port, &HorizonAndroidAppService::installFinished, this,
                 [this](bool ok, const QString &message) {
-                    if (m_androidProgress)
-                        m_androidProgress->setVisible(false);
-                    if (m_androidProgressLabel)
-                        m_androidProgressLabel->setVisible(false);
+                    if (m_runtimeProgressBar)
+                        m_runtimeProgressBar->hide();
+                    if (m_runtimeProgressLabel)
+                        m_runtimeProgressLabel->hide();
                     if (ok)
                         NotificationManager::showSuccess(this, message);
                     else
                         NotificationManager::showError(this, message);
-                    if (m_androidHint) {
-                        m_androidHint->setText(message);
-                        m_androidHint->setVisible(!ok);
+                    if (m_updateHint) {
+                        m_updateHint->setText(message);
+                        m_updateHint->setVisible(!ok);
                     }
                     appendLog(message);
                     refreshAndroidUi();
@@ -297,18 +347,16 @@ QVBoxLayout *RustEditionPage::createSectionContent(const QString &title, const Q
 
 void RustEditionPage::buildOverviewSection()
 {
-    if (isAndroidMode()) {
-        buildAndroidOverviewSection();
-        return;
-    }
-
     QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Overview));
-    QVBoxLayout *layout = createSectionContent(
-        tr("Rust 版"),
-        tr("Rust 版是社区用 Rust 重写的《我的世界》（Horizon），内容对应 Java 版 26.3。"
-           "首页已经和 Java 版一致；装版本走「资源 → 安装新实例」，登录在顶栏账户卡，"
-           "日志与存档在「实例管理」的实例卡片里，这一页是控制台总览。"),
-        page);
+    const QString overviewSubtitle =
+        isAndroidMode()
+            ? tr("手机端的 Rust 版是社区移植的 Starling（原名 Horizon Android），界面与电脑版一致；"
+                 "装好手机版后从这里启动。版本、账号、存档都在手机版自己的 App 里，"
+                 "方块盒子负责下载、安装、更新与启动。")
+            : tr("Rust 版是社区用 Rust 重写的《我的世界》（Horizon），内容对应 Java 版 26.3。"
+                 "首页已经和 Java 版一致；装版本走「资源 → 安装新实例」，登录在顶栏账户卡，"
+                 "日志与存档在「实例管理」的实例卡片里，这一页是控制台总览。");
+    QVBoxLayout *layout = createSectionContent(tr("Rust 版"), overviewSubtitle, page);
     QWidget *content = layout->parentWidget();
 
     QHBoxLayout *badgeRow = new QHBoxLayout();
@@ -333,7 +381,10 @@ void RustEditionPage::buildOverviewSection()
     // ── 当前实例（首页启动入口）──
     QWidget *activeCard = createCard(
         tr("当前实例"),
-        tr("选好实例、启动前体检，然后直接进游戏；实例的版本、资源与存档都在独立页面里管理。"),
+        isAndroidMode()
+            ? tr("手机版 Rust 版就是这里的当前实例：先安装或更新，再一键启动；"
+                 "它的版本、资源、账号与存档由 Starling 自己管理。")
+            : tr("选好实例、启动前体检，然后直接进游戏；实例的版本、资源与存档都在独立页面里管理。"),
         content);
     auto *activeLayout = static_cast<QVBoxLayout *>(activeCard->layout());
 
@@ -388,6 +439,11 @@ void RustEditionPage::buildOverviewSection()
     connect(m_healthBtn, &QPushButton::clicked, this, [this]() { runHealthCheck(); });
     activeButtons->addWidget(m_healthBtn);
 
+    m_shortcutBtn = makeButton(activeCard, tr("发送快捷方式到桌面"), false);
+    m_shortcutBtn->setToolTip(tr("在桌面（手机上是手机桌面）生成一个快捷方式，点它直接启动这个实例"));
+    connect(m_shortcutBtn, &QPushButton::clicked, this, &RustEditionPage::sendActiveShortcut);
+    activeButtons->addWidget(m_shortcutBtn);
+
     m_checkUpdateBtn = makeButton(activeCard, tr("检查更新"), false);
     connect(m_checkUpdateBtn, &QPushButton::clicked, this, &RustEditionPage::checkForUpdates);
     activeButtons->addWidget(m_checkUpdateBtn);
@@ -422,11 +478,22 @@ void RustEditionPage::buildOverviewSection()
         });
         quickRow->addWidget(btn);
     };
+    // 这些入口进实例工作区：左侧有子导航，可直接管设置 / 资源 / 日志
+    auto addWorkspaceQuick = [&](const QString &text, int tab) {
+        QPushButton *btn = makeButton(quickCard, text, false);
+        connect(btn, &QPushButton::clicked, this, [this, tab]() {
+            QString id = activeInstanceId();
+            if (id.isEmpty())
+                id = m_instances->activeInstanceId();
+            emit instanceWorkspaceRequested(id, tab);
+        });
+        quickRow->addWidget(btn);
+    };
     addQuick(tr("安装新实例"), Section::Builds);
     addQuick(tr("账号与登录"), Section::Account);
-    addQuick(tr("日志与诊断"), Section::Logs);
-    addQuick(tr("存档与内容"), Section::Content);
-    addQuick(tr("实例设置"), Section::Settings);
+    addWorkspaceQuick(tr("日志与诊断"), RustInstanceWorkspacePage::Logs);
+    addWorkspaceQuick(tr("存档与内容"), RustInstanceWorkspacePage::Saves);
+    addWorkspaceQuick(tr("实例设置"), RustInstanceWorkspacePage::Settings);
 
     QPushButton *instancesBtn = makeButton(quickCard, tr("实例管理"), false);
     connect(instancesBtn, &QPushButton::clicked, this, [this]() { emit instanceListRequested(); });
@@ -438,7 +505,10 @@ void RustEditionPage::buildOverviewSection()
     // ── 实例快速切换与启动 ──
     QWidget *instanceCard = createCard(
         tr("实例与启动"),
-        tr("每个实例一套存档与设置，版本本体共享，不会重复占几个 G。"),
+        isAndroidMode()
+            ? tr("手机版的实例与存档由 Starling 自己管理；这里保留和电脑版一样的入口，"
+                 "启动游戏时会打开手机版。")
+            : tr("每个实例一套存档与设置，版本本体共享，不会重复占几个 G。"),
         content);
     auto *instanceLayout = static_cast<QVBoxLayout *>(instanceCard->layout());
 
@@ -522,7 +592,9 @@ void RustEditionPage::buildOverviewSection()
     docsBtn->setCursor(Qt::PointingHandCursor);
     docsBtn->setToolTip(tr("在浏览器打开 Horizon 官方站点"));
     connect(docsBtn, &QPushButton::clicked, this, []() {
-        QDesktopServices::openUrl(QUrl(QStringLiteral("https://playhorizon.dev/")));
+        QDesktopServices::openUrl(
+            isAndroidMode() ? QUrl(HorizonAndroidApp::releasesPageUrl())
+                            : QUrl(QStringLiteral("https://playhorizon.dev/")));
     });
     actions->addWidget(docsBtn);
 
@@ -549,18 +621,16 @@ void RustEditionPage::buildOverviewSection()
 
 void RustEditionPage::buildBuildsSection()
 {
-    if (isAndroidMode()) {
-        buildAndroidBuildsSection();
-        return;
-    }
-
     QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Builds));
-    QVBoxLayout *layout = createSectionContent(
-        tr("安装新实例"),
-        tr("给新实例起个名字、选好版本，点「安装」就行：方块盒子会依次装好官方运行时、"
-           "游戏版本，把 26.3 的资源准备到位，最后自动建好实例。"
-           "已经装好的步骤会自动跳过，装到一半中断了也能接着装。"),
-        page);
+    const QString buildsSubtitle =
+        isAndroidMode()
+            ? tr("手机端装 Rust 版就是装手机版 Starling：点「安装」会查询上游最新版本、"
+                 "按本机 CPU 架构下载安装包并交给系统安装器。装好后就能一键启动；"
+                 "版本与 26.3 资源由手机版自己准备，不需要在电脑上先装一遍。")
+            : tr("给新实例起个名字、选好版本，点「安装」就行：方块盒子会依次装好官方运行时、"
+                 "游戏版本，把 26.3 的资源准备到位，最后自动建好实例。"
+                 "已经装好的步骤会自动跳过，装到一半中断了也能接着装。");
+    QVBoxLayout *layout = createSectionContent(tr("安装新实例"), buildsSubtitle, page);
     QWidget *content = layout->parentWidget();
 
     // ── 安装表单：与 Java 版安装实例页同一套样式（loaderTopCard）──
@@ -691,8 +761,11 @@ void RustEditionPage::buildBuildsSection()
     // ── 运行时：单独重装 / 打开目录 ──
     QWidget *runtimeCard = createCard(
         tr("运行时"),
-        tr("官方启动器只当无窗口运行时用：方块盒子从官方镜像下载、校验后放进自己的数据目录，"
-           "不修改、也不随安装包二次分发。"),
+        isAndroidMode()
+            ? tr("手机端的「运行时」就是手机版 Rust 版（Starling）的安装包：方块盒子从上游"
+                 "正式发行页下载对应 CPU 架构的安装包，再交给系统安装器；不修改、不二次分发。")
+            : tr("官方启动器只当无窗口运行时用：方块盒子从官方镜像下载、校验后放进自己的数据目录，"
+                 "不修改、也不随安装包二次分发。"),
         content);
     auto *runtimeLayout = static_cast<QVBoxLayout *>(runtimeCard->layout());
 
@@ -706,6 +779,10 @@ void RustEditionPage::buildBuildsSection()
     runtimeButtons->setSpacing(10);
     m_runtimeAction = makeButton(runtimeCard, tr("下载并安装运行时"), false);
     connect(m_runtimeAction, &QPushButton::clicked, this, [this]() {
+        if (isAndroidMode()) {
+            startAndroidInstall();
+            return;
+        }
         if (!isSupportedOnThisPlatform())
             return;
         NotificationManager::showInfo(this, tr("开始准备 Rust 版运行时…"));
@@ -714,9 +791,12 @@ void RustEditionPage::buildBuildsSection()
     runtimeButtons->addWidget(m_runtimeAction);
 
     m_runtimeFolder = makeButton(runtimeCard, tr("打开运行时目录"), false);
-    connect(m_runtimeFolder, &QPushButton::clicked, this, [this]() {
-        QDir().mkpath(HorizonPaths::runtimeRoot());
-        QDesktopServices::openUrl(QUrl::fromLocalFile(HorizonPaths::runtimeRoot()));
+    connect(m_runtimeFolder, &QPushButton::clicked, this, []() {
+        // 手机端的「运行时」是手机版安装包，打开的是安装包下载目录
+        const QString dir = isAndroidMode() ? HorizonAndroidApp::downloadDir()
+                                            : HorizonPaths::runtimeRoot();
+        QDir().mkpath(dir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
     });
     runtimeButtons->addWidget(m_runtimeFolder);
     runtimeButtons->addStretch();
@@ -737,8 +817,11 @@ void RustEditionPage::buildBuildsSection()
     // ── 版本与资源：单独安装 / 删除 / 重新准备 ──
     QWidget *buildCard = createCard(
         tr("版本与资源"),
-        tr("装好的版本由所有实例共用。想单独重装某个版本、或者重新准备一次资源，"
-           "在这里点就行；平时直接用上面的「安装」。"),
+        isAndroidMode()
+            ? tr("手机版的版本与 26.3 资源由 Starling 自己下载和准备；这一栏保留和电脑版"
+                 "一致的位置，手机上不需要单独点。")
+            : tr("装好的版本由所有实例共用。想单独重装某个版本、或者重新准备一次资源，"
+                 "在这里点就行；平时直接用上面的「安装」。"),
         content);
     auto *buildLayout = static_cast<QVBoxLayout *>(buildCard->layout());
 
@@ -794,23 +877,14 @@ void RustEditionPage::buildBuildsSection()
 
 void RustEditionPage::buildAccountSection()
 {
-    if (isAndroidMode()) {
-        buildAndroidNotice(
-            Section::Account, tr("账号与登录"),
-            tr("手机上的 Rust 版是独立的 App，账号在它自己里面登录。"),
-            tr("在手机版的 <b>Accounts</b> 里用微软账号登录（会打开浏览器输入验证码），"
-               "登录状态由它自己加密保存在 App 私有目录里，方块盒子既读不到也没法帮你登录。<br><br>"
-               "需要的是<b>拥有 Java 版的正版微软账号</b>：只有正版账号才能进线上服务器。"
-               "离线名字可以在同一个界面里改。<br><br>"
-               "国际网络访问不畅时，登录这一步可能需要网络代理，方块盒子这一侧无法代为处理。"));
-        return;
-    }
-
     QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Account));
     QVBoxLayout *layout = createSectionContent(
         tr("账号与登录"),
-        tr("用微软正版玩时，Horizon 启动前要用正版账号做一次校验；"
-           "用离线 / 第三方角色玩则不需要登录，直接启动就行。"),
+        isAndroidMode()
+            ? tr("手机版的微软账号在 Starling 自己的 Accounts 里登录；方块盒子读不到它的"
+                 "登录状态，也不能代登。页面结构与电脑版一致，登录这一步请在手机版里完成。")
+            : tr("用微软正版玩时，Horizon 启动前要用正版账号做一次校验；"
+                 "用离线 / 第三方角色玩则不需要登录，直接启动就行。"),
         page);
     QWidget *content = layout->parentWidget();
 
@@ -853,11 +927,16 @@ void RustEditionPage::buildAccountSection()
     layout->addWidget(accountCard);
 
     QLabel *note = new QLabel(
-        tr("说明：这里的登录是 Horizon 官方启动器的微软设备码登录，和方块盒子论坛账号无关；"
-           "换账号时点「重新登录」即可。<br>"
-           "「账户管理 > 角色」里加好的离线 / 第三方账户也能直接用来玩 Rust 版："
-           "这两个身份不需要微软登录，单人游戏和离线模式服务器都能进；"
-           "要进需要正版验证的线上服务器，才必须切到微软正版账户并在这里登录。"), content);
+        isAndroidMode()
+            ? tr("说明：手机版的微软登录、离线名字都在 Starling 自己的 <b>Accounts</b> 页面里，"
+                 "和方块盒子论坛账号无关；登录状态由它加密保存在应用私有目录。"
+                 "需要正版验证的线上服务器，要在手机版里用拥有 Java 版的正版微软账号登录。")
+            : tr("说明：这里的登录是 Horizon 官方启动器的微软设备码登录，和方块盒子论坛账号无关；"
+                 "换账号时点「重新登录」即可。<br>"
+                 "「账户管理 > 角色」里加好的离线 / 第三方账户也能直接用来玩 Rust 版："
+                 "这两个身份不需要微软登录，单人游戏和离线模式服务器都能进；"
+                 "要进需要正版验证的线上服务器，才必须切到微软正版账户并在这里登录。"),
+        content);
     note->setObjectName(QStringLiteral("editionInfoText"));
     note->setWordWrap(true);
     layout->addWidget(note);
@@ -866,25 +945,14 @@ void RustEditionPage::buildAccountSection()
 
 void RustEditionPage::buildLogsSection()
 {
-    if (isAndroidMode()) {
-        buildAndroidNotice(
-            Section::Logs, tr("日志与诊断"),
-            tr("手机版的日志在它自己的 App 私有目录里，方块盒子读不到。"),
-            tr("想让开发者看日志时，在手机版里打开 <b>设置</b> 相关入口导出日志或截图，"
-               "直接发到 <a href=\"https://github.com/starling-client/starling/issues\">"
-               "移植版的仓库</a>最有效。<br><br>"
-               "遇到黑屏、闪退、进不去世界这类问题，先试这三步：<br>"
-               "① 在手机版里把渲染模式换成 <b>Vulkan / compatibility</b>（部分机型驱动兼容性差）；<br>"
-               "② 把分辨率缩放调到 75% 左右、视距降到 8 区块；<br>"
-               "③ 确认手机的 Vulkan 驱动可用（太老的机型跑不起来）。"));
-        return;
-    }
-
     QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Logs));
     QVBoxLayout *layout = createSectionContent(
         tr("日志与诊断"),
-        tr("游戏输出、崩溃报告和启动前体检的结果都在这里；遇到问题先点「复制诊断信息」，"
-           "把结果发给开发者最快。"),
+        isAndroidMode()
+            ? tr("这里记录方块盒子安装、更新与启动手机版的过程，体检结果也在这里显示；"
+                 "手机版自己的游戏日志与崩溃报告在它里面查看。")
+            : tr("游戏输出、崩溃报告和启动前体检的结果都在这里；遇到问题先点「复制诊断信息」，"
+                 "把结果发给开发者最快。"),
         page);
     QWidget *content = layout->parentWidget();
 
@@ -911,6 +979,11 @@ void RustEditionPage::buildLogsSection()
     logTools->addWidget(refreshLogBtn);
     QPushButton *openLogDirBtn = makeButton(logCard, tr("打开日志目录"), false);
     connect(openLogDirBtn, &QPushButton::clicked, this, [this]() {
+        if (isAndroidMode()) {
+            NotificationManager::showInfo(
+                this, tr("手机版的游戏日志在 Starling 里；方块盒子的安装、更新记录显示在本页的日志框里。"));
+            return;
+        }
         const QString id = m_instances->activeInstanceId();
         if (id.isEmpty())
             return;
@@ -937,24 +1010,14 @@ void RustEditionPage::buildLogsSection()
 
 void RustEditionPage::buildContentSection()
 {
-    if (isAndroidMode()) {
-        buildAndroidNotice(
-            Section::Content, tr("存档与内容"),
-            tr("存档、材质包、模组都在手机版自己的私有目录里，方块盒子不代管。"),
-            tr("安卓系统不允许一个应用读另一个应用的私有数据，所以这里的备份、恢复、"
-               "模组安装对手机版都不适用：这些操作请在手机版里做"
-               "（存档在 <b>Saves</b>，材质包在 <b>Packs</b>，模组在 <b>Mods</b>）。<br><br>"
-               "世界格式和 Java 版 26.3 一致，理论上可以互相拷贝；但目前移植版还没做"
-               "存档导入导出，需要的话先等作者补上这个功能。<br><br>"
-               "另外注意：卸载手机版或清掉它的应用数据，存档也会一起没，重要的世界记得先备份。"));
-        return;
-    }
-
     QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Content));
     QVBoxLayout *layout = createSectionContent(
         tr("存档与内容"),
-        tr("Rust 版的世界就是原版格式，存档可以直接备份/恢复；资源包、数据包按原版结构放，"
-           "模组则只认 Horizon 自己的格式，Java 版模组不能直接用。"),
+        isAndroidMode()
+            ? tr("手机版的存档、资源包与模组都在 Starling 自己的应用里；这一页保留与电脑版"
+                 "一致的入口，具体操作请在手机版里做（Saves / Packs / Mods）。")
+            : tr("Rust 版的世界就是原版格式，存档可以直接备份/恢复；资源包、数据包按原版结构放，"
+                 "模组则只认 Horizon 自己的格式，Java 版模组不能直接用。"),
         page);
     QWidget *content = layout->parentWidget();
 
@@ -1002,6 +1065,11 @@ void RustEditionPage::buildContentSection()
     worldTools->addWidget(refreshWorldsBtn);
     QPushButton *openSavesBtn = makeButton(worldsCard, tr("打开存档目录"), false);
     connect(openSavesBtn, &QPushButton::clicked, this, [this]() {
+        if (isAndroidMode()) {
+            NotificationManager::showInfo(
+                this, tr("手机版的存档在 Starling 自己的应用里，方块盒子打不开它的目录。"));
+            return;
+        }
         const QString id = m_instances->activeInstanceId();
         if (id.isEmpty())
             return;
@@ -1040,16 +1108,6 @@ void RustEditionPage::buildContentSection()
 
 void RustEditionPage::buildSettingsSection()
 {
-    if (isAndroidMode()) {
-        buildAndroidNotice(
-            Section::Settings, tr("实例设置"),
-            tr("手机版的实例、按键与渲染设置都在它自己的 App 里。"),
-            tr("安卓端没有方块盒子管理的 Rust 实例：实例、触摸方案、渲染模式、视距、"
-               "自动进服地址都在手机版的 <b>Settings</b> / <b>Options</b> 里设置。<br><br>"
-               "方块盒子这边只负责：装好、启动、提示更新。"));
-        return;
-    }
-
     // 本分区直接嵌 Java 版同款的实例设置页：它自带「实例设置 / 重置 / 保存设置」
     // 工具栏与滚动区，这里不再套一层标题，避免出现两个「实例设置」。
     QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Settings));
@@ -1069,208 +1127,40 @@ void RustEditionPage::buildSettingsSection()
     });
     connect(m_instanceSettingsPage, &RustInstanceSettingsPage::manageBuildsRequested, this,
             [this]() { showSection(Section::Builds); });
+    connect(m_instanceSettingsPage, &RustInstanceSettingsPage::upgradeRequested, this,
+            &RustEditionPage::upgradeInstance);
+    connect(m_instanceSettingsPage, &RustInstanceSettingsPage::rollbackRequested, this,
+            &RustEditionPage::rollbackInstance);
+    connect(m_instanceSettingsPage, &RustInstanceSettingsPage::healthCheckRequested, this,
+            &RustEditionPage::runHealthCheck);
+    connect(m_instanceSettingsPage, &RustInstanceSettingsPage::prepareRequested, this,
+            &RustEditionPage::prepareInstance);
+    connect(m_instanceSettingsPage, &RustInstanceSettingsPage::accountRequested, this,
+            [this]() { showSection(Section::Account); });
+    // 升级进度在这页也看得到，不用为了等下载切回实例管理
+    connect(this, &RustEditionPage::instanceUpgradeStarted, m_instanceSettingsPage,
+            &RustInstanceSettingsPage::onUpgradeStarted);
+    connect(this, &RustEditionPage::instanceUpgradeProgress, m_instanceSettingsPage,
+            &RustInstanceSettingsPage::onUpgradeProgress);
+    connect(this, &RustEditionPage::instanceUpgradeFinished, m_instanceSettingsPage,
+            &RustInstanceSettingsPage::onUpgradeFinished);
+    connect(m_instanceSettingsPage, &RustInstanceSettingsPage::instanceRemoved, this,
+            [this](const QString &) {
+        // 删掉的正是当前设置的对象：回实例列表，别停在一个不存在的实例上
+        refreshInstanceCombo();
+        refreshActiveInstance();
+        emit instanceListRequested();
+    });
 }
 
-// ─────────────────── 安卓端：社区移植版（Starling） ───────────────────
-
-void RustEditionPage::buildAndroidOverviewSection()
-{
-    QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Overview));
-    QVBoxLayout *layout = createSectionContent(
-        tr("Rust 版（安卓）"),
-        tr("手机上跑的 Rust 版是社区移植的 Starling（原名 Horizon Android）：它把 Horizon 编成了一个独立 App，"
-           "自带启动器、触摸操作与资源下载，不需要电脑准备资源，也不需要 Java。"
-           "方块盒子这边负责帮你装好、一键启动并提示更新。"),
-        page);
-    QWidget *content = layout->parentWidget();
-
-    // ① 安装状态与操作
-    QWidget *stateCard = createCard(
-        tr("手机版安装状态"),
-        tr("没有装的话，这里按本机 CPU 架构下载对应的安装包，然后交给系统安装器。"),
-        content);
-    auto *stateLayout = static_cast<QVBoxLayout *>(stateCard->layout());
-
-    QHBoxLayout *stateTitleRow = new QHBoxLayout();
-    stateTitleRow->setContentsMargins(0, 0, 0, 0);
-    stateTitleRow->setSpacing(8);
-    m_androidState = new QLabel(tr("检测中…"), stateCard);
-    m_androidState->setObjectName(QStringLiteral("editionBadgeRuntime"));
-    stateTitleRow->addWidget(m_androidState);
-    stateTitleRow->addStretch();
-    stateLayout->addLayout(stateTitleRow);
-
-    m_androidVersion = new QLabel(stateCard);
-    m_androidVersion->setObjectName(QStringLiteral("editionInfoText"));
-    m_androidVersion->setWordWrap(true);
-    stateLayout->addWidget(m_androidVersion);
-
-    m_androidLatest = new QLabel(stateCard);
-    m_androidLatest->setObjectName(QStringLiteral("editionInfoText"));
-    m_androidLatest->setWordWrap(true);
-    stateLayout->addWidget(m_androidLatest);
-
-    m_androidProgress = new QProgressBar(stateCard);
-    m_androidProgress->setTextVisible(false);
-    m_androidProgress->setFixedHeight(6);
-    m_androidProgress->hide();
-    stateLayout->addWidget(m_androidProgress);
-
-    m_androidProgressLabel = new QLabel(stateCard);
-    m_androidProgressLabel->setObjectName(QStringLiteral("editionInfoText"));
-    m_androidProgressLabel->setWordWrap(true);
-    m_androidProgressLabel->hide();
-    stateLayout->addWidget(m_androidProgressLabel);
-
-    m_androidHint = new QLabel(stateCard);
-    m_androidHint->setObjectName(QStringLiteral("editionPlatformHint"));
-    m_androidHint->setWordWrap(true);
-    m_androidHint->hide();
-    stateLayout->addWidget(m_androidHint);
-
-    QHBoxLayout *stateButtons = new QHBoxLayout();
-    stateButtons->setContentsMargins(0, 4, 0, 0);
-    stateButtons->setSpacing(10);
-
-    m_androidLaunchBtn = makeButton(stateCard, tr("启动游戏"), true);
-    connect(m_androidLaunchBtn, &QPushButton::clicked, this, &RustEditionPage::launchAndroidApp);
-    stateButtons->addWidget(m_androidLaunchBtn);
-
-    m_androidInstallBtn = makeButton(stateCard, tr("下载并安装"), false);
-    connect(m_androidInstallBtn, &QPushButton::clicked, this,
-            &RustEditionPage::startAndroidInstall);
-    stateButtons->addWidget(m_androidInstallBtn);
-
-    m_androidRefreshBtn = makeButton(stateCard, tr("检查更新"), false);
-    connect(m_androidRefreshBtn, &QPushButton::clicked, this, [this]() {
-        auto *port = HorizonAndroidAppService::instance();
-        port->refresh();
-        port->fetchLatest(true);
-        refreshAndroidUi();
-    });
-    stateButtons->addWidget(m_androidRefreshBtn);
-
-    m_androidPageBtn = makeButton(stateCard, tr("打开发布页"), false);
-    connect(m_androidPageBtn, &QPushButton::clicked, this, [this]() {
-        QDesktopServices::openUrl(QUrl(HorizonAndroidApp::releasesPageUrl()));
-    });
-    stateButtons->addWidget(m_androidPageBtn);
-
-    stateButtons->addStretch();
-    stateLayout->addLayout(stateButtons);
-    layout->addWidget(stateCard);
-
-    // ② 玩之前要知道的事
-    QWidget *noteCard = createCard(tr("在手机上玩之前"), QString(), content);
-    auto *noteLayout = static_cast<QVBoxLayout *>(noteCard->layout());
-    QLabel *noteText = new QLabel(
-        tr("① 装好后第一次打开，要在里面点一次「下载 Minecraft 26.3」，大约 500 MB，"
-           "资源从 Mojang 官方地址下载；下完之后可以离线玩。<br><br>"
-           "② 它是 26.3 的原生实现，只认 26.3：1.8 ~ 26.2 的存档会在进入时自动升级，"
-           "Java 版的 Forge / Fabric 模组不能装。<br><br>"
-           "③ 账号在 App 里登录（微软正版），存档、材质包、模组都放在它自己的私有目录，"
-           "方块盒子读不到也管不了，所以备份与装模组请用 App 自己的入口。<br><br>"
-           "④ 手机性能决定体验：能把 Vulkan 跑起来、8 区块视距稳定 30 帧以上的机型才比较舒服；"
-           "太老的机器可能一进世界就闪退。<br><br>"
-           "⑤ 这是社区作品，不是方块盒子官方出品，也不是 Mojang 授权产品；"
-           "遇到问题请到它的 GitHub 仓库反馈。"),
-        noteCard);
-    noteText->setObjectName(QStringLiteral("editionInfoText"));
-    noteText->setWordWrap(true);
-    noteText->setTextFormat(Qt::RichText);
-    noteText->setTextInteractionFlags(Qt::TextBrowserInteraction);
-    noteText->setOpenExternalLinks(true);
-    noteLayout->addWidget(noteText);
-    layout->addWidget(noteCard);
-
-    layout->addStretch();
-}
-
-void RustEditionPage::buildAndroidBuildsSection()
-{
-    QWidget *page = m_sectionStack->widget(static_cast<int>(Section::Builds));
-    QVBoxLayout *layout = createSectionContent(
-        tr("版本与更新"),
-        tr("安卓端的版本就是手机版 App 的版本：方块盒子按本机 CPU 架构下载对应的安装包，"
-           "下载完交给系统安装器，覆盖安装不会丢存档。"),
-        page);
-    QWidget *content = layout->parentWidget();
-
-    QWidget *card = createCard(tr("手机版安装包"), QString(), content);
-    auto *cardLayout = static_cast<QVBoxLayout *>(card->layout());
-
-    m_androidBuildStatus = new QLabel(card);
-    m_androidBuildStatus->setObjectName(QStringLiteral("editionInfoTitle"));
-    m_androidBuildStatus->setWordWrap(true);
-    cardLayout->addWidget(m_androidBuildStatus);
-
-    m_androidBuildMeta = new QLabel(card);
-    m_androidBuildMeta->setObjectName(QStringLiteral("editionInfoText"));
-    m_androidBuildMeta->setWordWrap(true);
-    cardLayout->addWidget(m_androidBuildMeta);
-
-    QHBoxLayout *row = new QHBoxLayout();
-    row->setContentsMargins(0, 4, 0, 0);
-    row->setSpacing(10);
-
-    m_androidBuildActionBtn = makeButton(card, tr("下载并安装"), true);
-    connect(m_androidBuildActionBtn, &QPushButton::clicked, this,
-            &RustEditionPage::startAndroidInstall);
-    row->addWidget(m_androidBuildActionBtn);
-
-    QPushButton *releasePageBtn = makeButton(card, tr("打开发布页"), false);
-    connect(releasePageBtn, &QPushButton::clicked, this, [this]() {
-        QDesktopServices::openUrl(QUrl(HorizonAndroidApp::releasesPageUrl()));
-    });
-    row->addWidget(releasePageBtn);
-
-    QPushButton *refreshBtn = makeButton(card, tr("重新检查"), false);
-    connect(refreshBtn, &QPushButton::clicked, this, [this]() {
-        HorizonAndroidAppService::instance()->fetchLatest(true);
-        refreshAndroidUi();
-    });
-    row->addWidget(refreshBtn);
-
-    row->addStretch();
-    cardLayout->addLayout(row);
-    layout->addWidget(card);
-
-    QLabel *note = new QLabel(
-        tr("每个架构的安装包只能装在对应 CPU 的手机上：高通 / 联发科的主流机型是 arm64-v8a，"
-           "少数老设备是 armeabi-v7a，模拟器通常是 x86_64。<br><br>"
-           "安装包来自移植版作者在 GitHub 上发布的正式发行版；方块盒子只做下载与转交，"
-           "不修改、不二次分发。"),
-        content);
-    note->setObjectName(QStringLiteral("editionInfoText"));
-    note->setWordWrap(true);
-    note->setTextFormat(Qt::RichText);
-    layout->addWidget(note);
-    layout->addStretch();
-}
-
-void RustEditionPage::buildAndroidNotice(Section section, const QString &title,
-                                         const QString &subtitle, const QString &body)
-{
-    QWidget *page = m_sectionStack->widget(static_cast<int>(section));
-    QVBoxLayout *layout = createSectionContent(title, subtitle, page);
-    QWidget *content = layout->parentWidget();
-
-    QWidget *card = createCard(title, QString(), content);
-    auto *cardLayout = static_cast<QVBoxLayout *>(card->layout());
-    QLabel *text = new QLabel(body, card);
-    text->setObjectName(QStringLiteral("editionInfoText"));
-    text->setWordWrap(true);
-    text->setTextFormat(Qt::RichText);
-    text->setTextInteractionFlags(Qt::TextBrowserInteraction);
-    text->setOpenExternalLinks(true);
-    cardLayout->addWidget(text);
-    layout->addWidget(card);
-    layout->addStretch();
-}
+// ─────────────── 安卓端：界面与电脑版一致，底层接 Starling ───────────────
 
 void RustEditionPage::refreshAndroidUi()
 {
-    auto *port = HorizonAndroidAppService::instance();
+    if (!isAndroidMode() || !m_runtimeBadge)
+        return;
+
+    HorizonAndroidAppService *port = HorizonAndroidAppService::instance();
     const HorizonAndroidApp::InstalledInfo info = port->installedInfo();
     const HorizonAndroidApp::ReleaseInfo release = port->latest();
     const bool downloading = port->isDownloading();
@@ -1279,121 +1169,286 @@ void RustEditionPage::refreshAndroidUi()
     const QColor green(QStringLiteral("#10B981"));
     const QColor red(QStringLiteral("#EF4444"));
     const QColor amber(QStringLiteral("#F59E0B"));
+    const QColor slate(QStringLiteral("#64748B"));
+    const QColor slateLight(QStringLiteral("#475569"));
+    const QColor slateDark(QStringLiteral("#CBD5E1"));
 
-    // ── 概览：状态徽标 ──
-    if (m_androidState) {
+    // ── 状态徽标：与电脑版同一排，内容换成手机版 ──
+    if (m_runtimeBadge) {
         if (!info.installed) {
-            m_androidState->setText(tr("未安装"));
-            m_androidState->setStyleSheet(badgeStyle(red, QColor(QStringLiteral("#B91C1C")),
+            m_runtimeBadge->setText(tr("手机版未安装"));
+            m_runtimeBadge->setStyleSheet(badgeStyle(red, QColor(QStringLiteral("#B91C1C")),
                                                      QColor(QStringLiteral("#FCA5A5")), 26));
         } else if (update) {
-            m_androidState->setText(tr("可更新"));
-            m_androidState->setStyleSheet(badgeStyle(amber, QColor(QStringLiteral("#B45309")),
+            m_runtimeBadge->setText(tr("手机版可更新"));
+            m_runtimeBadge->setStyleSheet(badgeStyle(amber, QColor(QStringLiteral("#B45309")),
                                                      QColor(QStringLiteral("#FCD34D")), 26));
         } else {
-            m_androidState->setText(tr("已安装"));
-            m_androidState->setStyleSheet(badgeStyle(green, QColor(QStringLiteral("#047857")),
+            m_runtimeBadge->setText(tr("手机版已安装"));
+            m_runtimeBadge->setStyleSheet(badgeStyle(green, QColor(QStringLiteral("#047857")),
                                                      QColor(QStringLiteral("#6EE7B7")), 26));
         }
     }
-
-    if (m_androidVersion) {
-        if (info.installed) {
-            m_androidVersion->setText(
-                info.versionName.isEmpty()
-                    ? tr("手机上的版本：读不到版本号（%1）。").arg(info.packageId)
-                    : tr("手机上的版本：<b>%1</b>（%2）").arg(info.versionName, info.packageId));
-        } else {
-            m_androidVersion->setText(
-                tr("这台手机上还没装手机版 Rust 版。点「下载并安装」即可，"
-                   "安装包下载完成后会弹出系统安装器。"));
-        }
+    if (m_buildBadge) {
+        m_buildBadge->setText(release.valid ? tr("最新 %1").arg(release.tag)
+                                            : tr("最新版本未知"));
+        m_buildBadge->setStyleSheet(badgeStyle(amber, QColor(QStringLiteral("#B45309")),
+                                               QColor(QStringLiteral("#FCD34D")), 30));
+    }
+    if (m_accountBadge) {
+        m_accountBadge->setText(tr("账号在手机版里登录"));
+        m_accountBadge->setStyleSheet(badgeStyle(slate, slateLight, slateDark, 26));
     }
 
-    if (m_androidLatest) {
-        QStringList parts;
-        if (release.valid) {
-            parts << tr("上游最新版本：<b>%1</b>").arg(release.tag);
-            if (release.publishedAt.isValid()) {
-                parts << tr("发布于 %1")
-                             .arg(release.publishedAt.toLocalTime()
-                                      .toString(QStringLiteral("yyyy-MM-dd")));
-            }
-            if (release.apkSize > 0)
-                parts << tr("安装包 %1").arg(HorizonPaths::humanSize(release.apkSize));
-        } else if (port->isFetching()) {
-            parts << tr("正在查询上游最新版本…");
-        } else {
-            parts << tr("还没拿到上游版本信息，点「检查更新」重试。");
-        }
-        parts << tr("本机架构：%1").arg(HorizonAndroidApp::deviceAbi());
-        m_androidLatest->setText(parts.join(QStringLiteral("　·　")));
-    }
-
-    if (m_androidHint) {
-        const QString message = port->lastError();
-        m_androidHint->setText(message);
-        m_androidHint->setVisible(!message.isEmpty());
-    }
-
-    if (m_androidProgressLabel && downloading)
-        m_androidProgressLabel->show();
-
-    // ── 概览：按钮 ──
-    if (m_androidInstallBtn) {
-        if (!info.installed)
-            m_androidInstallBtn->setText(tr("下载并安装"));
+    // ── 当前实例卡：手机端这里就是手机版本体 ──
+    if (m_activeName)
+        m_activeName->setText(tr("手机版 Rust 版"));
+    if (m_updateHint) {
+        QString hint;
+        if (downloading)
+            hint = tr("正在下载手机版安装包…");
+        else if (!info.installed)
+            hint = tr("这台手机还没装手机版 Rust 版，点「升级到最新版」安装。");
         else if (update && release.valid)
-            m_androidInstallBtn->setText(tr("更新到 %1").arg(release.tag));
-        else
-            m_androidInstallBtn->setText(tr("重新下载安装包"));
-        m_androidInstallBtn->setEnabled(!downloading && release.valid);
+            hint = tr("手机上有新版本 %1 可以更新。").arg(release.tag);
+        else if (!port->lastError().isEmpty())
+            hint = port->lastError();
+        m_updateHint->setText(hint);
+        m_updateHint->setVisible(!hint.isEmpty());
     }
-    if (m_androidLaunchBtn) {
-        m_androidLaunchBtn->setEnabled(info.installed && !downloading);
-        m_androidLaunchBtn->setToolTip(info.installed ? QString() : tr("先安装手机版再启动。"));
+    if (m_launchActiveBtn) {
+        m_launchActiveBtn->setText(tr("启动游戏"));
+        m_launchActiveBtn->setEnabled(info.installed && !downloading);
+        m_launchActiveBtn->setToolTip(info.installed ? QString() : tr("先安装手机版再启动。"));
     }
-    if (m_androidRefreshBtn)
-        m_androidRefreshBtn->setEnabled(!downloading);
+    if (m_shortcutBtn) {
+        m_shortcutBtn->setEnabled(info.installed && !downloading);
+        m_shortcutBtn->setToolTip(
+            info.installed ? tr("在手机桌面生成一个快捷方式，点它直接打开手机版 Rust 版")
+                           : tr("先安装手机版再发送快捷方式到桌面。"));
+    }
+    if (m_stopActiveBtn)
+        m_stopActiveBtn->hide();
+    if (m_healthBtn)
+        m_healthBtn->setEnabled(!downloading);
+    if (m_checkUpdateBtn)
+        m_checkUpdateBtn->setEnabled(!downloading);
+    if (m_updateBtn) {
+        const bool offer = update || !info.installed;
+        m_updateBtn->setVisible(offer);
+        if (!info.installed)
+            m_updateBtn->setText(tr("下载并安装手机版"));
+        else if (release.valid)
+            m_updateBtn->setText(tr("升级到 %1").arg(release.tag));
+        m_updateBtn->setEnabled(offer && !downloading && release.valid);
+    }
+    if (m_rollbackBtn)
+        m_rollbackBtn->hide();
+    if (m_instanceListBtn)
+        m_instanceListBtn->setEnabled(true);
 
-    // ── 版本与更新分区 ──
-    if (m_androidBuildStatus) {
-        QString status;
-        if (info.installed && update) {
-            status = tr("已装 %1，可以更新到 %2。")
-                         .arg(info.versionName.isEmpty() ? tr("未知版本") : info.versionName,
-                              release.tag);
-        } else if (info.installed) {
-            status = tr("已是最新（%1）。")
-                         .arg(info.versionName.isEmpty() ? tr("版本号读不到") : info.versionName);
-        } else {
-            status = tr("还没安装。");
-        }
-        m_androidBuildStatus->setText(status);
+    // ── 实例与启动卡：手机端的实例由 Starling 自己管，这里只保留启动 ──
+    if (m_instanceCombo) {
+        m_instanceCombo->blockSignals(true);
+        m_instanceCombo->clear();
+        m_instanceCombo->addItem(tr("手机版 Rust 版"), QString());
+        m_instanceCombo->setEnabled(false);
+        m_instanceCombo->blockSignals(false);
     }
-    if (m_androidBuildMeta) {
-        QStringList meta;
-        meta << tr("本机架构：%1").arg(HorizonAndroidApp::deviceAbi());
-        if (release.valid) {
-            meta << tr("最新版本：%1").arg(release.tag);
-            meta << tr("安装包：%1")
-                        .arg(release.apkAssetName.isEmpty() ? tr("未知") : release.apkAssetName);
-            if (release.apkSize > 0)
-                meta << tr("大小：%1").arg(HorizonPaths::humanSize(release.apkSize));
-            if (release.publishedAt.isValid()) {
-                meta << tr("发布时间：%1")
-                            .arg(release.publishedAt.toLocalTime()
-                                     .toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+    if (m_instanceInfo) {
+        m_instanceInfo->setText(
+            tr("手机版的实例、存档与账号由 Starling 自己管理；方块盒子负责安装、更新与启动。"));
+    }
+    QPushButton *instanceBtns[] = { m_newInstanceBtn, m_renameInstanceBtn, m_deleteInstanceBtn,
+                                    m_openInstanceBtn, m_setTagBtn };
+    for (QPushButton *btn : instanceBtns) {
+        if (btn) {
+            btn->setEnabled(false);
+            btn->setToolTip(tr("手机版的实例由 Starling 自己管理，这里不能新建或修改。"));
+        }
+    }
+    if (m_launchBtn) {
+        m_launchBtn->setEnabled(info.installed && !downloading);
+        m_launchBtn->setText(tr("启动游戏"));
+    }
+    if (m_stopBtn)
+        m_stopBtn->hide();
+    if (m_launchStatus) {
+        m_launchStatus->setText(
+            info.installed
+                ? tr("已安装 %1；点「启动游戏」打开手机版。")
+                      .arg(info.versionName.isEmpty() ? tr("手机版") : info.versionName)
+                : tr("还没安装手机版 Rust 版。到「资源 → 安装新实例」安装。"));
+    }
+
+    // ── 安装新实例：版式不变，手机端这一页就是安装 / 更新手机版 ──
+    if (m_instanceNameEdit) {
+        m_instanceNameEdit->setText(tr("手机版 Rust 版"));
+        m_instanceNameEdit->setEnabled(false);
+    }
+    if (m_buildCombo) {
+        m_buildCombo->blockSignals(true);
+        m_buildCombo->clear();
+        m_buildCombo->addItem(tr("手机版（Starling）"), QString());
+        m_buildCombo->setEnabled(false);
+        m_buildCombo->blockSignals(false);
+    }
+    if (m_mcVersionCombo)
+        m_mcVersionCombo->setEnabled(false);
+    if (m_minecraftDirLabel) {
+        m_minecraftDirLabel->setText(
+            tr("手机版由 Starling 自己下载 26.3 资源（首次约 500 MB），方块盒子不代管。"));
+    }
+    if (m_pickMinecraftBtn) {
+        m_pickMinecraftBtn->setEnabled(false);
+        m_pickMinecraftBtn->setToolTip(tr("手机版的 26.3 资源在 Starling 里准备，不需要选文件夹。"));
+    }
+    if (m_installFlowBtn) {
+        m_installFlowBtn->setText(downloading ? tr("安装中…") : tr("安装"));
+        m_installFlowBtn->setEnabled(!downloading && release.valid);
+        m_installFlowBtn->setToolTip(tr("下载手机版 Rust 版的安装包并交给系统安装器。"));
+    }
+    if (m_flowProgressBar)
+        m_flowProgressBar->hide();
+    if (m_flowDetail)
+        m_flowDetail->hide();
+    if (m_flowStatus) {
+        if (!downloading) {
+            if (release.valid) {
+                m_flowStatus->setText(
+                    tr("点「安装」会下载 %1（%2）并交给系统安装器；覆盖安装不会丢存档。")
+                        .arg(release.tag, HorizonAndroidApp::deviceAbi()));
+            } else if (port->isFetching()) {
+                m_flowStatus->setText(tr("正在查询上游最新版本…"));
+            } else {
+                m_flowStatus->setText(tr("还没拿到上游版本信息，点「检查更新」重试。"));
             }
-        } else {
-            meta << tr("最新版本：未知");
         }
-        m_androidBuildMeta->setText(meta.join(QStringLiteral("　·　")));
     }
-    if (m_androidBuildActionBtn) {
-        m_androidBuildActionBtn->setEnabled(!downloading && release.valid);
-        m_androidBuildActionBtn->setText(downloading ? tr("正在下载…") : tr("下载并安装"));
+
+    // 步骤条：位置和样式与电脑版一致，只是换成手机端安装手机版的几步
+    const QStringList mobileSteps = {
+        tr("检测手机版"), tr("查询最新版"), tr("下载安装包"), tr("交给系统安装"), tr("启动游戏")
+    };
+    const QColor primary = ThemeManager::instance()->currentThemeColor();
+    for (int i = 0; i < m_flowStepLabels.size() && i < mobileSteps.size(); ++i) {
+        QLabel *pill = m_flowStepLabels.at(i);
+        bool done = false;
+        switch (i) {
+        case 0: done = info.installed; break;
+        case 1: done = release.valid; break;
+        case 2: done = release.valid && info.installed && !downloading; break;
+        case 3: done = info.installed; break;
+        case 4: done = info.installed; break;
+        default: break;
+        }
+        const bool current = downloading && i == 2;
+        QColor tone = slate;
+        QColor textLight = slateLight;
+        QColor textDark = slateDark;
+        QString prefix = QStringLiteral("○ ");
+        if (done) {
+            tone = green;
+            textLight = QColor(QStringLiteral("#047857"));
+            textDark = QColor(QStringLiteral("#6EE7B7"));
+            prefix = QStringLiteral("✓ ");
+        } else if (current) {
+            tone = primary;
+            textLight = primary.darker(130);
+            textDark = primary.lighter(170);
+            prefix = QStringLiteral("● ");
+        }
+        pill->setProperty("stepName", mobileSteps.at(i));
+        pill->setText(prefix + mobileSteps.at(i));
+        pill->setStyleSheet(badgeStyle(tone, textLight, textDark, 26));
     }
+
+    // ── 运行时卡：手机端对应手机版安装包 ──
+    if (m_runtimeStatus) {
+        if (info.installed) {
+            QString text = tr("手机版已安装：<b>%1</b>（%2）。")
+                               .arg(info.versionName.isEmpty() ? tr("版本号读不到")
+                                                               : info.versionName,
+                                    info.packageId);
+            if (release.valid)
+                text += tr(" 上游最新：<b>%1</b>。").arg(release.tag);
+            m_runtimeStatus->setText(text);
+        } else {
+            m_runtimeStatus->setText(
+                tr("这台手机还没装手机版 Rust 版（Starling）。点右边的按钮下载对应 CPU 架构的"
+                   "安装包，下载完会交给系统安装器。"));
+        }
+    }
+    if (m_runtimeAction) {
+        if (!info.installed)
+            m_runtimeAction->setText(tr("下载并安装手机版"));
+        else if (update && release.valid)
+            m_runtimeAction->setText(tr("更新到 %1").arg(release.tag));
+        else
+            m_runtimeAction->setText(tr("重新下载安装包"));
+        m_runtimeAction->setEnabled(!downloading && release.valid);
+        m_runtimeAction->setToolTip(
+            tr("安装包来自移植版作者在 GitHub 上的正式发行版；方块盒子只做下载与转交。"));
+    }
+    if (m_runtimeFolder) {
+        m_runtimeFolder->setText(tr("打开安装包目录"));
+        m_runtimeFolder->setEnabled(true);
+    }
+    if (m_runtimeProgressBar && !downloading)
+        m_runtimeProgressBar->hide();
+    if (m_runtimeProgressLabel && !downloading)
+        m_runtimeProgressLabel->hide();
+
+    // ── 版本与资源卡：手机版自己准备 ──
+    if (m_buildStatus) {
+        m_buildStatus->setText(
+            tr("手机版的版本与 26.3 资源由 Starling 自己准备；这是社区移植版，"
+               "不是方块盒子托管的游戏版本。"));
+    }
+    if (m_buildProgressBar)
+        m_buildProgressBar->hide();
+    if (m_buildProgressLabel)
+        m_buildProgressLabel->hide();
+    QPushButton *buildBtns[] = { m_installBuildBtn, m_prepareBtn, m_removeBuildBtn };
+    for (QPushButton *btn : buildBtns) {
+        if (btn) {
+            btn->setEnabled(false);
+            btn->setToolTip(tr("手机版的版本与资源在 Starling 里管理，方块盒子不代办。"));
+        }
+    }
+
+    // ── 账号与登录：账号在手机版里 ──
+    if (m_launchIdentity) {
+        m_launchIdentity->setText(
+            tr("手机版的启动由 Starling 自己完成，进游戏用的是它里面登录 / 设置的账号。"
+               "方块盒子只负责把手机版装好并打开。"));
+    }
+    if (m_accountStatus) {
+        m_accountStatus->setText(
+            tr("手机版的微软账号在 Starling 的 <b>Accounts</b> 里登录；登录状态保存在它自己的"
+               "应用私有目录里，方块盒子读不到、也不能代登。"));
+    }
+    if (m_signInBtn) {
+        m_signInBtn->setText(tr("在手机版里登录"));
+        m_signInBtn->setEnabled(false);
+        m_signInBtn->setToolTip(tr("请打开手机版 Rust 版，在它里面的 Accounts 里登录。"));
+    }
+    if (m_signInCode)
+        m_signInCode->hide();
+    if (m_openSignInBtn)
+        m_openSignInBtn->hide();
+
+    // ── 存档与内容：都在手机版私有目录 ──
+    if (m_worldSummary) {
+        m_worldSummary->setText(
+            tr("手机版的存档、资源包和模组都在 Starling 自己的应用里，方块盒子读不到。"
+               "请在手机版里管理（Saves / Packs / Mods）。"));
+    }
+    if (m_worldList)
+        m_worldList->clear();
+
+    // 手机版没有方块盒子托管的实例：实例设置页保持同一套界面，只是没有可选的实例
+    syncSettingsPage();
 }
 
 void RustEditionPage::startAndroidInstall()
@@ -1409,20 +1464,21 @@ void RustEditionPage::startAndroidInstall()
     if (!port->latest().valid) {
         port->fetchLatest(true);
         NotificationManager::showInfo(this,
-                                      tr("正在查询最新版本，查到后再点一次「下载并安装」。"));
+                                      tr("正在查询最新版本，查到后再点一次「安装」。"));
         refreshAndroidUi();
         return;
     }
 
-    if (m_androidProgress) {
-        m_androidProgress->setRange(0, 0);
-        m_androidProgress->show();
+    if (m_runtimeProgressBar) {
+        m_runtimeProgressBar->setRange(0, 0);
+        m_runtimeProgressBar->show();
     }
-    if (m_androidProgressLabel) {
-        m_androidProgressLabel->setText(tr("准备下载安装包…"));
-        m_androidProgressLabel->show();
+    if (m_runtimeProgressLabel) {
+        m_runtimeProgressLabel->setText(tr("准备下载手机版安装包…"));
+        m_runtimeProgressLabel->show();
     }
-
+    if (m_updateHint)
+        m_updateHint->setText(tr("正在准备下载手机版安装包…"));
     port->installLatest();
     refreshAndroidUi();
 }
@@ -1435,10 +1491,12 @@ void RustEditionPage::launchAndroidApp()
     QString error;
     if (!HorizonAndroidAppService::instance()->launch(&error)) {
         NotificationManager::showError(this, error);
-        if (m_androidHint) {
-            m_androidHint->setText(error);
-            m_androidHint->show();
+        if (m_updateHint) {
+            m_updateHint->setText(error);
+            m_updateHint->show();
         }
+        if (m_launchStatus)
+            m_launchStatus->setText(error);
     }
 }
 
@@ -1581,6 +1639,10 @@ void RustEditionPage::setActiveInstance(const QString &id)
 
 void RustEditionPage::refreshActiveInstance()
 {
+    if (isAndroidMode()) {
+        refreshAndroidUi();
+        return;
+    }
     if (!m_activeName)
         return;
 
@@ -1594,6 +1656,8 @@ void RustEditionPage::refreshActiveInstance()
         m_activeState->setStyleSheet(QString());
         m_launchActiveBtn->setEnabled(false);
         m_healthBtn->setEnabled(false);
+        if (m_shortcutBtn)
+            m_shortcutBtn->setEnabled(false);
         m_instanceListBtn->setEnabled(true);
         m_updateHint->hide();
         m_updateBtn->hide();
@@ -1652,6 +1716,8 @@ void RustEditionPage::refreshActiveInstance()
     m_launchActiveBtn->setText(running ? tr("游戏运行中…") : tr("启动游戏"));
     m_stopActiveBtn->setVisible(running);
     m_healthBtn->setEnabled(!m_session->isGameRunning());
+    if (m_shortcutBtn)
+        m_shortcutBtn->setEnabled(true);
 
     const bool canRollback = !instance.previousTag.isEmpty()
                              && HorizonPaths::isTagInstalled(instance.previousTag);
@@ -1665,6 +1731,8 @@ void RustEditionPage::refreshActiveInstance()
 
 void RustEditionPage::refreshUpdateHint()
 {
+    if (isAndroidMode())
+        return;
     if (!m_updateHint || !m_updateBtn)
         return;
 
@@ -1705,6 +1773,10 @@ void RustEditionPage::refreshUpdateHint()
 
 void RustEditionPage::onInstanceManagerChanged()
 {
+    if (isAndroidMode()) {
+        refreshAndroidUi();
+        return;
+    }
     refreshActiveInstance();
     syncSettingsPage();
 }
@@ -1749,6 +1821,10 @@ void RustEditionPage::setProgress(QProgressBar *bar, QLabel *label, const QStrin
 
 void RustEditionPage::refreshRuntimeUi()
 {
+    if (isAndroidMode()) {
+        refreshAndroidUi();
+        return;
+    }
     if (!m_runtimeStatus)
         return;
 
@@ -1817,6 +1893,10 @@ void RustEditionPage::refreshRuntimeUi()
 
 void RustEditionPage::refreshBuildCombo()
 {
+    if (isAndroidMode()) {
+        refreshAndroidUi();
+        return;
+    }
     if (!m_buildCombo)
         return;
 
@@ -1916,6 +1996,10 @@ void RustEditionPage::updateBuildDetail()
 
 void RustEditionPage::refreshInstanceCombo()
 {
+    if (isAndroidMode()) {
+        refreshAndroidUi();
+        return;
+    }
     if (!m_instanceCombo)
         return;
 
@@ -1965,6 +2049,8 @@ void RustEditionPage::refreshInstanceCombo()
 
 void RustEditionPage::updateInstanceDetail()
 {
+    if (isAndroidMode())
+        return;
     const QString id = selectedInstanceId();
     if (id.isEmpty()) {
         m_instanceInfo->setText(tr("新建一个实例，把你的存档与设置单独放一套。"));
@@ -1982,6 +2068,10 @@ void RustEditionPage::updateInstanceDetail()
 
 void RustEditionPage::refreshAccountUi()
 {
+    if (isAndroidMode()) {
+        refreshAndroidUi();
+        return;
+    }
     if (!m_accountStatus)
         return;
 
@@ -2018,8 +2108,12 @@ void RustEditionPage::refreshAccountUi()
 
     if (loggedIn) {
         m_accountStatus->setText(
-            tr("已登录：<b>%1</b>。选微软正版角色时，启动就用这个账号做正版校验。")
-                .arg(m_session->accountName()));
+            HorizonIdentity::authenticRoleSelected()
+                ? tr("已登录：<b>%1</b>。角色页已选中这个正版角色，启动就用它做正版校验。")
+                      .arg(m_session->accountName())
+                : tr("已登录：<b>%1</b>。在「账户管理 > 角色」里选中正版角色后，"
+                     "启动就用这个账号做正版校验。")
+                      .arg(m_session->accountName()));
         m_accountBadge->setText(tr("Horizon 已登录"));
         m_accountBadge->setStyleSheet(badgeStyle(QColor(QStringLiteral("#10B981")),
                                                  QColor(QStringLiteral("#047857")),
@@ -2060,7 +2154,7 @@ void RustEditionPage::refreshAccountUi()
 
 void RustEditionPage::updateActionState()
 {
-    // 安卓端的按钮状态由 refreshAndroidUi 负责（桌面那套控件在这里不存在）
+    // 安卓端的按钮状态由 refreshAndroidUi 负责（界面和电脑版是同一套控件）
     if (isAndroidMode())
         return;
 
@@ -2157,6 +2251,8 @@ void RustEditionPage::onBuildProgress(const QString &stage, int percent)
 {
     const bool running = m_installer->isInstalling() || percent >= 0;
     setProgress(m_buildProgressBar, m_buildProgressLabel, stage, percent, running);
+    if (!m_pendingUpdateTag.isEmpty() && !m_pendingUpdateInstanceId.isEmpty())
+        emit instanceUpgradeProgress(m_pendingUpdateInstanceId, stage, percent);
     updateActionState();
 }
 
@@ -2166,29 +2262,34 @@ void RustEditionPage::onBuildInstalled(const QString &tag, bool ok, const QStrin
     appendLog(message);
     // 安装新实例的流水线自己会提示，且装完会接着准备资源，这里只刷新界面
     const bool flowDriving = m_flow && m_flow->isRunning();
+    const bool upgradePending = !tag.isEmpty() && m_pendingUpdateTag == tag;
     if (ok) {
-        if (!flowDriving)
+        if (!flowDriving && !upgradePending)
             NotificationManager::showSuccess(this, message);
         SettingsManager::instance()->setProperty(kLastBuildKey, tag);
         refreshBuildCombo();
 
-        // 一键升级时下载完成 → 自动切过去
-        if (m_pendingUpdateTag == tag) {
+        // 实例管理页的一键升级：下载完成 → 自动切到这个实例并准备资源
+        if (upgradePending) {
+            const QString targetId = m_pendingUpdateInstanceId.isEmpty()
+                                         ? m_instances->activeInstanceId()
+                                         : m_pendingUpdateInstanceId;
             m_pendingUpdateTag.clear();
-            const HorizonInstance instance =
-                m_instances->instanceById(m_instances->activeInstanceId());
-            if (!instance.id.isEmpty()) {
-                m_instances->setInstanceTag(instance.id, tag, true);
-                if (!HorizonPaths::isTagPrepared(tag) && !instance.minecraftDir.isEmpty()
-                    && QFileInfo(instance.minecraftDir).isDir()) {
-                    appendLog(tr("新版本还没准备资源，开始准备…"));
-                    m_session->startPrepare(tag, instance.minecraftDir);
-                }
-                NotificationManager::showSuccess(this, tr("已升级到 %1。").arg(tag));
+            m_pendingUpdateInstanceId.clear();
+            if (!targetId.isEmpty()) {
+                applyInstanceTag(targetId, tag, tr("已升级到 %1。").arg(tag));
+                emit instanceUpgradeFinished(targetId, true, tr("已升级到 %1。").arg(tag));
             }
         }
     } else {
-        m_pendingUpdateTag.clear();
+        if (upgradePending) {
+            const QString targetId = m_pendingUpdateInstanceId.isEmpty()
+                                         ? m_instances->activeInstanceId()
+                                         : m_pendingUpdateInstanceId;
+            m_pendingUpdateTag.clear();
+            m_pendingUpdateInstanceId.clear();
+            emit instanceUpgradeFinished(targetId, false, message);
+        }
         if (!flowDriving)
             NotificationManager::showError(this, message);
     }
@@ -2204,17 +2305,43 @@ void RustEditionPage::onAccountChanged()
 
 void RustEditionPage::onSignInCode(const QString &url, const QString &code)
 {
-    m_signInCode->setText(tr("在浏览器打开 %1，输入验证码 <b>%2</b>。").arg(url, code));
+    m_signInCode->setText(
+        tr("在方块盒子的登录窗口里完成微软账号登录即可（页面会自动带上验证码 <b>%2</b>；"
+           "也可以手动打开 %1 输入）。").arg(url, code));
     m_signInCode->show();
     m_openSignInBtn->show();
     appendLog(tr("微软登录：打开 %1 ，输入验证码 %2").arg(url, code));
 
-    // 直接帮用户打开一次浏览器，少一步复制
-    QDesktopServices::openUrl(QUrl(url));
+    // 登录页放进方块盒子自己的窗口，不再弹系统浏览器
+    if (isVisible())
+        openSignInWindow(url, code);
+}
+
+void RustEditionPage::openSignInWindow(const QString &url, const QString &code)
+{
+    if (!m_loginWindow) {
+        m_loginWindow = new WebLoginWindow(this);
+        connect(m_loginWindow, &WebLoginWindow::closed, this, [this]() {
+            // 用户自己关掉登录窗口＝取消这次登录
+            if (m_session && m_session->isSigningIn())
+                m_session->cancelSignIn();
+        });
+        connect(m_loginWindow, &WebLoginWindow::failed, this, [this](const QString &) {
+            // 内嵌登录页不可用：退回系统浏览器，验证码仍然显示在页面上
+            if (!m_session || !m_session->isSigningIn())
+                return;
+            QDesktopServices::openUrl(QUrl(m_session->signInUrl()));
+        });
+    }
+    // 当前平台没有内嵌浏览器时 open() 返回 false，照旧用系统浏览器
+    if (!m_loginWindow->open(url, tr("登录微软账号"), code))
+        QDesktopServices::openUrl(QUrl(url));
 }
 
 void RustEditionPage::onSignInFinished(bool ok, const QString &message)
 {
+    if (m_loginWindow)
+        m_loginWindow->close();
     m_signInCode->hide();
     m_openSignInBtn->hide();
     appendLog(message);
@@ -2313,8 +2440,14 @@ void RustEditionPage::launchActiveInstance()
     launchInstance(id);
 }
 
-void RustEditionPage::launchInstance(const QString &id)
+void RustEditionPage::launchInstance(const QString &id, const QString &quickSaveName,
+                                     const QString &quickServer)
 {
+    if (isAndroidMode()) {
+        // 手机端的「实例」就是 Starling 这个 App：所有启动入口统一打开它
+        launchAndroidApp();
+        return;
+    }
     if (id.isEmpty() || !m_instances->contains(id)) {
         NotificationManager::showInfo(this, tr("先选一个 Rust 版实例。"));
         return;
@@ -2368,7 +2501,7 @@ void RustEditionPage::launchInstance(const QString &id)
     m_launchTaskInstanceName = instance.name.isEmpty() ? id : instance.name;
     emit launchTaskStarted(m_launchTaskInstanceId, m_launchTaskInstanceName);
 
-    m_session->startPlay(id);
+    m_session->startPlay(id, quickSaveName, quickServer);
     updateActionState();
 }
 
@@ -2380,6 +2513,43 @@ void RustEditionPage::resetLaunchTask()
 
 void RustEditionPage::runHealthCheck(const QString &id)
 {
+    if (isAndroidMode()) {
+        HorizonAndroidAppService *port = HorizonAndroidAppService::instance();
+        port->refresh();
+        const HorizonAndroidApp::InstalledInfo info = port->installedInfo();
+        const HorizonAndroidApp::ReleaseInfo release = port->latest();
+
+        QStringList checks;
+        checks << (info.installed
+                       ? tr("手机版 Rust 版：已安装 %1（%2）")
+                             .arg(info.versionName.isEmpty() ? tr("版本号读不到")
+                                                             : info.versionName,
+                                  info.packageId)
+                       : tr("手机版 Rust 版：还没安装"));
+        checks << tr("本机 CPU 架构：%1").arg(HorizonAndroidApp::deviceAbi());
+        if (release.valid) {
+            checks << tr("上游最新版本：%1%2")
+                          .arg(release.tag,
+                               port->updateAvailable() ? tr("（可以更新）") : tr("（已是最新）"));
+        } else {
+            checks << tr("上游最新版本：还没查到，点「检查更新」重试");
+        }
+        checks << tr("账号、存档、触摸与渲染设置由手机版自己检查，方块盒子只负责安装、更新与启动。");
+
+        AppMessageBox box(this);
+        box.setIcon(info.installed ? AppMessageBox::Information : AppMessageBox::Warning);
+        box.setWindowTitle(info.installed ? tr("手机版 Rust 版已就绪") : tr("手机版 Rust 版还没安装"));
+        box.setText(info.installed ? tr("启动前体检结果：")
+                                   : tr("启动前体检结果：先在「资源 → 安装新实例」安装手机版。"));
+        box.setInformativeText(checks.join(QLatin1Char('\n')));
+        box.setStandardButtons(AppMessageBox::Ok);
+        box.exec();
+
+        appendLog(tr("=== 手机版启动前体检 ===\n%1").arg(checks.join(QLatin1Char('\n'))));
+        refreshAndroidUi();
+        return;
+    }
+
     QString target = id;
     if (target.isEmpty())
         target = m_instances->activeInstanceId();
@@ -2407,42 +2577,192 @@ void RustEditionPage::runHealthCheck(const QString &id)
 
 void RustEditionPage::updateActiveInstance()
 {
-    const HorizonInstance instance =
-        m_instances->instanceById(m_instances->activeInstanceId());
-    if (instance.id.isEmpty())
-        return;
-
-    const HorizonCatalogRelease newest = m_catalog->newest();
-    if (newest.tag.isEmpty() || newest.tag == instance.tag) {
-        NotificationManager::showInfo(this, tr("已经是最新版本了。"));
+    if (isAndroidMode()) {
+        startAndroidInstall();
         return;
     }
+    upgradeInstance(m_instances->activeInstanceId());
+}
 
-    if (!HorizonPaths::isTagInstalled(newest.tag)) {
-        m_pendingUpdateTag = newest.tag;
-        NotificationManager::showInfo(
-            this, tr("正在下载新版本 %1，下载完会自动切换并准备资源。").arg(newest.tag));
-        m_installer->install(newest.tag);
-        return;
+bool RustEditionPage::applyInstanceTag(const QString &instanceId, const QString &tag,
+                                       const QString &successMessage)
+{
+    if (isAndroidMode())
+        return false;
+    const HorizonInstance instance = m_instances->instanceById(instanceId);
+    if (instance.id.isEmpty() || tag.isEmpty())
+        return false;
+    if (!HorizonPaths::isTagInstalled(tag)) {
+        NotificationManager::showError(
+            this, tr("版本 %1 还没装到本机，先到「版本与更新」里装好再切换。").arg(tag));
+        return false;
     }
+    if (instance.tag == tag)
+        return true;
 
-    m_instances->setInstanceTag(instance.id, newest.tag, true);
-    NotificationManager::showSuccess(
-        this, tr("已升级到 %1；旧版本 %2 保留，可随时回滚。").arg(newest.tag, instance.tag));
-    appendLog(tr("实例 %1 升级：%2 → %3").arg(instance.name, instance.tag, newest.tag));
+    m_instances->setInstanceTag(instance.id, tag, true); // 旧版本记为「上一版」，可随时回滚
+    appendLog(tr("实例 %1 版本：%2 → %3").arg(instance.name, instance.tag, tag));
+    if (!successMessage.isEmpty())
+        NotificationManager::showSuccess(this, successMessage);
 
-    // 新版本还没准备资源时，沿用实例上次选的 26.3 目录自动准备一次
-    if (!HorizonPaths::isTagPrepared(newest.tag) && !instance.minecraftDir.isEmpty()
-        && QFileInfo(instance.minecraftDir).isDir()) {
-        appendLog(tr("新版本还没准备资源，开始准备…"));
-        m_session->startPrepare(newest.tag, instance.minecraftDir);
+    // 新版本还没准备资源时，沿用实例自己的 26.3 目录自动准备一次
+    if (!HorizonPaths::isTagPrepared(tag)) {
+        const HorizonInstance updated = m_instances->instanceById(instanceId);
+        if (!updated.minecraftDir.isEmpty() && QFileInfo(updated.minecraftDir).isDir()) {
+            appendLog(tr("新版本还没准备资源，开始准备…"));
+            NotificationManager::showInfo(this, tr("正在准备 %1 的资源，完成后就能启动。").arg(tag));
+            m_session->startPrepare(tag, updated.minecraftDir);
+        } else {
+            NotificationManager::showInfo(
+                this, tr("已切换到 %1，还需要在「版本与更新」里准备一次资源。").arg(tag));
+        }
     }
     refreshActiveInstance();
     refreshBuildCombo();
+    return true;
+}
+
+void RustEditionPage::startInstanceUpgrade(const QString &instanceId, const QString &tag)
+{
+    if (isAndroidMode()) {
+        startAndroidInstall();
+        return;
+    }
+    const HorizonInstance instance = m_instances->instanceById(instanceId);
+    if (instance.id.isEmpty())
+        return;
+    if (tag.isEmpty()) {
+        const QString message = tr("读不到版本清单，检查一下网络或镜像设置。");
+        NotificationManager::showError(this, message);
+        emit instanceUpgradeFinished(instance.id, false, message);
+        return;
+    }
+    if (tag == instance.tag) {
+        NotificationManager::showInfo(this, tr("已经是最新版本了。"));
+        emit instanceUpgradeFinished(instance.id, true, tr("已经是最新版本了。"));
+        return;
+    }
+
+    if (!HorizonPaths::isTagInstalled(tag)) {
+        m_pendingUpdateTag = tag;
+        m_pendingUpdateInstanceId = instance.id;
+        NotificationManager::showInfo(
+            this, tr("正在下载新版本 %1，下载完会自动切换并准备资源。").arg(tag));
+        emit instanceUpgradeStarted(instance.id, tag);
+        m_installer->install(tag);
+        return;
+    }
+
+    applyInstanceTag(instance.id, tag,
+                     tr("已升级到 %1；旧版本 %2 保留，可随时回滚。").arg(tag, instance.tag));
+    emit instanceUpgradeFinished(
+        instance.id, true, tr("已升级到 %1；旧版本 %2 保留，可随时回滚。").arg(tag, instance.tag));
+}
+
+void RustEditionPage::upgradeInstance(const QString &instanceId)
+{
+    if (isAndroidMode()) {
+        startAndroidInstall();
+        return;
+    }
+    const HorizonInstance instance = m_instances->instanceById(instanceId);
+    if (instance.id.isEmpty())
+        return;
+
+    if (m_session->isGameRunning()) {
+        const QString message = tr("「%1」正在运行，先退出游戏再升级。")
+                                    .arg(instance.name.isEmpty() ? instance.id : instance.name);
+        NotificationManager::showInfo(this, message);
+        emit instanceUpgradeFinished(instance.id, false, message);
+        return;
+    }
+    if (m_installer->isInstalling()) {
+        NotificationManager::showInfo(this, tr("正在安装另一个版本，等这次装完再升级。"));
+        return;
+    }
+
+    const HorizonCatalogRelease newest = m_catalog->newest();
+    if (newest.tag.isEmpty()) {
+        // 清单还没拉过：先拉清单，回来后由 fetchedChanged 接着走
+        m_pendingUpdateInstanceId = instance.id;
+        m_pendingCatalogUpgrade = true;
+        m_manualUpdateCheck = true;
+        NotificationManager::showInfo(this, tr("正在获取最新版本信息…"));
+        emit instanceUpgradeStarted(instance.id, QString());
+        m_catalog->fetch(true);
+        return;
+    }
+    startInstanceUpgrade(instance.id, newest.tag);
+}
+
+bool RustEditionPage::switchInstanceVersion(const QString &instanceId, const QString &tag)
+{
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的版本切换在 Starling 里完成，方块盒子这边不能切换实例版本。"));
+        return false;
+    }
+    if (m_session->isGameRunning()) {
+        NotificationManager::showInfo(this, tr("游戏正在运行，先退出游戏再切换版本。"));
+        return false;
+    }
+    const HorizonInstance instance = m_instances->instanceById(instanceId);
+    if (instance.id.isEmpty() || tag.isEmpty())
+        return false;
+    if (instance.tag == tag)
+        return true;
+    return applyInstanceTag(instance.id, tag, tr("已切换到 %1。").arg(tag));
+}
+
+void RustEditionPage::prepareInstance(const QString &instanceId)
+{
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的 26.3 资源由 Starling 自己下载和准备，方块盒子这边不用再点一次。"));
+        return;
+    }
+    const HorizonInstance instance = m_instances->instanceById(instanceId);
+    if (instance.id.isEmpty())
+        return;
+    if (instance.tag.isEmpty() || !HorizonPaths::isTagInstalled(instance.tag)) {
+        NotificationManager::showInfo(
+            this, tr("这个实例还没有装好版本，先去「版本与更新」装一个。"));
+        showSection(Section::Builds);
+        return;
+    }
+    if (m_session->isGameRunning()) {
+        NotificationManager::showInfo(this, tr("游戏正在运行，先退出游戏再准备资源。"));
+        return;
+    }
+    if (m_session->isPreparing()) {
+        NotificationManager::showInfo(this, tr("正在准备另一个版本，等这次完成再试。"));
+        return;
+    }
+
+    QString dir = instance.minecraftDir;
+    if (dir.isEmpty())
+        dir = SettingsManager::instance()->property(kMinecraftDirKey).toString();
+    if (dir.isEmpty() || !QFileInfo(dir).isDir()) {
+        NotificationManager::showInfo(
+            this, tr("先给这个实例选一个 26.3 游戏文件夹，再准备资源。"));
+        showSection(Section::Builds);
+        return;
+    }
+
+    NotificationManager::showInfo(
+        this, tr("正在准备 %1 的资源，完成后就能启动。").arg(instance.tag));
+    m_session->startPrepare(instance.tag, dir);
 }
 
 void RustEditionPage::checkForUpdates()
 {
+    if (isAndroidMode()) {
+        m_manualUpdateCheck = true;
+        NotificationManager::showInfo(this, tr("正在检查手机版 Rust 版的更新…"));
+        HorizonAndroidAppService::instance()->fetchLatest(true);
+        refreshAndroidUi();
+        return;
+    }
     m_manualUpdateCheck = true;
     NotificationManager::showInfo(this, tr("正在检查运行时与游戏版本更新…"));
     m_runtime->fetchLatest();
@@ -2465,22 +2785,35 @@ void RustEditionPage::checkForUpdates()
 
 void RustEditionPage::rollbackActiveInstance()
 {
-    const HorizonInstance instance =
-        m_instances->instanceById(m_instances->activeInstanceId());
-    if (instance.id.isEmpty() || instance.previousTag.isEmpty())
+    rollbackInstance(m_instances->activeInstanceId());
+}
+
+void RustEditionPage::rollbackInstance(const QString &instanceId)
+{
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版没有「回滚上一版」：需要旧版本时重新下载对应安装包覆盖安装即可。"));
         return;
+    }
+    const HorizonInstance instance = m_instances->instanceById(instanceId);
+    if (instance.id.isEmpty())
+        return;
+    if (instance.previousTag.isEmpty()) {
+        NotificationManager::showInfo(this, tr("这个实例还没有可回滚的上一版。"));
+        return;
+    }
+    if (m_session->isGameRunning()) {
+        NotificationManager::showInfo(this, tr("游戏正在运行，先退出游戏再回滚。"));
+        return;
+    }
     if (!HorizonPaths::isTagInstalled(instance.previousTag)) {
         NotificationManager::showError(
             this, tr("上一版 %1 已经被删掉了，先到版本列表重新安装。").arg(instance.previousTag));
         return;
     }
 
-    const QString target = instance.previousTag;
-    m_instances->setInstanceTag(instance.id, target, true); // 旧版本变成新的「上一版」，可再切回
-    NotificationManager::showSuccess(this, tr("已回滚到 %1。").arg(target));
-    appendLog(tr("实例 %1 回滚：%2 → %3").arg(instance.name, instance.tag, target));
-    refreshActiveInstance();
-    refreshBuildCombo();
+    applyInstanceTag(instance.id, instance.previousTag,
+                     tr("已回滚到 %1。").arg(instance.previousTag));
 }
 
 QString RustEditionPage::selectedWorldName() const
@@ -2494,6 +2827,14 @@ void RustEditionPage::refreshWorldList()
 {
     if (!m_worldList || !m_worldSummary)
         return;
+
+    if (isAndroidMode()) {
+        m_worldList->clear();
+        m_worldSummary->setText(
+            tr("手机版的存档、资源包和模组都在 Starling 自己的应用里，方块盒子读不到。"
+               "请在手机版里管理（Saves / Packs / Mods）。"));
+        return;
+    }
 
     const QString id = m_instances->activeInstanceId();
     m_worldList->clear();
@@ -2533,6 +2874,11 @@ void RustEditionPage::refreshWorldList()
 
 void RustEditionPage::backupSelectedWorld()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的存档在 Starling 自己的应用里，备份请在手机版里操作。"));
+        return;
+    }
     const QString id = m_instances->activeInstanceId();
     if (id.isEmpty())
         return;
@@ -2562,6 +2908,11 @@ void RustEditionPage::backupSelectedWorld()
 
 void RustEditionPage::backupActiveWorlds()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的存档在 Starling 自己的应用里，备份请在手机版里操作。"));
+        return;
+    }
     const HorizonInstance instance =
         m_instances->instanceById(m_instances->activeInstanceId());
     if (instance.id.isEmpty())
@@ -2603,6 +2954,11 @@ void RustEditionPage::backupActiveWorlds()
 
 void RustEditionPage::restoreActiveWorld()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的存档在 Starling 自己的应用里，恢复存档请在手机版里操作。"));
+        return;
+    }
     const HorizonInstance instance =
         m_instances->instanceById(m_instances->activeInstanceId());
     if (instance.id.isEmpty())
@@ -2664,6 +3020,11 @@ void RustEditionPage::restoreActiveWorld()
 
 void RustEditionPage::deleteActiveBackup()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的存档在 Starling 自己的应用里，管理备份请在手机版里操作。"));
+        return;
+    }
     const HorizonInstance instance =
         m_instances->instanceById(m_instances->activeInstanceId());
     if (instance.id.isEmpty())
@@ -2717,6 +3078,11 @@ void RustEditionPage::deleteActiveBackup()
 
 void RustEditionPage::installContent(int kind)
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的资源包、数据包与模组在 Starling 自己的应用里，请在手机版里安装。"));
+        return;
+    }
     const HorizonInstance instance =
         m_instances->instanceById(m_instances->activeInstanceId());
     if (instance.id.isEmpty())
@@ -2762,6 +3128,11 @@ void RustEditionPage::installContent(int kind)
 
 void RustEditionPage::openContentFolder(int kind)
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的存档与内容目录在 Starling 的应用私有目录里，方块盒子打不开。"));
+        return;
+    }
     const HorizonInstance instance =
         m_instances->instanceById(m_instances->activeInstanceId());
     if (instance.id.isEmpty())
@@ -2784,6 +3155,13 @@ void RustEditionPage::loadLogTail()
 {
     if (!m_logView)
         return;
+    if (isAndroidMode()) {
+        if (m_logView->toPlainText().trimmed().isEmpty()) {
+            m_logView->setPlainText(
+                tr("这里会显示手机版的安装、更新与启动记录；手机版自己的游戏日志请在它里面查看。"));
+        }
+        return;
+    }
     const QString id = m_instances->activeInstanceId();
     if (id.isEmpty()) {
         m_logView->setPlainText(tr("还没有选择实例。"));
@@ -2804,6 +3182,18 @@ void RustEditionPage::loadLogTail()
 
 void RustEditionPage::showLogs()
 {
+    if (isAndroidMode()) {
+        const QString text = m_logView ? m_logView->toPlainText().trimmed() : QString();
+        if (text.isEmpty()) {
+            NotificationManager::showInfo(
+                this, tr("还没有记录；手机版自己的游戏日志请在它里面查看。"));
+            return;
+        }
+        LaunchLogDialog dialog(this);
+        dialog.setLogs(text.split(QLatin1Char('\n')));
+        dialog.exec();
+        return;
+    }
     const HorizonInstance instance =
         m_instances->instanceById(m_instances->activeInstanceId());
     if (instance.id.isEmpty())
@@ -2822,6 +3212,12 @@ void RustEditionPage::showLogs()
 
 void RustEditionPage::showCrashReports()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的崩溃报告在 Starling 自己的应用里，方块盒子读不到；"
+                     "遇到闪退请把手机版的日志或截图发给移植版作者。"));
+        return;
+    }
     const HorizonInstance instance =
         m_instances->instanceById(m_instances->activeInstanceId());
     if (instance.id.isEmpty())
@@ -2861,6 +3257,31 @@ void RustEditionPage::showCrashReports()
 
 void RustEditionPage::copyDiagnostics()
 {
+    if (isAndroidMode()) {
+        auto *port = HorizonAndroidAppService::instance();
+        const HorizonAndroidApp::InstalledInfo info = port->installedInfo();
+        const HorizonAndroidApp::ReleaseInfo release = port->latest();
+        QStringList lines;
+        lines << QStringLiteral("BlockBox Rust 版（安卓 / Starling）诊断信息");
+        lines << tr("手机版：%1")
+                     .arg(info.installed
+                              ? tr("已安装 %1（%2）")
+                                    .arg(info.versionName.isEmpty() ? tr("版本号读不到")
+                                                                    : info.versionName,
+                                         info.packageId)
+                              : tr("未安装"));
+        lines << tr("本机架构：%1").arg(HorizonAndroidApp::deviceAbi());
+        lines << tr("上游最新：%1").arg(release.valid ? release.tag : tr("未知"));
+        if (!port->lastError().isEmpty())
+            lines << tr("最近错误：%1").arg(port->lastError());
+        lines << tr("手机版自身的账号、存档与游戏日志在 Starling 应用内，方块盒子读不到。");
+        if (m_logView && !m_logView->toPlainText().trimmed().isEmpty())
+            lines << QStringLiteral("--- BlockBox 记录 ---") << m_logView->toPlainText();
+        QGuiApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+        NotificationManager::showSuccess(this, tr("诊断信息已复制，可以直接粘贴给开发者。"));
+        appendLog(tr("诊断信息已复制到剪贴板。"));
+        return;
+    }
     const QString id = m_instances->activeInstanceId().isEmpty()
                            ? selectedInstanceId()
                            : m_instances->activeInstanceId();
@@ -2876,6 +3297,11 @@ void RustEditionPage::copyDiagnostics()
 
 void RustEditionPage::installSelectedBuild()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的版本由 Starling 自己下载和准备；要安装手机版请点上面的「安装」。"));
+        return;
+    }
     const QString tag = selectedBuildTag();
     if (tag.isEmpty())
         return;
@@ -2891,6 +3317,11 @@ void RustEditionPage::installSelectedBuild()
 
 void RustEditionPage::removeSelectedBuild()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的版本由 Starling 自己管理，方块盒子这边不能删除。"));
+        return;
+    }
     const QString tag = selectedBuildTag();
     if (tag.isEmpty())
         return;
@@ -2913,6 +3344,11 @@ void RustEditionPage::removeSelectedBuild()
 
 void RustEditionPage::pickMinecraftDir()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的 26.3 资源由 Starling 自己下载，不需要选游戏文件夹。"));
+        return;
+    }
     QString startDir = savedMinecraftDir();
     if (startDir.isEmpty() || !QFileInfo(startDir).isDir())
         startDir = Platform::getMinecraftDirectory();
@@ -2941,6 +3377,11 @@ void RustEditionPage::pickMinecraftDir()
 
 void RustEditionPage::prepareSelectedBuild()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的 26.3 资源由 Starling 自己下载和准备，方块盒子这边不用再点一次。"));
+        return;
+    }
     const QString tag = selectedBuildTag();
     if (tag.isEmpty())
         return;
@@ -3012,6 +3453,9 @@ void RustEditionPage::refreshGameVersionCombo()
 
 void RustEditionPage::refreshFlowUi()
 {
+    // 安卓端的安装进度由 refreshAndroidUi 按 Starling 的下载 / 安装状态画
+    if (isAndroidMode())
+        return;
     if (!m_installFlowBtn)
         return;
 
@@ -3073,6 +3517,10 @@ void RustEditionPage::refreshFlowUi()
 
 void RustEditionPage::startInstallFlow()
 {
+    if (isAndroidMode()) {
+        startAndroidInstall();
+        return;
+    }
     if (!m_flow)
         return;
     if (m_flow->isRunning()) {
@@ -3236,6 +3684,12 @@ void RustEditionPage::onFlowFinished(bool ok, const QString &message, const QStr
 
 void RustEditionPage::createInstance()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的实例由 Starling 自己管理，方块盒子这边不新建实例；"
+                     "先到「资源 → 安装新实例」把手机版装好并启动即可。"));
+        return;
+    }
     const QStringList installed = HorizonPaths::installedTags();
     if (installed.isEmpty()) {
         NotificationManager::showInfo(this, tr("先安装一个 Rust 版版本，再新建实例。"));
@@ -3265,6 +3719,11 @@ void RustEditionPage::createInstance()
 
 void RustEditionPage::renameInstance()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的实例由 Starling 自己管理，方块盒子这边不能重命名。"));
+        return;
+    }
     const QString id = selectedInstanceId();
     if (id.isEmpty())
         return;
@@ -3282,6 +3741,12 @@ void RustEditionPage::renameInstance()
 
 void RustEditionPage::deleteInstance()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的实例由 Starling 自己管理，方块盒子这边不能删除；"
+                     "要清掉存档请在手机版里操作。"));
+        return;
+    }
     const QString id = selectedInstanceId();
     if (id.isEmpty())
         return;
@@ -3304,14 +3769,68 @@ void RustEditionPage::deleteInstance()
 
 void RustEditionPage::openInstanceFolder()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的实例目录在 Starling 的应用私有目录里，方块盒子打不开。"));
+        return;
+    }
     const QString id = selectedInstanceId();
     if (id.isEmpty())
         return;
     QDesktopServices::openUrl(QUrl::fromLocalFile(HorizonPaths::instanceDir(id)));
 }
 
+void RustEditionPage::sendActiveShortcut()
+{
+    // 手机端没有方块盒子托管的实例：固定的是「打开手机版 Rust 版」的入口
+    if (isAndroidMode()) {
+        const QString title = tr("Rust 版");
+        QString message;
+        if (!QuickLaunchManager::createRustMobileShortcut(title, rustBadgePixmap(), &message)) {
+            AppMessageBox::warning(this, tr("发送失败"), message);
+            return;
+        }
+        AppMessageBox::information(
+            this, tr("已发送到桌面"),
+            tr("请在系统弹窗中点「添加」，手机桌面就会出现「%1」，点它直接打开手机版 Rust 版。")
+                .arg(title));
+        return;
+    }
+
+    QString id = activeInstanceId();
+    if (id.isEmpty())
+        id = m_instances->activeInstanceId();
+    const HorizonInstance instance = m_instances->instanceById(id);
+    if (instance.id.isEmpty()) {
+        NotificationManager::showInfo(this, tr("先选一个 Rust 版实例再发送快捷方式。"));
+        return;
+    }
+
+    QPixmap icon;
+    if (!instance.iconPath.isEmpty() && QFile::exists(instance.iconPath))
+        icon.load(instance.iconPath);
+    if (icon.isNull())
+        icon = rustBadgePixmap();
+
+    QString message;
+    if (!QuickLaunchManager::createRustInstanceShortcut(
+            instance.id, instance.name, HorizonPaths::instanceDir(instance.id), icon, &message)) {
+        AppMessageBox::warning(this, tr("发送失败"), message);
+        return;
+    }
+    AppMessageBox::information(
+        this, tr("已发送到桌面"),
+        tr("桌面已生成「%1」快捷启动文件，双击它就会启动这个 Rust 版实例。")
+            .arg(instance.name));
+}
+
 void RustEditionPage::switchInstanceTag()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的版本由 Starling 自己管理，方块盒子这边不能给实例换版本。"));
+        return;
+    }
     const QString id = selectedInstanceId();
     const QString tag = selectedBuildTag();
     if (id.isEmpty() || tag.isEmpty() || !HorizonPaths::isTagInstalled(tag))
@@ -3325,6 +3844,11 @@ void RustEditionPage::switchInstanceTag()
 
 void RustEditionPage::startSignIn()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的微软登录在 Starling 里完成：打开手机版后到 Accounts 里登录即可。"));
+        return;
+    }
     if (m_session->isSigningIn()) {
         m_session->cancelSignIn();
         return;
@@ -3343,10 +3867,21 @@ void RustEditionPage::startSignIn()
 
 void RustEditionPage::openSignInPage()
 {
+    if (isAndroidMode()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的微软登录在 Starling 里完成：打开手机版后到 Accounts 里登录即可。"));
+        return;
+    }
     const QString url = m_session->signInUrl().isEmpty()
                             ? QStringLiteral("https://www.microsoft.com/link")
                             : m_session->signInUrl();
-    QDesktopServices::openUrl(QUrl(url));
+    if (m_session->signInCode().isEmpty()) {
+        QDesktopServices::openUrl(QUrl(url));
+        return;
+    }
+    openSignInWindow(url, m_session->signInCode());
+    if (m_loginWindow)
+        m_loginWindow->raise();
 }
 
 void RustEditionPage::launchGame()

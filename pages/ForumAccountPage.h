@@ -10,7 +10,9 @@
  * 页面结构（顶部那条品牌 / 导航栏已去掉，直接复用启动器自己的顶栏）：
  *   资料卡：封面横幅 + 头像 + 名称（未登录时显示「未登录」）+ 简介 + 数据 + 右侧登录、注册
  * 简介按 Markdown 渲染（账号设置里可切到预览），和帖子正文同一套排版能力。
- *   内容卡：角色（游戏账户瀑布流）/ 我的主题 / 我的回复 / 我的收藏 / 账号设置
+ *   内容卡：一级页签收成六组——角色（游戏账户）/ 内容（主题 / 回复 / 资源收藏 /
+ *           帖子收藏 / 本地收藏）/ 消息（通知 / 反馈）/ 钱包（积分 / 会员 / 余额 / 账单）/
+ *           游玩（时长统计 / 勋章）/ 账号设置；组内用第二行子页签切换。
  *   登录卡：与论坛登录页同款的两栏形态——左边扫码登录（手机端不显示），
  *          右边「登录 / 注册」切换卡 + 底栏一排第三方图标；找回密码是独立整页
  *
@@ -41,6 +43,7 @@ class ForumPostBrowser;
 class PlaytimeStatsPage;
 class MasonryLayout;
 class QComboBox;
+class QDialog;
 class QFrame;
 class QHBoxLayout;
 class QLabel;
@@ -127,7 +130,7 @@ signals:
     /** 角色页「添加角色」/ 空态按钮：打开账户管理页内层的「添加角色」页 */
     void addGameAccountRequested();
 
-    /** 角色页上点「当前正版角色」卡片：去 Rust 版「账号」页重新登录 / 换微软账号 */
+    /** 角色页上点「正版角色」卡片（Java 版 / 双击）：去 Rust 版「账号」页重新登录 / 换微软账号 */
     void rustAccountRequested();
 
     /** 点击自己的主题 / 回复 / 收藏 / 通知：在启动器内打开帖子详情 */
@@ -156,11 +159,14 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    enum ViewIndex { OverviewView = 0, AuthView = 1, DetailView = 2, RecoverView = 3 };
+    enum ViewIndex { OverviewView = 0, AuthView = 1, DetailView = 2, RecoverView = 3, OAuthJoinView = 4 };
     enum TabIndex { CharactersTab = 0, ThreadsTab = 1, RepliesTab = 2, BookmarksTab = 3,
                     NotificationsTab = 4, FeedbackTab = 5, PointsTab = 6, MedalsTab = 7,
                     PlaytimeTab = 8, MemberTab = 9, WalletTab = 10, BillsTab = 11,
                     SettingsTab = 12 };
+    /** 顶部一级页签：原 13 个零散页签按用途收成 6 组，组内再用子页签切换 */
+    enum GroupTab { CharactersGroup = 0, ContentGroup = 1, MessagesGroup = 2,
+                    WalletGroup = 3, PlaytimeGroup = 4, SettingsGroup = 5 };
     enum ContentIndex { CharactersContent = 0, ThreadsContent = 1, RepliesContent = 2,
                         BookmarksContent = 3, NotificationsContent = 4, FeedbackContent = 5,
                         PointsContent = 6, MedalsContent = 7, PlaytimeContent = 8,
@@ -169,6 +175,17 @@ private:
     enum AuthMode { LoginMode = 0, RegisterMode = 1, RecoverMode = 2 };
     /** 「我的收藏」页签内的子页：资源收藏（在线资源同步） / 帖子收藏（论坛主题） / 本地收藏（实例资源） */
     enum BookmarkSubTab { BookmarkResourceTab = 0, BookmarkThreadTab = 1, BookmarkLocalTab = 2 };
+    /** 当前分组下的一条子页签：目标内容页 + 收藏子页（非收藏为 -1）+ 文案 */
+    struct SubTabSpec
+    {
+        TabIndex tab;
+        int bookmarkSub;
+        QString label;
+    };
+    GroupTab groupForTab(TabIndex tab) const;
+    QVector<SubTabSpec> subTabsForGroup(GroupTab group) const;
+    /** 按当前内容页同步一级页签和组内子页签的选中状态（子页签列表按分组重建） */
+    void syncGroupTabs(TabIndex tab);
 
     struct Palette
     {
@@ -200,10 +217,12 @@ private:
     QWidget *buildAuthCard(QWidget *parent);
     /** 找回密码整页：邮箱 + 验证码 + 新密码（对应网页版 /forgot.html） */
     QWidget *buildRecoverCard(QWidget *parent);
+    /** 第三方授权成功、但没有对应账号时的新页面：注册新账号 / 绑定现有账号 */
+    QWidget *buildOAuthJoinCard(QWidget *parent);
     QWidget *buildLoggedOutContent(QWidget *parent);
     QWidget *buildSettingsContent(QWidget *parent);
     QWidget *buildListContent(QWidget *parent, QVBoxLayout **outLayout);
-    /** 「我的收藏」页：资源收藏 / 帖子收藏 双子页 */
+    /** 「我的收藏」页：资源收藏 / 帖子收藏 / 本地收藏共用这一个列表容器（子页签在上面分组条里） */
     QWidget *buildBookmarksContent(QWidget *parent);
     /** 「通知」页：谁回复 / 提到了我，点击直达帖子并标已读 */
     QWidget *buildNotificationsContent(QWidget *parent);
@@ -269,6 +288,27 @@ private:
      * 只是回来看了眼界面，等它自己出结果就好。
      */
     void abandonWaitingOAuth();
+
+    // ── 第三方授权成功但还没有对应账号：独立新页面（注册新账号 / 绑定现有账号） ──
+    /** 切到新页面，按第三方资料填好头像昵称和建议用户名 */
+    void showOAuthAccountJoin(const QString &provider, const QString &displayName,
+                              const QString &avatar, const QString &username,
+                              const QString &pendingToken);
+    /** 在新页面的「注册新账号 / 绑定现有账号」两个页签之间切换 */
+    void setOAuthJoinMode(bool bindMode);
+    /** 新页面点「注册新账号」：校验用户名、密码与强度后交给服务端用第三方资料建号 */
+    void submitOAuthJoinRegister();
+    /** 新页面注册密码的强度粗算与强度条刷新 */
+    int oauthJoinPasswordStrengthScore(const QString &password) const;
+    void updateOAuthJoinPasswordStrengthUi();
+    /** 新页面点「绑定并登录」：校验用户名密码后交给服务端绑定老账号 */
+    void submitOAuthJoinBind();
+    /** 新页面点「返回登录」：放弃这次待办，回到登录卡 */
+    void cancelOAuthJoin();
+    /** 注册 / 绑定进行中：按钮置灰并换提示 */
+    void setOAuthJoinBusy(bool busy);
+    /** 在新页面上方显示错误并把视图栈高度重新收紧 */
+    void showOAuthJoinError(const QString &message);
 
     // ── 第三方账号绑定（账号设置页里管理绑定的 GitHub / LittleSkin / 微信 等） ──
     /** 把「论坛开启的第三方方式 × 当前账号已绑的」画成一行一个的绑定列表 */
@@ -351,12 +391,19 @@ private:
     /** 重建瀑布流卡片（账户增删、切换后调用） */
     void reloadCharacters();
     /**
-     * @brief 角色页最前面摆一张「当前正版角色」卡片
+     * @brief 角色页最前面摆一张「正版角色」卡片
      *
      * 角色名 / UUID 取自 Horizon 的微软账号；它不是游戏账户列表里的条目，
-     * 只负责让用户看到现在这个正版角色是谁。没有登录时返回 false。
+     * Rust 版里点一下就能把它选成启动身份。没有登录时返回 false。
      */
     bool appendRustAccountCard(QWidget *host);
+    /**
+     * @brief 选中「正版角色」卡片：Rust 版启动改用 Horizon 的微软账号
+     *
+     * 正版角色不在账户列表里，所以单独记一个选中状态（HorizonIdentity）；
+     * 不在 Rust 版、或者还没登录微软账号时，退回原来的「去账号页登录」。
+     */
+    void selectRustAccountRole();
     /** 把某个游戏账户设为当前账户 */
     void switchGameAccount(const QString &accountName);
     /** 取账户皮肤：内存缓存 > 离线 / 缓存文件 > 官方默认皮肤 */
@@ -408,8 +455,6 @@ private:
     void renderThreads();
     void renderReplies();
     void renderBookmarks();
-    /** 「我的收藏」子页切换（资源收藏 / 帖子收藏） */
-    void setBookmarkSubTab(int subTab);
     void renderContentFavorites();
     void loadContentFavorites();
     /** 「本地收藏」子页：实例内收藏的模组/存档/资源包等（LocalFavoritesManager，仅本地） */
@@ -439,7 +484,7 @@ private:
     /** 用方块购买补签卡 / 用一张补签卡补上昨天 */
     void buyMakeupCard();
     void useMakeupCard();
-    /** 「积分」：购买方块（档位列表 / 下单 / 打开支付页 / 轮询到账） */
+    /** 「积分」：购买方块（档位列表 / 下单 / 扫码支付 / 轮询到账） */
     void loadPointsShop();
     void renderPointsShop(const QJsonObject &shop);
     /** 「积分」：会员档位（支持者 / 体验 / 标准），用同一份购买数据渲染 */
@@ -460,9 +505,12 @@ private:
     void loadBills(bool force = false);
     void renderBills();
     void startPayPolling(const QString &outTradeNo, int points, const QString &title,
-                         const QString &payUrl);
+                         const QString &payUrl, const QString &channel = QString());
+    void ensurePayDialog();
     void stopPayPolling();
     void checkPayOrder(bool manual);
+    /** 付完款统一去账单页：重新拉账单，并把刚付的这笔订单标出来 */
+    void goToBillsAfterPayment(const QString &orderNo);
     /** 按签到状态刷新 7 张日期卡的选中 / 已领样式 */
     void refreshPointsDayCards();
     void renderLoading(QVBoxLayout *layout);
@@ -535,9 +583,19 @@ private:
     QWidget *m_profileUserActions = nullptr;   // 已登录：编辑资料 / 退出登录
 
     // 内容卡
-    QList<QPushButton *> m_tabButtons;
-    /** 「我的收藏」内层切换按钮（资源收藏 / 帖子收藏） */
-    QList<QPushButton *> m_bookmarkSubButtons;
+    /** 顶部一级页签（角色 / 内容 / 消息 / 钱包 / 游玩 / 账号设置） */
+    QList<QPushButton *> m_groupButtons;
+    /** 一级页签下面的组内子页签（主题 / 回复 / 资源收藏…），当前分组没有子页时整行隐藏 */
+    QWidget *m_subTabsHost = nullptr;
+    QWidget *m_subTabsTrack = nullptr;
+    QHBoxLayout *m_subTabsLayout = nullptr;
+    QList<QPushButton *> m_subTabButtons;
+    QVector<SubTabSpec> m_subTabSpecs;
+    /** 上次为哪个分组建过子页签；-1 = 还没建 */
+    int m_subTabsGroup = -1;
+    /** 每个一级页签上次停留的内容页，切回该组时直接回到原来那一页 */
+    TabIndex m_groupLastTab[6] = {CharactersTab, ThreadsTab, NotificationsTab,
+                                  PointsTab, PlaytimeTab, SettingsTab};
     QLabel *m_tabHint = nullptr;
     /** 页签卡（角色页 + 各列表页的外框）：首次引导高亮这块用 */
     QWidget *m_tabsCard = nullptr;
@@ -623,22 +681,25 @@ private:
     QLabel *m_billsPurchase = nullptr;
     QLabel *m_billsPool = nullptr;
     QLabel *m_billsPoolText = nullptr;
+    QVBoxLayout *m_billsOrdersLayout = nullptr;
     QVBoxLayout *m_billsListLayout = nullptr;
+    QString m_billsHighlightOrderNo;   ///< 刚付完的那笔订单，在最近订单里标出「本次支付」
     QJsonObject m_billsState;
     bool m_billsLoaded = false;
     // 积分页 · 购买方块
     QWidget *m_pointsShop = nullptr;
     QHBoxLayout *m_pointsShopGrid = nullptr;
     QLabel *m_pointsShopNote = nullptr;
-    QWidget *m_pointsShopPayPanel = nullptr;
-    QLabel *m_pointsShopPayTitle = nullptr;
-    QLabel *m_pointsShopPayText = nullptr;
-    QPushButton *m_pointsShopPayOpen = nullptr;
-    QPushButton *m_pointsShopPayCheck = nullptr;
+    QDialog *m_payDialog = nullptr;
+    QLabel *m_payDialogTitle = nullptr;
+    QLabel *m_payDialogQr = nullptr;
+    QLabel *m_payDialogText = nullptr;
+    QPushButton *m_payDialogOpen = nullptr;
+    QPushButton *m_payDialogCheck = nullptr;
     QTimer *m_payPollTimer = nullptr;
     QHash<QString, QPushButton *> m_pointsShopButtons;   ///< 档位 id → 购买按钮
     QString m_payOrderNo;          ///< 正在等待到账的订单号（空 = 没有在等）
-    QString m_payOrderTitle;       ///< 订单金额 / 档位文案，支付面板上用
+    QString m_payOrderTitle;       ///< 订单金额 / 档位文案，扫码支付弹窗上用
     QString m_payUrl;              ///< 最近一次打开的支付页地址
     int m_payOrderPoints = 0;
     int m_payPollTries = 0;
@@ -759,6 +820,7 @@ private:
     QPushButton *m_oauthReopenBtn = nullptr;
     QPushButton *m_oauthCancelBtn = nullptr;
     QString m_oauthProviderName;
+    QString m_oauthProviderId;               ///< 当前在等的第三方方式 id（决定是否直接拉起 App）
     QString m_oauthVerificationUrl;
     bool m_oauthHasProviders = false;
     bool m_oauthWaitingActive = false;
@@ -801,6 +863,38 @@ private:
     QLineEdit *m_recPasswordEdit = nullptr;
     QLineEdit *m_recConfirmEdit = nullptr;
     QPushButton *m_recSubmitBtn = nullptr;
+
+    // 第三方授权成功、但没有对应方块盒子账号：新页面（注册新账号 / 绑定现有账号）
+    QWidget *m_oauthJoinPage = nullptr;
+    QLabel *m_joinTitle = nullptr;
+    QLabel *m_joinSub = nullptr;
+    QLabel *m_joinIdentityIcon = nullptr;
+    QLabel *m_joinIdentityName = nullptr;
+    QLabel *m_joinIdentityMeta = nullptr;
+    QList<QPushButton *> m_joinTabButtons;
+    QLabel *m_joinError = nullptr;
+    QWidget *m_joinRegisterPanel = nullptr;
+    QWidget *m_joinBindPanel = nullptr;
+    QLineEdit *m_joinRegNameEdit = nullptr;
+    QLineEdit *m_joinRegPasswordEdit = nullptr;
+    QLineEdit *m_joinRegConfirmEdit = nullptr;
+    // 注册新账号的密码强度（四段小条 + 等级文字 + 建议），样式和登录卡的注册页签共用
+    QWidget *m_joinPwStrengthField = nullptr;
+    QList<QFrame *> m_joinPwStrengthSegs;
+    QLabel *m_joinPwStrengthLabel = nullptr;
+    QLabel *m_joinPwStrengthNote = nullptr;
+    QLineEdit *m_joinBindNameEdit = nullptr;
+    QLineEdit *m_joinBindPasswordEdit = nullptr;
+    QPushButton *m_joinRegisterBtn = nullptr;
+    QPushButton *m_joinBindBtn = nullptr;
+    QPushButton *m_joinBackBtn = nullptr;
+    QString m_joinProvider;
+    QString m_joinDisplayName;
+    QString m_joinAvatar;
+    QString m_joinSuggestedUsername;
+    QString m_joinPendingToken;
+    bool m_joinBindMode = false;
+    bool m_joinBusy = false;
 
     // 登录卡
     QLabel *m_authTitle = nullptr;

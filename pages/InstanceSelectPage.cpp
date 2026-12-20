@@ -5,6 +5,7 @@
  * @date   2026-05-10
  */
 #include "InstanceSelectPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QApplication>
 #include <QCache>
@@ -1096,6 +1097,8 @@ void InstanceSelectPage::addInstanceCard(const QFileInfo &instanceInfo, QListWid
     btnLayout->addWidget(deleteBtn);
 
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(cardWidget);
 
     listWidget->setItemWidget(item, cardWidget);
     item->setSizeHint(QSize(0, 76));

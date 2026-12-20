@@ -69,6 +69,7 @@
 #include "utils/ThemeManager.h"
 #include "utils/UpdateChecker.h"
 #include "utils/news/AnnouncementFeed.h"
+#include "utils/SurveyService.h"
 
 namespace {
 
@@ -268,6 +269,12 @@ void maybeCheckUpdates(QWidget *parent)
     QTimer::singleShot(3000, [parent]() {
         UpdateChecker::instance()->checkForUpdates(parent, true);
     });
+}
+
+/// 公告、崩溃上报、更新检查都排完后，开始定时取问卷；弹窗由服务在右下角调度
+void startSurveyPolling(QWidget *parent)
+{
+    SurveyService::instance()->start(parent);
 }
 
 /**
@@ -964,7 +971,10 @@ int main(int argc, char *argv[])
                                      [&w, handlePendingExternalActions, reportCrashThen](bool) {
                         // 重要公告弹窗结束后先处理崩溃报告，再检查更新，避免多个弹窗叠在一起
                         maybeShowImportantAnnouncement(&w, [&w, reportCrashThen]() {
-                            reportCrashThen([&w]() { maybeCheckUpdates(&w); });
+                            reportCrashThen([&w]() {
+                                maybeCheckUpdates(&w);
+                                startSurveyPolling(&w);
+                            });
                         });
                         handlePendingExternalActions();
                     });
@@ -972,7 +982,10 @@ int main(int argc, char *argv[])
                 });
             } else {
                 maybeShowImportantAnnouncement(&w, [&w, reportCrashThen]() {
-                    reportCrashThen([&w]() { maybeCheckUpdates(&w); });
+                    reportCrashThen([&w]() {
+                        maybeCheckUpdates(&w);
+                        startSurveyPolling(&w);
+                    });
                 });
                 handlePendingExternalActions();
             }

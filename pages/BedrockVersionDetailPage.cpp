@@ -5,6 +5,7 @@
  */
 
 #include "BedrockVersionDetailPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QClipboard>
 #include <QDesktopServices>
@@ -12,6 +13,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QNetworkAccessManager>
@@ -32,10 +34,13 @@
 #include "components/CustomCheckBox.h"
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
+#include "platform.h"
 #include "utils/BedrockLauncher.h"
 #include "utils/DownloadTaskManager.h"
+#include "utils/IconHelper.h"
 #include "utils/MultiThreadDownloader.h"
 #include "utils/SettingsManager.h"
+#include "utils/ThemeManager.h"
 #include "utils/bedrock/BedrockInstanceManager.h"
 
 namespace {
@@ -107,12 +112,16 @@ BedrockVersionDetailPage::~BedrockVersionDetailPage()
 void BedrockVersionDetailPage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(32, 24, 32, 24);
+    // 手机端把左右留白收窄，网盘卡片能留出更宽的名字 / 提取码区域
+    const int margin = Platform::isMobile() ? 16 : 32;
+    mainLayout->setContentsMargins(margin, Platform::isMobile() ? 16 : 24,
+                                   margin, Platform::isMobile() ? 16 : 24);
     mainLayout->setSpacing(14);
 
     // ── 标题区 ──
     OutlinedLabel *titleLabel = new OutlinedLabel(tr("基岩版版本详情"), this);
     titleLabel->setObjectName("sectionTitle");
+    titleLabel->setVisible(!Platform::isMobile());
 
     // ── 置顶：版本详情信息 ──
     QFrame *detailPanel = new QFrame(this);
@@ -127,28 +136,71 @@ void BedrockVersionDetailPage::initUI()
     m_versionInfoLabel = new QLabel(detailPanel);
     m_versionInfoLabel->setObjectName("hintLabel");
     m_versionInfoLabel->setWordWrap(true);
+    // 长文本允许换行并压低最小宽度，手机窄屏下页面不会被撑出屏幕
+    m_versionInfoLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_versionInfoLabel->setText(tr("暂无版本信息"));
 
-    // 网盘链接（Android 版）
-    m_linksList = new QListWidget(detailPanel);
-    m_linksList->setObjectName("versionListWidget");
-    m_linksList->setFrameShape(QFrame::NoFrame);
-    m_linksList->setMaximumHeight(150);
-    m_linksList->setVisible(false);
-    connect(m_linksList, &QListWidget::itemClicked, this, &BedrockVersionDetailPage::onLinkClicked);
-
-    m_copyPasswordBtn = new QPushButton(tr("复制提取码"), detailPanel);
-    m_copyPasswordBtn->setCursor(Qt::PointingHandCursor);
-    m_copyPasswordBtn->setVisible(false);
-    connect(m_copyPasswordBtn, &QPushButton::clicked, this, &BedrockVersionDetailPage::onCopyPasswordClicked);
+    // ── 安装包架构（64 位 / 32 位，仅 mcapks 源）──
+    m_abiWidget = new QWidget(detailPanel);
+    QHBoxLayout *abiLayout = new QHBoxLayout(m_abiWidget);
+    abiLayout->setContentsMargins(0, 0, 0, 0);
+    abiLayout->setSpacing(12);
+    QLabel *abiTitle = new QLabel(tr("安装包架构:"), m_abiWidget);
+    abiTitle->setObjectName("loaderSectionLabel");
+    m_abiCombo = new QComboBox(m_abiWidget);
+    m_abiCombo->setObjectName("loaderPathCombo");
+    m_abiCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_abiCombo->addItem(tr("64 位（arm64-v8a）"), QStringLiteral("v8a"));
+    m_abiCombo->addItem(tr("32 位（armeabi-v7a）"), QStringLiteral("v7a"));
+    abiLayout->addWidget(abiTitle);
+    abiLayout->addWidget(m_abiCombo, 1);
+    m_abiWidget->setVisible(false);
+    connect(m_abiCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &BedrockVersionDetailPage::onArchitectureChanged);
 
     detailLayout->addWidget(detailTitle);
     detailLayout->addWidget(m_versionInfoLabel);
-    detailLayout->addWidget(m_linksList);
-    detailLayout->addWidget(m_copyPasswordBtn, 0, Qt::AlignLeft);
+    detailLayout->addWidget(m_abiWidget);
 
-    // ── 顶部填写区（与 Java 版一致，无加载器）──
-    QWidget *topBar = new QWidget(this);
+    // ── 网盘线路（Android 版，在页面里直接挑选；打开链接交给系统浏览器）──
+    m_linksPanel = new QFrame(this);
+    m_linksPanel->setObjectName("bedrockDetailPanel");
+    QVBoxLayout *linksLayout = new QVBoxLayout(m_linksPanel);
+    linksLayout->setContentsMargins(18, 14, 18, 14);
+    linksLayout->setSpacing(10);
+
+    OutlinedLabel *linksTitle = new OutlinedLabel(tr("选择网盘线路"), m_linksPanel);
+    linksTitle->setObjectName("bedrockDetailTitle");
+    m_linksHintLabel = new QLabel(m_linksPanel);
+    m_linksHintLabel->setObjectName("hintLabel");
+    m_linksHintLabel->setWordWrap(true);
+    m_linksHintLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
+    m_linksList = new QListWidget(m_linksPanel);
+    m_linksList->setObjectName("versionListWidget");
+    m_linksList->setProperty("flatContainer", true);
+    m_linksList->setFrameShape(QFrame::NoFrame);
+    m_linksList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_linksList->setAlternatingRowColors(false);
+    m_linksList->setUniformItemSizes(true);
+    m_linksList->setMovement(QListView::Static);
+    m_linksList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_linksList->setSpacing(8);
+    m_linksList->setMinimumHeight(220);
+    m_linksList->setVisible(false);
+    connect(m_linksList, &QListWidget::itemClicked, this, &BedrockVersionDetailPage::onLinkClicked);
+
+    linksLayout->addWidget(linksTitle);
+    linksLayout->addWidget(m_linksHintLabel);
+    linksLayout->addWidget(m_linksList, 1);
+    m_linksPanel->setVisible(false);
+
+    // ── 电脑端填写区（与 Java 版一致，无加载器）──
+    m_desktopControls = new QWidget(this);
+    QVBoxLayout *desktopLayout = new QVBoxLayout(m_desktopControls);
+    desktopLayout->setContentsMargins(0, 0, 0, 0);
+    desktopLayout->setSpacing(14);
+    QWidget *topBar = new QWidget(m_desktopControls);
     QHBoxLayout *topLayout = new QHBoxLayout(topBar);
     topLayout->setContentsMargins(0, 0, 0, 0);
     topLayout->setSpacing(12);
@@ -168,7 +220,7 @@ void BedrockVersionDetailPage::initUI()
     topLayout->addWidget(m_downloadBtn);
 
     // ── 保存位置行 ──
-    QWidget *pathWidget = new QWidget(this);
+    QWidget *pathWidget = new QWidget(m_desktopControls);
     QHBoxLayout *pathLayout = new QHBoxLayout(pathWidget);
     pathLayout->setContentsMargins(0, 0, 0, 0);
     pathLayout->setSpacing(12);
@@ -188,7 +240,7 @@ void BedrockVersionDetailPage::initUI()
     pathLayout->addWidget(m_addFolderBtn);
 
     // ── 下载节点行：同一份安装包在多个 CDN 上都有，速度差很多 ──
-    QWidget *nodeWidget = new QWidget(this);
+    QWidget *nodeWidget = new QWidget(m_desktopControls);
     QHBoxLayout *nodeLayout = new QHBoxLayout(nodeWidget);
     nodeLayout->setContentsMargins(0, 0, 0, 0);
     nodeLayout->setSpacing(12);
@@ -205,7 +257,7 @@ void BedrockVersionDetailPage::initUI()
     nodeLayout->addWidget(m_nodeCombo, 1);
 
     // ── 自动安装开关：下完直接装，不用再点一次「是否安装」 ──
-    QWidget *autoWidget = new QWidget(this);
+    QWidget *autoWidget = new QWidget(m_desktopControls);
     QHBoxLayout *autoLayout = new QHBoxLayout(autoWidget);
     autoLayout->setContentsMargins(0, 0, 0, 0);
     autoLayout->setSpacing(10);
@@ -239,6 +291,7 @@ void BedrockVersionDetailPage::initUI()
     m_progressLabel = new QLabel(this);
     m_progressLabel->setObjectName("hintLabel");
     m_progressLabel->setWordWrap(true);
+    m_progressLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     // ── 打开下载目录 ──
     m_openFolderBtn = new QPushButton(tr("打开下载目录"), this);
@@ -250,15 +303,18 @@ void BedrockVersionDetailPage::initUI()
     folderRow->addStretch();
     folderRow->addWidget(m_openFolderBtn);
 
+    desktopLayout->addWidget(topBar);
+    desktopLayout->addWidget(pathWidget);
+    desktopLayout->addWidget(nodeWidget);
+    desktopLayout->addWidget(autoWidget);
+    desktopLayout->addLayout(folderRow);
+
     mainLayout->addWidget(titleLabel);
     mainLayout->addWidget(detailPanel);
-    mainLayout->addWidget(topBar);
-    mainLayout->addWidget(pathWidget);
-    mainLayout->addWidget(nodeWidget);
-    mainLayout->addWidget(autoWidget);
+    mainLayout->addWidget(m_linksPanel, 1);
+    mainLayout->addWidget(m_desktopControls);
     mainLayout->addWidget(m_progressBar);
     mainLayout->addWidget(m_progressLabel);
-    mainLayout->addLayout(folderRow);
     mainLayout->addStretch();
 }
 
@@ -268,9 +324,19 @@ void BedrockVersionDetailPage::setVersionEntry(const BedrockVersionEntry &entry)
     m_pendingOpenAfterFetch = false;
     m_links.clear();
     m_linksList->clear();
+    m_linksList->setVisible(false);
+    m_linksHintLabel->clear();
     m_progressBar->setVisible(false);
     m_progressLabel->clear();
     m_openFolderBtn->setVisible(false);
+    m_requestedAbi.clear();
+    m_resolvedAbi.clear();
+
+    const bool android = isAndroidSource();
+    // 电脑端 Windows 版：保留填写区；Android 版：显示架构 / 网盘线路，整块隐藏填写区
+    m_desktopControls->setVisible(isMcappx());
+    m_linksPanel->setVisible(android);
+    m_abiWidget->setVisible(entry.source == QLatin1String("mcapks"));
 
     // 安装包多节点：同一份包在各 CDN 节点上都有，默认让用户选「自动测速」
     m_attemptQueue.clear();
@@ -293,13 +359,18 @@ void BedrockVersionDetailPage::setVersionEntry(const BedrockVersionEntry &entry)
 
     updateDetailInfo();
 
-    // Android 版链接：bbk 内嵌；mcapks 需异步拉取
+    // Android 版链接：bbk 内嵌；mcapks 按架构异步拉取
     if (entry.source == QLatin1String("bbk")) {
         m_links = entry.cloudLinks;
         populateLinks();
     } else if (entry.source == QLatin1String("mcapks")) {
-        m_progressLabel->setText(tr("正在获取网盘下载链接..."));
-        BedrockVersionService::instance()->fetchDownloadLinks(entry.version);
+        // 默认推荐 64 位；用户可在架构下拉里切到 32 位
+        const int defaultIndex = m_abiCombo->findData(QStringLiteral("v8a"));
+        m_abiCombo->blockSignals(true);
+        m_abiCombo->setCurrentIndex(defaultIndex >= 0 ? defaultIndex : 0);
+        m_abiCombo->blockSignals(false);
+        m_requestedAbi = QStringLiteral("v8a");
+        fetchLinksForCurrentAbi();
     }
 }
 
@@ -307,20 +378,47 @@ void BedrockVersionDetailPage::setVersionEntry(const BedrockVersionEntry &entry)
 // 信号处理
 // ────────────────────────────────────────────────────────────
 
-void BedrockVersionDetailPage::onDownloadLinksFetched(const QString &version,
+void BedrockVersionDetailPage::onDownloadLinksFetched(const QString &version, const QString &abi,
+                                                      const QString &resolvedType,
                                                       const QVector<BedrockCloudLink> &links)
 {
-    if (m_entry.version != version)
+    if (m_entry.version != version || abi != m_requestedAbi)
         return;
+    m_resolvedAbi = resolvedType;
     m_links = links;
+
+    // 接口没有请求的架构时会自动回退（如 v8a → v7a），把下拉同步到实际架构
+    if (!resolvedType.isEmpty() && m_abiCombo) {
+        const int resolvedIndex = m_abiCombo->findData(resolvedType);
+        if (resolvedIndex >= 0 && resolvedIndex != m_abiCombo->currentIndex()) {
+            m_abiCombo->blockSignals(true);
+            m_abiCombo->setCurrentIndex(resolvedIndex);
+            m_abiCombo->blockSignals(false);
+        }
+    }
     populateLinks();
 }
 
-void BedrockVersionDetailPage::onDownloadLinksFailed(const QString &version, const QString &error)
+void BedrockVersionDetailPage::onDownloadLinksFailed(const QString &version, const QString &abi,
+                                                     const QString &error)
 {
-    if (m_entry.version != version)
+    if (m_entry.version != version || (!abi.isEmpty() && abi != m_requestedAbi))
         return;
-    m_progressLabel->setText(tr("获取下载链接失败: %1").arg(error));
+    m_links.clear();
+    m_linksList->clear();
+    m_linksList->setVisible(false);
+    m_linksHintLabel->setText(tr("获取网盘链接失败：%1").arg(error));
+}
+
+void BedrockVersionDetailPage::onArchitectureChanged()
+{
+    if (m_entry.source != QLatin1String("mcapks"))
+        return;
+    const QString abi = m_abiCombo->currentData().toString();
+    if (abi.isEmpty() || abi == m_requestedAbi)
+        return;
+    m_requestedAbi = abi;
+    fetchLinksForCurrentAbi();
 }
 
 void BedrockVersionDetailPage::onDownloadClicked()
@@ -344,7 +442,7 @@ void BedrockVersionDetailPage::onDownloadClicked()
         NotificationManager::showInfo(this, tr("暂无网盘下载链接，请稍候重试。"));
         return;
     }
-    QDesktopServices::openUrl(QUrl(m_links.first().url));
+    openCloudLink(0);
 }
 
 void BedrockVersionDetailPage::startDownload()
@@ -422,11 +520,17 @@ void BedrockVersionDetailPage::probeNodeSpeeds()
     }
     QSharedPointer<int> pending = QSharedPointer<int>::create(mirrors.size());
 
-    // 每个节点拉 1 MB 看实际速度：慢节点会超时被中断，但收到的字节仍然算数
+    // 每个节点从文件中部（8 MB 偏移）拉 1 MB 看实际速度：
+    // 测的是和下载时一样的按偏移分段请求，只放行开头的节点会直接失败，
+    // 不会被误当成"最快节点"选中。慢节点会超时被中断，但收到的字节仍然算数。
+    const qint64 probeOffset = 8LL * 1024 * 1024;
     for (const QString &mirror : mirrors) {
         QNetworkRequest request{QUrl(mirror)};
         request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBox/1.0"));
-        request.setRawHeader("Range", "bytes=0-1048575");
+        request.setRawHeader("Range", QByteArray("bytes=")
+                                 + QByteArray::number(probeOffset) + '-'
+                                 + QByteArray::number(probeOffset + 1024 * 1024 - 1));
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
         request.setTransferTimeout(6000);
         QNetworkReply *reply = m_probeNam->get(request);
         auto *timer = new QElapsedTimer;
@@ -445,7 +549,9 @@ void BedrockVersionDetailPage::probeNodeSpeeds()
                 for (NodeProbe &probe : *results) {
                     if (probe.url == mirror) {
                         probe.mbps = mbps;
-                        probe.usable = (status == 200 || status == 206) && bytes > 0;
+                        // 必须真正按偏移返回 206 才算可用：200 表示服务器无视了 Range，
+                        // 不能用于多线程分段下载
+                        probe.usable = (status == 206) && bytes > 0;
                         break;
                     }
                 }
@@ -778,24 +884,22 @@ void BedrockVersionDetailPage::onOpenFolderClicked()
     QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
-void BedrockVersionDetailPage::onLinkClicked()
+void BedrockVersionDetailPage::onLinkClicked(QListWidgetItem *item)
 {
-    const int row = m_linksList->currentRow();
-    if (row < 0 || row >= m_links.size())
-        return;
-    QDesktopServices::openUrl(QUrl(m_links[row].url));
+    if (item)
+        openCloudLink(m_linksList->row(item));
 }
 
-void BedrockVersionDetailPage::onCopyPasswordClicked()
+void BedrockVersionDetailPage::openCloudLink(int index)
 {
-    for (const BedrockCloudLink &link : m_links) {
-        if (!link.password.isEmpty()) {
-            QGuiApplication::clipboard()->setText(link.password);
-            NotificationManager::showSuccess(this, tr("提取码已复制: %1").arg(link.password));
-            return;
-        }
-    }
-    NotificationManager::showInfo(this, tr("该版本网盘链接无提取码。"));
+    if (index < 0 || index >= m_links.size())
+        return;
+    const QUrl url(m_links[index].url);
+    if (!url.isValid())
+        return;
+    // 不在方块盒子里打开网页：直接交给系统浏览器 / 对应网盘 App
+    if (!QDesktopServices::openUrl(url))
+        NotificationManager::showError(this, tr("打不开这个网盘链接，请检查网络或浏览器设置"));
 }
 
 // ────────────────────────────────────────────────────────────
@@ -849,24 +953,115 @@ void BedrockVersionDetailPage::updateDetailInfo()
 void BedrockVersionDetailPage::populateLinks()
 {
     m_linksList->clear();
-    for (const BedrockCloudLink &link : m_links) {
-        QString text = link.name;
-        if (!link.password.isEmpty())
-            text += QStringLiteral("  ·  提取码: %1").arg(link.password);
-        m_linksList->addItem(text);
-    }
-    m_linksList->setVisible(!m_links.isEmpty());
-    m_copyPasswordBtn->setVisible(!m_links.isEmpty());
+    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
 
-    if (m_links.isEmpty())
-        m_progressLabel->setText(tr("该版本暂无可用的网盘下载链接。"));
-    else
-        m_progressLabel->clear();
+    for (int i = 0; i < m_links.size(); ++i) {
+        const BedrockCloudLink &link = m_links[i];
+        QListWidgetItem *item = new QListWidgetItem(m_linksList);
+        item->setData(Qt::UserRole, i);
+
+        // 网盘线路卡片：与版本列表同一套 modCardListItem 外观
+        QWidget *card = new QWidget(m_linksList);
+        card->setObjectName("modCardListItem");
+        card->setProperty("cardRole", "container");
+        card->setProperty("flatCard", true);
+        card->setFixedHeight(68);
+        card->setCursor(Qt::PointingHandCursor);
+
+        QHBoxLayout *row = new QHBoxLayout(card);
+        row->setContentsMargins(12, 10, 12, 10);
+        row->setSpacing(10);
+
+        QLabel *iconLabel = new QLabel(card);
+        iconLabel->setObjectName("modCardIcon");
+        iconLabel->setFixedSize(40, 40);
+        iconLabel->setAlignment(Qt::AlignCenter);
+        const QString cloudName = link.name.trimmed();
+        iconLabel->setText(cloudName.isEmpty() ? QStringLiteral("?")
+                                               : cloudName.left(1).toUpper());
+
+        QVBoxLayout *infoLayout = new QVBoxLayout();
+        infoLayout->setContentsMargins(0, 0, 0, 0);
+        infoLayout->setSpacing(4);
+
+        QLabel *nameLabel = new QLabel(cloudName, card);
+        nameLabel->setObjectName("modCardName");
+        nameLabel->setProperty("cardRole", "name");
+        infoLayout->addWidget(nameLabel);
+
+        QHBoxLayout *chipsLayout = new QHBoxLayout();
+        chipsLayout->setContentsMargins(0, 0, 0, 0);
+        chipsLayout->setSpacing(6);
+        if (!link.password.isEmpty()) {
+            QLabel *codeChip = new QLabel(tr("提取码: %1").arg(link.password), card);
+            codeChip->setObjectName("modChip");
+            codeChip->setProperty("cardRole", "chip");
+            chipsLayout->addWidget(codeChip);
+        }
+        chipsLayout->addStretch();
+        infoLayout->addLayout(chipsLayout);
+
+        row->addWidget(iconLabel);
+        row->addLayout(infoLayout, 1);
+
+        if (!link.password.isEmpty()) {
+            QPushButton *copyBtn = new QPushButton(card);
+            copyBtn->setObjectName("modCardActionBtn");
+            copyBtn->setFixedSize(32, 32);
+            copyBtn->setCursor(Qt::PointingHandCursor);
+            copyBtn->setToolTip(tr("复制提取码"));
+            copyBtn->setIcon(IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/copy.svg"),
+                                                         themeColor, 16));
+            copyBtn->setIconSize(QSize(16, 16));
+            connect(copyBtn, &QPushButton::clicked, this, [this, password = link.password]() {
+                QGuiApplication::clipboard()->setText(password);
+                NotificationManager::showSuccess(this, tr("提取码已复制: %1").arg(password));
+            });
+            row->addWidget(copyBtn);
+        }
+
+        QPushButton *openBtn = new QPushButton(tr("打开"), card);
+        openBtn->setObjectName("instanceActionBtn");
+        openBtn->setFixedHeight(32);
+        openBtn->setCursor(Qt::PointingHandCursor);
+        connect(openBtn, &QPushButton::clicked, this, [this, i]() { openCloudLink(i); });
+        row->addWidget(openBtn);
+
+        CardHoverReveal::attach(card);
+
+        m_linksList->setItemWidget(item, card);
+        item->setSizeHint(QSize(0, 68));
+    }
+
+    m_linksList->setVisible(!m_links.isEmpty());
+    if (m_links.isEmpty()) {
+        m_linksHintLabel->setText(tr("该版本暂无可用的网盘下载链接。"));
+    } else {
+        QString hint = tr("共 %1 条线路").arg(m_links.size());
+        if (!m_resolvedAbi.isEmpty())
+            hint += QStringLiteral(" · ") + abiDisplayName(m_resolvedAbi);
+        hint += tr("，点选后交给系统浏览器下载，不在方块盒子内打开网页。");
+        m_linksHintLabel->setText(hint);
+    }
 
     if (m_pendingOpenAfterFetch && !m_links.isEmpty()) {
         m_pendingOpenAfterFetch = false;
-        QDesktopServices::openUrl(QUrl(m_links.first().url));
+        openCloudLink(0);
     }
+}
+
+void BedrockVersionDetailPage::fetchLinksForCurrentAbi()
+{
+    if (m_entry.version.isEmpty() || m_entry.source != QLatin1String("mcapks")
+        || m_requestedAbi.isEmpty()) {
+        return;
+    }
+    m_resolvedAbi.clear();
+    m_links.clear();
+    m_linksList->clear();
+    m_linksList->setVisible(false);
+    m_linksHintLabel->setText(tr("正在获取 %1网盘链接...").arg(abiDisplayName(m_requestedAbi)));
+    BedrockVersionService::instance()->fetchDownloadLinks(m_entry.version, m_requestedAbi);
 }
 
 QString BedrockVersionDetailPage::saveDir() const
@@ -898,7 +1093,21 @@ QString BedrockVersionDetailPage::formatFileSize(qint64 bytes) const
     return QStringLiteral("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 
+QString BedrockVersionDetailPage::abiDisplayName(const QString &abi) const
+{
+    if (abi == QLatin1String("v7a"))
+        return tr("32 位（armeabi-v7a）");
+    if (abi == QLatin1String("v8a"))
+        return tr("64 位（arm64-v8a）");
+    return abi;
+}
+
 bool BedrockVersionDetailPage::isMcappx() const
 {
     return m_entry.source == QLatin1String("mcappx");
+}
+
+bool BedrockVersionDetailPage::isAndroidSource() const
+{
+    return !isMcappx();
 }

@@ -73,6 +73,7 @@
 #include "layouts/FlowLayout.h"
 #include "layouts/MasonryLayout.h"
 #include "utils/AssetUrls.h"
+#include "utils/AndroidBridge.h"
 #include "utils/AppVersion.h"
 #include "utils/FeedbackService.h"
 #include "utils/ForumAccountService.h"
@@ -318,6 +319,92 @@ QString notificationDayGroup(qint64 seconds)
 }
 
 /**
+ * 密码强度粗算（启动器注册卡和第三方新页面的注册共用）：1 弱 / 2 一般 / 3 强 / 4 很强。
+ * 长度打底、字符种类加成，太短 / 重复 / 等步长 / 常见弱口令 / 包含用户名都判弱或降级。
+ */
+int scorePasswordStrength(const QString &password, const QString &usernameHint)
+{
+    if (password.isEmpty())
+        return 0;
+
+    const int length = password.size();
+    int lower = 0;
+    int upper = 0;
+    int digit = 0;
+    int symbol = 0;
+    for (const QChar ch : password)
+    {
+        if (ch.isLower())
+            ++lower;
+        else if (ch.isUpper())
+            ++upper;
+        else if (ch.isDigit())
+            ++digit;
+        else
+            ++symbol;
+    }
+    const int classes = (lower > 0 ? 1 : 0) + (upper > 0 ? 1 : 0) + (digit > 0 ? 1 : 0)
+                        + (symbol > 0 ? 1 : 0);
+
+    // 同一个字符复制到底（aaaaaa）或整段等步长（123456 / abcdef）：再长也是白搭
+    if (length < 6)
+        return 1;
+    bool repeated = true;
+    for (int i = 1; i < length; ++i)
+    {
+        if (password.at(i) != password.at(0))
+        {
+            repeated = false;
+            break;
+        }
+    }
+    bool uniformStep = true;
+    const int step = int(password.at(1).unicode()) - int(password.at(0).unicode());
+    for (int i = 2; i < length; ++i)
+    {
+        if (int(password.at(i).unicode()) - int(password.at(i - 1).unicode()) != step)
+        {
+            uniformStep = false;
+            break;
+        }
+    }
+    if (repeated || uniformStep)
+        return 1;
+
+    // 最常被撞库的那些
+    static const QSet<QString> weakPasswords = {
+        QStringLiteral("123456"),    QStringLiteral("1234567"),    QStringLiteral("12345678"),
+        QStringLiteral("123456789"), QStringLiteral("111111"),     QStringLiteral("000000"),
+        QStringLiteral("666666"),    QStringLiteral("888888"),     QStringLiteral("123123"),
+        QStringLiteral("abc123"),    QStringLiteral("abc123456"),  QStringLiteral("a123456"),
+        QStringLiteral("qwerty"),    QStringLiteral("qwertyuiop"), QStringLiteral("password"),
+        QStringLiteral("passw0rd"),  QStringLiteral("admin"),      QStringLiteral("admin123"),
+        QStringLiteral("iloveyou"),  QStringLiteral("woaini"),     QStringLiteral("woaini1314"),
+        QStringLiteral("5201314"),   QStringLiteral("!@#$%^&*"),
+    };
+    if (weakPasswords.contains(password.toLower()))
+        return 1;
+
+    int score = 1;
+    if (length >= 8)
+        score = 2;
+    if (length >= 12)
+        score = 3;
+    if (length >= 16)
+        score = 4;
+    if (classes >= 3)
+        ++score;
+    if (classes >= 4)
+        ++score;
+    if (classes == 1)
+        score = qMin(score, 2);
+    const QString name = usernameHint.trimmed().toLower();
+    if (name.size() >= 2 && password.toLower().contains(name))
+        score = qMin(score, 2);
+    return qBound(1, score, 4);
+}
+
+/**
  * 表单字段：标签在上，控件在下（对照论坛网页 .field）
  * @param headerExtra 可选：与标签同一行、靠右的小控件（如简介的「预览」开关）
  * @param outLabel    可选：把标签指针带出去，登录卡切「找回账号」时要把「密码」改成「新密码」
@@ -410,6 +497,36 @@ QString qrDeviceName()
     if (system.isEmpty())
         system = QObject::tr("电脑");
     return QObject::tr("%1 · 方块盒子 %2").arg(system, AppVersion::current());
+}
+
+/** 微信 / QQ 的本地化名字：只给「应用内拉起授权」的提示用，空表示不是这两种 */
+QString oauthAppDisplayName(const QString &providerId)
+{
+    if (providerId == QLatin1String("wechat"))
+        return QCoreApplication::translate("ForumAccountPage", "微信");
+    if (providerId == QLatin1String("qq"))
+        return QCoreApplication::translate("ForumAccountPage", "QQ");
+    return QString();
+}
+
+/**
+ * 手机端（安卓）的微信 / QQ 登录：在软件内用隐藏授权页自动跳去对应 App，
+ * 不再先开系统浏览器。鸿蒙 / 桌面端以及其它登录方式照旧走浏览器。
+ */
+bool usesInAppOAuth(const QString &providerId)
+{
+    return kMobileLoginPlatform && AndroidBridge::isAndroidRuntime()
+           && !oauthAppDisplayName(providerId).isEmpty();
+}
+
+/// 打开第三方授权地址；成功在软件内拉起微信 / QQ 时不会打开浏览器
+bool openOAuthAuthorization(const QString &providerId, const QString &url)
+{
+#if defined(Q_OS_ANDROID)
+    if (usesInAppOAuth(providerId) && AndroidBridge::openAuthInApp(url, providerId))
+        return true;
+#endif
+    return QDesktopServices::openUrl(QUrl(url));
 }
 
 /** 第三方登录图标的底色：和论坛网页版那几套配色保持一致 */
@@ -1095,6 +1212,14 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
     m_service = ForumAccountService::instance();
     m_network = new QNetworkAccessManager(this);
 
+    // 手机端跳到微信 / 支付宝付完款切回软件，或电脑端从浏览器回来：马上查一次订单，
+    // 不用干等 3 秒定时器，避免看起来像没到账
+    connect(qApp, &QGuiApplication::applicationStateChanged, this,
+            [this](Qt::ApplicationState state) {
+                if (state == Qt::ApplicationActive && !m_payOrderNo.isEmpty())
+                    checkPayOrder(false);
+            });
+
     buildUi();
     applyTheme();
     renderProfile();
@@ -1188,6 +1313,8 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
         m_billsLoaded = false;
         m_billsState = QJsonObject();
         stopPayPolling();
+        if (m_payDialog && m_payDialog->isVisible())
+            m_payDialog->close();
         if (m_pointsShop)
             m_pointsShop->hide();
         if (m_pointsMember)
@@ -1328,18 +1455,24 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
     connect(m_service, &ForumAccountService::oauthLoginStarted, this,
             [this](const QString &provider, const QString &url, const QString &, int) {
                 m_oauthVerificationUrl = url;
+                m_oauthProviderId = provider;
                 m_oauthProviderName = m_oauthNames.value(provider, provider);
                 setOAuthWaiting(true);
-                if (!QDesktopServices::openUrl(QUrl(url)))
+                if (!openOAuthAuthorization(provider, url))
                 {
                     if (m_oauthStatus)
                         m_oauthStatus->setText(
-                            tr("没能自动打开浏览器，请点「重新打开浏览器」完成授权。"));
+                            usesInAppOAuth(provider)
+                                ? tr("没能打开%1，请点「重新打开%1」完成授权。")
+                                      .arg(oauthAppDisplayName(provider))
+                                : tr("没能自动打开浏览器，请点「重新打开浏览器」完成授权。"));
                 }
             });
     connect(m_service, &ForumAccountService::oauthLoginSucceeded, this,
             [this](const ForumUser &user) {
                 setOAuthWaiting(false);
+                if (m_oauthJoinPage && m_viewStack && m_viewStack->currentIndex() == OAuthJoinView)
+                    cancelOAuthJoin();
                 // 第三方登录自动建的账号没有密码（也可能没有邮箱）：登录后别停在总览，
                 // 让页面回到总览后自己切到「账号设置」，把该补的补上。
                 m_pendingCredentialSetup = !user.passwordSet;
@@ -1362,6 +1495,17 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
                     m_authError->show();
                     syncAuthViewHeight();
                 }
+            });
+    // 第三方授权成功、但还没有对应方块盒子账号：进入新页面让用户选注册新账号 / 绑定现有账号
+    connect(m_service, &ForumAccountService::oauthAccountRequired, this,
+            [this](const QString &provider, const QString &displayName, const QString &avatar,
+                   const QString &username, const QString &pendingToken) {
+                showOAuthAccountJoin(provider, displayName, avatar, username, pendingToken);
+            });
+    connect(m_service, &ForumAccountService::oauthAccountActionFailed, this,
+            [this](const QString &message) {
+                setOAuthJoinBusy(false);
+                showOAuthJoinError(message);
             });
 
     // 账号设置 · 第三方账号绑定：清单到手重建列表，授权在浏览器里完成后自动回来刷新
@@ -1474,9 +1618,11 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
                 }
             });
     connect(m_service, &ForumAccountService::wechatQrLoginSucceeded, this,
-            [this](const ForumUser &) {
+            [this](const ForumUser &user) {
                 if (m_authQrWechatTimer)
                     m_authQrWechatTimer->stop();
+                // 通过微信扫码新注册的账号还没有密码：和第三方登录一样，登录后去账号设置补资料
+                m_pendingCredentialSetup = !user.passwordSet;
                 NotificationManager::showSuccess(this, tr("微信扫码登录成功"));
             });
     connect(m_service, &ForumAccountService::wechatQrLoginFailed, this,
@@ -1498,12 +1644,13 @@ ForumAccountPage::ForumAccountPage(QWidget *parent) : QWidget(parent)
         setAuthQrMode(true);
     });
 
-    connect(m_service, &ForumAccountService::qrLoginSucceeded, this, [this](const ForumUser &) {
+    connect(m_service, &ForumAccountService::qrLoginSucceeded, this, [this](const ForumUser &user) {
         m_authQrRunning = false;
         if (m_authQrTimer)
             m_authQrTimer->stop();
         if (m_authQrStatus)
             m_authQrStatus->setText(tr("登录成功，正在进入…"));
+        m_pendingCredentialSetup = !user.passwordSet;
         NotificationManager::showSuccess(this, tr("手机扫码登录成功"));
     });
 
@@ -1537,9 +1684,6 @@ void ForumAccountPage::showEvent(QShowEvent *event)
     QTimer::singleShot(0, this, [this]() { refreshAccount(); });
     // 第一次进来先讲讲「角色 = 游戏账户」和「方块盒子账户」的区别
     scheduleAccountTour();
-    // 之前在等充值到账、中途离开过：回到这一页继续轮询
-    if (m_payPollTimer && !m_payOrderNo.isEmpty() && m_activeTab == PointsTab)
-        m_payPollTimer->start();
 }
 
 void ForumAccountPage::hideEvent(QHideEvent *event)
@@ -1548,6 +1692,13 @@ void ForumAccountPage::hideEvent(QHideEvent *event)
     cancelAccountTour();
     // 离开账户页就别再等第三方授权了，免得用户在别的页面时这里突然登录成功；
     // 但「上次被系统回收后接回来」的那一次例外，用户其实还在微信 / 浏览器里授权
+    if (m_viewStack && m_viewStack->currentIndex() == OAuthJoinView)
+    {
+        // 停在新页面上时切去别的页面：这次选择先作废，回来时别把一张已经失效的卡片摆出来
+        cancelOAuthJoin();
+        m_viewStack->setCurrentIndex(OverviewView);
+        releaseAuthViewHeight();
+    }
     abandonWaitingOAuth();
     // 绑定的等待提示也一起收：设备码流程和登录共用一套（取消时已经停掉，接回来的那一次留着）
     setOauthBindWaiting(false);
@@ -1630,6 +1781,9 @@ void ForumAccountPage::buildUi()
     // 找回密码独立一整页（对应网页版 /forgot.html），不再占登录卡的页签
     m_recoverPage = buildRecoverCard(m_viewStack);
     m_viewStack->addWidget(m_recoverPage);
+    // 第三方授权成功、但没有对应方块盒子账号：新页面选「注册新账号 / 绑定现有账号」
+    m_oauthJoinPage = buildOAuthJoinCard(m_viewStack);
+    m_viewStack->addWidget(m_oauthJoinPage);
     // 卡片按内容高度排布（和论坛网页一致），窗口更高时留白在下方，不把卡片拉长
     contentLayout->addWidget(m_viewStack, 0);
     contentLayout->addStretch(1);
@@ -1868,10 +2022,9 @@ QWidget *ForumAccountPage::buildTabsCard(QWidget *parent)
     tabsLayout->setContentsMargins(4, 4, 4, 4);
     tabsLayout->setSpacing(4);
 
-    const QStringList tabLabels = {tr("角色"), tr("我的主题"), tr("我的回复"), tr("我的收藏"),
-                                   tr("通知"), tr("我的反馈"), tr("积分"), tr("勋章"),
-                                   tr("游玩"), tr("会员"), tr("余额"), tr("账单"),
-                                   tr("账号设置")};
+    // 一级页签：角色 / 内容 / 消息 / 钱包 / 游玩 / 账号设置，子项收进下面的子页签
+    const QStringList tabLabels = {tr("角色"), tr("内容"), tr("消息"),
+                                   tr("钱包"), tr("游玩"), tr("账号设置")};
     for (int i = 0; i < tabLabels.size(); ++i)
     {
         auto *tab = new QPushButton(tabLabels.at(i), tabsTrack);
@@ -1881,9 +2034,13 @@ QWidget *ForumAccountPage::buildTabsCard(QWidget *parent)
         tab->setChecked(i == 0);
         tab->setCursor(Qt::PointingHandCursor);
         tab->setFixedHeight(30);
-        connect(tab, &QPushButton::clicked, this, [this, i]() { setActiveTab(TabIndex(i)); });
+        connect(tab, &QPushButton::clicked, this, [this, i]() {
+            const GroupTab group = GroupTab(i);
+            // 切回这一组时停在上次看的那一页，不每次都跳回第一项
+            setActiveTab(m_groupLastTab[int(group)]);
+        });
         tabsLayout->addWidget(tab);
-        m_tabButtons.append(tab);
+        m_groupButtons.append(tab);
     }
     toolbarLayout->addWidget(tabsTrack);
 
@@ -1893,6 +2050,22 @@ QWidget *ForumAccountPage::buildTabsCard(QWidget *parent)
     toolbarLayout->addStretch();
 
     layout->addWidget(toolbar);
+
+    // 组内子页签（主题 / 回复 / 收藏…）：只有当前分组有多个子页时才显示
+    m_subTabsHost = new QWidget(card);
+    auto *subTabsRow = new QHBoxLayout(m_subTabsHost);
+    subTabsRow->setContentsMargins(14, 0, 14, 10);
+    subTabsRow->setSpacing(0);
+    m_subTabsTrack = new QWidget(m_subTabsHost);
+    m_subTabsTrack->setObjectName(QStringLiteral("fbTabsTrack"));
+    m_subTabsLayout = new QHBoxLayout(m_subTabsTrack);
+    m_subTabsLayout->setContentsMargins(4, 4, 4, 4);
+    m_subTabsLayout->setSpacing(4);
+    subTabsRow->addWidget(m_subTabsTrack, 0, Qt::AlignLeft);
+    subTabsRow->addStretch();
+    m_subTabsHost->hide();
+    layout->addWidget(m_subTabsHost);
+
     layout->addWidget(makeDivider(card));
 
     // 内容页：手工换页，避免 QStackedWidget 用最长页面把卡片撑高
@@ -1942,30 +2115,8 @@ QWidget *ForumAccountPage::buildBookmarksContent(QWidget *parent)
     layout->setContentsMargins(10, 10, 10, 12);
     layout->setSpacing(2);
 
-    // 子页切换：资源收藏（在线资源同步）/ 帖子收藏（论坛主题）
-    auto *subTrack = new QWidget(page);
-    subTrack->setObjectName(QStringLiteral("fbTabsTrack"));
-    auto *subLayout = new QHBoxLayout(subTrack);
-    subLayout->setContentsMargins(0, 0, 0, 6);
-    subLayout->setSpacing(4);
-    subLayout->addStretch();  // 让切换胶囊靠右，与上方页签条错开层次
-
-    const QStringList subLabels = {tr("资源收藏"), tr("帖子收藏"), tr("本地收藏")};
-    for (int i = 0; i < subLabels.size(); ++i)
-    {
-        auto *sub = new QPushButton(subLabels.at(i), subTrack);
-        sub->setObjectName(QStringLiteral("fbTab"));
-        sub->setCheckable(true);
-        sub->setAutoExclusive(true);
-        sub->setChecked(i == m_bookmarkSubTab);
-        sub->setCursor(Qt::PointingHandCursor);
-        sub->setFixedHeight(28);
-        connect(sub, &QPushButton::clicked, this, [this, i]() { setBookmarkSubTab(i); });
-        subLayout->addWidget(sub);
-        m_bookmarkSubButtons.append(sub);
-    }
-    layout->addWidget(subTrack, 0, Qt::AlignRight);
-
+    // 资源收藏 / 帖子收藏 / 本地收藏 已提到「内容」分组的子页签上（见 buildTabsCard），
+    // 这里只留列表容器，不再自己叠一层子页签。
     auto *listHost = new QWidget(page);
     m_bookmarkListLayout = new QVBoxLayout(listHost);
     m_bookmarkListLayout->setContentsMargins(0, 0, 0, 0);
@@ -2847,7 +2998,8 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     oauthLayout->addWidget(oauthTiles);
 
     auto *oauthHint =
-        new QLabel(tr("首次使用会自动创建方块盒子账号；已经登录时则直接绑定到当前账号。"),
+        new QLabel(tr("第三方账号第一次登录时会让你选择注册新账号或绑定已有账号；"
+                      "已经登录时则直接绑定到当前账号。"),
                    m_oauthSection);
     oauthHint->setObjectName(QStringLiteral("fbNote"));
     oauthHint->setWordWrap(true);
@@ -2873,7 +3025,7 @@ QWidget *ForumAccountPage::buildAuthCard(QWidget *parent)
     m_oauthReopenBtn->setCursor(Qt::PointingHandCursor);
     connect(m_oauthReopenBtn, &QPushButton::clicked, this, [this]() {
         if (!m_oauthVerificationUrl.isEmpty())
-            QDesktopServices::openUrl(QUrl(m_oauthVerificationUrl));
+            openOAuthAuthorization(m_oauthProviderId, m_oauthVerificationUrl);
     });
     m_oauthCancelBtn = new QPushButton(tr("取消"), m_oauthWaiting);
     m_oauthCancelBtn->setObjectName(QStringLiteral("fbLink"));
@@ -3046,6 +3198,257 @@ QWidget *ForumAccountPage::buildRecoverCard(QWidget *parent)
     return view;
 }
 
+// ════════════════════════════════════════════════════════════════ 第三方账号新页面
+
+QWidget *ForumAccountPage::buildOAuthJoinCard(QWidget *parent)
+{
+    auto *view = new QWidget(parent);
+    auto *outer = new QVBoxLayout(view);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    outer->addStretch();
+
+    auto *card = new QFrame(view);
+    card->setObjectName(QStringLiteral("fbAuthCard"));
+    card->setFixedWidth(430);
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(26, 24, 26, 22);
+    layout->setSpacing(0);
+
+    m_joinTitle = new QLabel(tr("这个第三方账号还没有绑定方块盒子账号"), card);
+    m_joinTitle->setObjectName(QStringLiteral("fbAuthTitle"));
+    m_joinTitle->setWordWrap(true);
+    layout->addWidget(m_joinTitle);
+
+    layout->addSpacing(4);
+    m_joinSub = new QLabel(card);
+    m_joinSub->setObjectName(QStringLiteral("fbAuthSub"));
+    m_joinSub->setWordWrap(true);
+    layout->addWidget(m_joinSub);
+    layout->addSpacing(14);
+
+    // 第三方身份条：图标 + 昵称 + 第三方名称 / 建议用户名
+    auto *identity = new QFrame(card);
+    identity->setObjectName(QStringLiteral("fbOauthIdentity"));
+    auto *identityLayout = new QHBoxLayout(identity);
+    identityLayout->setContentsMargins(10, 8, 10, 8);
+    identityLayout->setSpacing(10);
+    m_joinIdentityIcon = new QLabel(identity);
+    m_joinIdentityIcon->setFixedSize(36, 36);
+    m_joinIdentityIcon->setAlignment(Qt::AlignCenter);
+    identityLayout->addWidget(m_joinIdentityIcon, 0, Qt::AlignVCenter);
+    auto *identityText = new QVBoxLayout();
+    identityText->setContentsMargins(0, 0, 0, 0);
+    identityText->setSpacing(1);
+    m_joinIdentityName = new QLabel(identity);
+    m_joinIdentityName->setObjectName(QStringLiteral("fbOauthIdentityName"));
+    m_joinIdentityName->setWordWrap(true);
+    m_joinIdentityMeta = new QLabel(identity);
+    m_joinIdentityMeta->setObjectName(QStringLiteral("fbOauthIdentityMeta"));
+    m_joinIdentityMeta->setWordWrap(true);
+    identityText->addWidget(m_joinIdentityName);
+    identityText->addWidget(m_joinIdentityMeta);
+    identityLayout->addLayout(identityText, 1);
+    layout->addWidget(identity);
+    layout->addSpacing(16);
+
+    // 两个选择：注册新账号 / 绑定现有账号
+    auto *tabsTrack = new QWidget(card);
+    tabsTrack->setObjectName(QStringLiteral("fbAuthTabs"));
+    auto *tabsLayout = new QHBoxLayout(tabsTrack);
+    tabsLayout->setContentsMargins(4, 4, 4, 4);
+    tabsLayout->setSpacing(4);
+    const QStringList joinLabels = {tr("注册新账号"), tr("绑定现有账号")};
+    for (int i = 0; i < joinLabels.size(); ++i)
+    {
+        auto *tab = new QPushButton(joinLabels.at(i), tabsTrack);
+        tab->setObjectName(QStringLiteral("fbAuthTab"));
+        tab->setCheckable(true);
+        tab->setAutoExclusive(true);
+        tab->setChecked(i == 0);
+        tab->setCursor(Qt::PointingHandCursor);
+        tab->setFixedHeight(34);
+        connect(tab, &QPushButton::clicked, this, [this, i]() { setOAuthJoinMode(i == 1); });
+        tabsLayout->addWidget(tab, 1);
+        m_joinTabButtons.append(tab);
+    }
+    layout->addWidget(tabsTrack);
+    layout->addSpacing(16);
+
+    m_joinError = new QLabel(card);
+    m_joinError->setObjectName(QStringLiteral("fbError"));
+    m_joinError->setWordWrap(true);
+    m_joinError->hide();
+    layout->addWidget(m_joinError);
+    layout->addSpacing(12);
+
+    // ── 注册新账号 ──
+    m_joinRegisterPanel = new QWidget(card);
+    {
+        auto *panelLayout = new QVBoxLayout(m_joinRegisterPanel);
+        panelLayout->setContentsMargins(0, 0, 0, 0);
+        panelLayout->setSpacing(0);
+
+        m_joinRegNameEdit = new QLineEdit(m_joinRegisterPanel);
+        m_joinRegNameEdit->setObjectName(QStringLiteral("fbInput"));
+        m_joinRegNameEdit->setMaxLength(20);
+        m_joinRegNameEdit->setPlaceholderText(tr("中文、字母、数字，2–20 位"));
+        connect(m_joinRegNameEdit, &QLineEdit::returnPressed, this,
+                &ForumAccountPage::submitOAuthJoinRegister);
+        panelLayout->addWidget(buildField(tr("用户名"), m_joinRegNameEdit, m_joinRegisterPanel));
+        panelLayout->addSpacing(14);
+
+        m_joinRegPasswordEdit = new QLineEdit(m_joinRegisterPanel);
+        m_joinRegPasswordEdit->setObjectName(QStringLiteral("fbInput"));
+        m_joinRegPasswordEdit->setEchoMode(QLineEdit::Password);
+        m_joinRegPasswordEdit->setMaxLength(72);
+        m_joinRegPasswordEdit->setPlaceholderText(tr("设置密码，至少 6 位"));
+        connect(m_joinRegPasswordEdit, &QLineEdit::returnPressed, this,
+                &ForumAccountPage::submitOAuthJoinRegister);
+        panelLayout->addWidget(buildField(tr("密码"), m_joinRegPasswordEdit, m_joinRegisterPanel));
+
+        // 密码强度条：和登录卡注册页签同一套四段小条 + 等级文字 + 建议
+        m_joinPwStrengthField = new QWidget(m_joinRegisterPanel);
+        {
+            auto *strengthLayout = new QVBoxLayout(m_joinPwStrengthField);
+            strengthLayout->setContentsMargins(0, 8, 0, 0);
+            strengthLayout->setSpacing(6);
+
+            auto *meterRow = new QHBoxLayout();
+            meterRow->setContentsMargins(0, 0, 0, 0);
+            meterRow->setSpacing(6);
+            for (int i = 0; i < 4; ++i)
+            {
+                auto *seg = new QFrame(m_joinPwStrengthField);
+                seg->setObjectName(QStringLiteral("fbPwSeg"));
+                seg->setFixedHeight(5);
+                seg->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                seg->setProperty("on", false);
+                seg->setProperty("tone", QStringLiteral("weak"));
+                meterRow->addWidget(seg, 1);
+                m_joinPwStrengthSegs.append(seg);
+            }
+            m_joinPwStrengthLabel = new QLabel(m_joinPwStrengthField);
+            m_joinPwStrengthLabel->setObjectName(QStringLiteral("fbPwStrengthLabel"));
+            m_joinPwStrengthLabel->setMinimumWidth(48);
+            m_joinPwStrengthLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            meterRow->addWidget(m_joinPwStrengthLabel, 0);
+            strengthLayout->addLayout(meterRow);
+
+            m_joinPwStrengthNote = new QLabel(m_joinPwStrengthField);
+            m_joinPwStrengthNote->setObjectName(QStringLiteral("fbPwStrengthNote"));
+            m_joinPwStrengthNote->setWordWrap(true);
+            strengthLayout->addWidget(m_joinPwStrengthNote);
+        }
+        panelLayout->addWidget(m_joinPwStrengthField);
+        connect(m_joinRegPasswordEdit, &QLineEdit::textChanged, this,
+                &ForumAccountPage::updateOAuthJoinPasswordStrengthUi);
+        connect(m_joinRegNameEdit, &QLineEdit::textChanged, this,
+                &ForumAccountPage::updateOAuthJoinPasswordStrengthUi);
+        updateOAuthJoinPasswordStrengthUi();
+        panelLayout->addSpacing(14);
+
+        m_joinRegConfirmEdit = new QLineEdit(m_joinRegisterPanel);
+        m_joinRegConfirmEdit->setObjectName(QStringLiteral("fbInput"));
+        m_joinRegConfirmEdit->setEchoMode(QLineEdit::Password);
+        m_joinRegConfirmEdit->setMaxLength(72);
+        m_joinRegConfirmEdit->setPlaceholderText(tr("再输一次"));
+        connect(m_joinRegConfirmEdit, &QLineEdit::returnPressed, this,
+                &ForumAccountPage::submitOAuthJoinRegister);
+        panelLayout->addWidget(buildField(tr("确认密码"), m_joinRegConfirmEdit, m_joinRegisterPanel));
+        panelLayout->addSpacing(8);
+
+        auto *note = new QLabel(
+            tr("用这个第三方账号直接创建一个新的方块盒子账号，昵称和头像会带过来；"
+               "设好密码后也能直接用方块盒子账号密码登录，邮箱可在账号设置里补充。"),
+            m_joinRegisterPanel);
+        note->setObjectName(QStringLiteral("fbNote"));
+        note->setWordWrap(true);
+        panelLayout->addWidget(note);
+        panelLayout->addSpacing(16);
+
+        m_joinRegisterBtn = new QPushButton(tr("注册新账号"), m_joinRegisterPanel);
+        m_joinRegisterBtn->setObjectName(QStringLiteral("fbPrimaryBlock"));
+        m_joinRegisterBtn->setFixedHeight(44);
+        m_joinRegisterBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_joinRegisterBtn, &QPushButton::clicked, this,
+                &ForumAccountPage::submitOAuthJoinRegister);
+        panelLayout->addWidget(m_joinRegisterBtn);
+    }
+    layout->addWidget(m_joinRegisterPanel);
+
+    // ── 绑定现有账号 ──
+    m_joinBindPanel = new QWidget(card);
+    {
+        auto *panelLayout = new QVBoxLayout(m_joinBindPanel);
+        panelLayout->setContentsMargins(0, 0, 0, 0);
+        panelLayout->setSpacing(0);
+
+        m_joinBindNameEdit = new QLineEdit(m_joinBindPanel);
+        m_joinBindNameEdit->setObjectName(QStringLiteral("fbInput"));
+        m_joinBindNameEdit->setMaxLength(40);
+        m_joinBindNameEdit->setPlaceholderText(tr("已有账号的用户名"));
+        connect(m_joinBindNameEdit, &QLineEdit::returnPressed, this,
+                &ForumAccountPage::submitOAuthJoinBind);
+        panelLayout->addWidget(buildField(tr("方块盒子用户名"), m_joinBindNameEdit, m_joinBindPanel));
+        panelLayout->addSpacing(14);
+
+        m_joinBindPasswordEdit = new QLineEdit(m_joinBindPanel);
+        m_joinBindPasswordEdit->setObjectName(QStringLiteral("fbInput"));
+        m_joinBindPasswordEdit->setEchoMode(QLineEdit::Password);
+        m_joinBindPasswordEdit->setMaxLength(72);
+        m_joinBindPasswordEdit->setPlaceholderText(tr("已有账号的密码"));
+        connect(m_joinBindPasswordEdit, &QLineEdit::returnPressed, this,
+                &ForumAccountPage::submitOAuthJoinBind);
+        panelLayout->addWidget(buildField(tr("密码"), m_joinBindPasswordEdit, m_joinBindPanel));
+        panelLayout->addSpacing(8);
+
+        auto *note = new QLabel(
+            tr("输入已有方块盒子账号的用户名和密码；绑定后可以直接用这个第三方账号登录，"
+               "也会登录到这个账号。"),
+            m_joinBindPanel);
+        note->setObjectName(QStringLiteral("fbNote"));
+        note->setWordWrap(true);
+        panelLayout->addWidget(note);
+        panelLayout->addSpacing(16);
+
+        m_joinBindBtn = new QPushButton(tr("绑定并登录"), m_joinBindPanel);
+        m_joinBindBtn->setObjectName(QStringLiteral("fbPrimaryBlock"));
+        m_joinBindBtn->setFixedHeight(44);
+        m_joinBindBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_joinBindBtn, &QPushButton::clicked, this,
+                &ForumAccountPage::submitOAuthJoinBind);
+        panelLayout->addWidget(m_joinBindBtn);
+        m_joinBindPanel->hide();
+    }
+    layout->addWidget(m_joinBindPanel);
+
+    layout->addSpacing(14);
+    auto *backRow = new QHBoxLayout();
+    backRow->setContentsMargins(0, 0, 0, 0);
+    backRow->addStretch();
+    m_joinBackBtn = new QPushButton(tr("返回登录"), card);
+    m_joinBackBtn->setObjectName(QStringLiteral("fbLink"));
+    m_joinBackBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_joinBackBtn, &QPushButton::clicked, this, [this]() {
+        cancelOAuthJoin();
+        openAuth(LoginMode);
+    });
+    backRow->addWidget(m_joinBackBtn);
+    backRow->addStretch();
+    layout->addLayout(backRow);
+
+    auto *cardRow = new QHBoxLayout();
+    cardRow->setContentsMargins(0, 0, 0, 0);
+    cardRow->addStretch();
+    cardRow->addWidget(card);
+    cardRow->addStretch();
+    outer->addLayout(cardRow);
+    outer->addStretch();
+
+    return view;
+}
+
 // ════════════════════════════════════════════════════════════════ 主题
 
 ForumAccountPage::Palette ForumAccountPage::currentPalette() const
@@ -3163,6 +3566,15 @@ QFrame#fbAuthCard {
     border: 1px solid %LINE%;
     border-radius: 16px;
 }
+/* 第三方授权成功但没有对应账号的新页面：第三方身份条 */
+QFrame#fbOauthIdentity {
+    background: %BRAND_SOFT%;
+    border: 1px solid %BRAND_LINE%;
+    border-radius: 12px;
+}
+QLabel#fbOauthIdentityName { color: %INK%; font-size: 14px; font-weight: 800; }
+QLabel#fbOauthIdentityMeta { color: %INK3%; font-size: 12px; }
+
 /* 登录卡左栏：扫码登录 */
 QFrame#fbAuthQrPanel {
     background: %CARD%;
@@ -3645,12 +4057,15 @@ QPushButton#fbShopBuy {
 }
 QPushButton#fbShopBuy:hover { background: %BRAND_HOVER%; }
 QPushButton#fbShopBuy:disabled { background: %LINE2%; color: %INK3%; }
-QWidget#fbPointsPayPanel {
-    background: %BRAND_SOFT%;
-    border: 1px solid %BRAND_LINE%;
+/* 扫码支付弹窗：二维码始终白底黑码，不跟着深色主题反色 */
+QDialog#fbPayDialog { background: %CARD%; }
+QLabel#fbPayQrImage {
+    background: #ffffff;
+    border: 1px solid %LINE%;
     border-radius: 12px;
+    color: %INK3%;
+    font-size: 12.5px;
 }
-QLabel#fbPointsPayTitle { color: %INK%; font-size: 13px; font-weight: 800; }
 
 /* ── 勋章页（和账号绑定的勋章墙） ── */
 QFrame#fbMedalsHero {
@@ -3792,8 +4207,11 @@ void ForumAccountPage::showOverview()
         return;
     // 离开登录卡 / 找回页就别再等第三方授权和扫码了
     if (m_viewStack->currentIndex() == AuthView
-        || m_viewStack->currentIndex() == RecoverView)
+        || m_viewStack->currentIndex() == RecoverView
+        || m_viewStack->currentIndex() == OAuthJoinView)
     {
+        if (m_viewStack->currentIndex() == OAuthJoinView)
+            cancelOAuthJoin();
         abandonWaitingOAuth();
         stopInlineQrLogin();
     }
@@ -3817,8 +4235,8 @@ void ForumAccountPage::syncAuthViewHeight()
     if (!m_viewStack)
         return;
     const int currentIndex = m_viewStack->currentIndex();
-    // 登录卡和找回密码页都是「一张小卡片」，都按内容高度收紧视图栈
-    if (currentIndex != AuthView && currentIndex != RecoverView)
+    // 登录卡、找回密码页和第三方选账号页都是「一张小卡片」，都按内容高度收紧视图栈
+    if (currentIndex != AuthView && currentIndex != RecoverView && currentIndex != OAuthJoinView)
         return;
 
     // 登录 / 注册卡只有几百像素高，但视图栈此前被总览页撑得很高，
@@ -3847,6 +4265,8 @@ void ForumAccountPage::openAuth(AuthMode mode)
         openRecoverForm();
         return;
     }
+    if (m_viewStack && m_viewStack->currentIndex() == OAuthJoinView)
+        cancelOAuthJoin();
     abandonWaitingOAuth();
     m_service->fetchOAuthProviders();
     // 顺便问一下论坛的注册规矩：要邮箱验证才显示注册卡上那两栏
@@ -3884,6 +4304,7 @@ void ForumAccountPage::openAuth(AuthMode mode)
     // 不会再打开一次浏览器——人很可能已经在微信 / 浏览器里授权完，这里等结果就行。
     if (m_service->oauthResumedFromDisk())
     {
+        m_oauthProviderId = m_service->pendingOAuthProvider();
         m_oauthVerificationUrl = m_service->pendingOAuthUrl();
         m_oauthProviderName = oauthProviderLabel(m_service->pendingOAuthProvider(), QString());
         setOAuthWaiting(true);
@@ -3961,88 +4382,83 @@ void ForumAccountPage::showAuthError(const QString &message)
 
 int ForumAccountPage::passwordStrengthScore(const QString &password) const
 {
-    if (password.isEmpty())
-        return 0;
+    return scorePasswordStrength(password, m_authNameEdit ? m_authNameEdit->text() : QString());
+}
 
-    const int length = password.size();
-    int lower = 0;
-    int upper = 0;
-    int digit = 0;
-    int symbol = 0;
-    for (const QChar ch : password)
+int ForumAccountPage::oauthJoinPasswordStrengthScore(const QString &password) const
+{
+    return scorePasswordStrength(password, m_joinRegNameEdit ? m_joinRegNameEdit->text() : QString());
+}
+
+// ── 注册卡：密码强度 ──
+// 只做「粗算」，目的不是评分而是给玩家一个直观反馈：
+// 长度打底、字符种类加成，太短 / 单字符重复 / 连续递增 / 常见弱口令直接判弱。
+
+void ForumAccountPage::updateOAuthJoinPasswordStrengthUi()
+{
+    if (!m_joinPwStrengthField || !m_joinPwStrengthLabel || !m_joinPwStrengthNote)
+        return;
+
+    const QString password = m_joinRegPasswordEdit ? m_joinRegPasswordEdit->text() : QString();
+    const int score = oauthJoinPasswordStrengthScore(password);
+    static const char *const tones[] = {"weak", "fair", "good", "great"};
+    const QString tone =
+        score > 0 ? QString::fromLatin1(tones[score - 1]) : QStringLiteral("empty");
+
+    for (int i = 0; i < m_joinPwStrengthSegs.size(); ++i)
     {
-        if (ch.isLower())
-            ++lower;
-        else if (ch.isUpper())
-            ++upper;
-        else if (ch.isDigit())
-            ++digit;
-        else
-            ++symbol;
+        QFrame *seg = m_joinPwStrengthSegs.at(i);
+        const bool on = (score > 0) && (i < score);
+        if (seg->property("on").toBool() == on && seg->property("tone").toString() == tone)
+            continue;
+        seg->setProperty("on", on);
+        seg->setProperty("tone", tone);
+        seg->style()->unpolish(seg);
+        seg->style()->polish(seg);
+        seg->update();
     }
-    const int classes = (lower > 0 ? 1 : 0) + (upper > 0 ? 1 : 0) + (digit > 0 ? 1 : 0)
-                        + (symbol > 0 ? 1 : 0);
 
-    // 同一个字符复制到底（aaaaaa）或整段等步长（123456 / abcdef）：再长也是白搭
-    if (length < 6)
-        return 1;
-    bool repeated = true;
-    for (int i = 1; i < length; ++i)
+    QString levelText;
+    QString noteText;
+    switch (score)
     {
-        if (password.at(i) != password.at(0))
-        {
-            repeated = false;
-            break;
-        }
+    case 1:
+        levelText = tr("弱");
+        noteText = password.size() < 6
+                       ? tr("还差 %1 位到 6 位底线，先加长一点。").arg(6 - password.size())
+                       : tr("太简单了：再长一点，混上大写字母、数字和符号更安全。");
+        break;
+    case 2:
+        levelText = tr("一般");
+        noteText = tr("能用了，但不算牢靠：加到 12 位以上或加个符号会好很多。");
+        break;
+    case 3:
+        levelText = tr("强");
+        noteText = tr("已经不错了，再长一点就是很牢靠的密码。");
+        break;
+    case 4:
+        levelText = tr("很强");
+        noteText = tr("这个密码很牢靠，记得自己收好。");
+        break;
+    default:
+        levelText = tr("强度");
+        noteText = tr("长度至少 6 位，字母、数字和符号混着用更安全。");
+        break;
     }
-    bool uniformStep = true;
-    const int step = int(password.at(1).unicode()) - int(password.at(0).unicode());
-    for (int i = 2; i < length; ++i)
+
+    const bool textChanged = m_joinPwStrengthLabel->text() != levelText
+                             || m_joinPwStrengthNote->text() != noteText;
+    m_joinPwStrengthLabel->setText(levelText);
+    m_joinPwStrengthNote->setText(noteText);
+    if (m_joinPwStrengthLabel->property("tone").toString() != tone)
     {
-        if (int(password.at(i).unicode()) - int(password.at(i - 1).unicode()) != step)
-        {
-            uniformStep = false;
-            break;
-        }
+        m_joinPwStrengthLabel->setProperty("tone", tone);
+        m_joinPwStrengthLabel->style()->unpolish(m_joinPwStrengthLabel);
+        m_joinPwStrengthLabel->style()->polish(m_joinPwStrengthLabel);
+        m_joinPwStrengthLabel->update();
     }
-    if (repeated || uniformStep)
-        return 1;
-
-    // 论坛上最常被撞库的那些
-    static const QSet<QString> weakPasswords = {
-        QStringLiteral("123456"),    QStringLiteral("1234567"),    QStringLiteral("12345678"),
-        QStringLiteral("123456789"), QStringLiteral("111111"),     QStringLiteral("000000"),
-        QStringLiteral("666666"),    QStringLiteral("888888"),     QStringLiteral("123123"),
-        QStringLiteral("abc123"),    QStringLiteral("abc123456"),  QStringLiteral("a123456"),
-        QStringLiteral("qwerty"),    QStringLiteral("qwertyuiop"), QStringLiteral("password"),
-        QStringLiteral("passw0rd"),  QStringLiteral("admin"),      QStringLiteral("admin123"),
-        QStringLiteral("iloveyou"),  QStringLiteral("woaini"),     QStringLiteral("woaini1314"),
-        QStringLiteral("5201314"),   QStringLiteral("!@#$%^&*"),
-    };
-    if (weakPasswords.contains(password.toLower()))
-        return 1;
-
-    // 长度打底，字符种类往上加
-    int score = 1;
-    if (length >= 8)
-        score = 2;
-    if (length >= 12)
-        score = 3;
-    if (length >= 16)
-        score = 4;
-    if (classes >= 3)
-        ++score;
-    if (classes >= 4)
-        ++score;
-    // 只用一种字符（纯数字 / 纯小写）最多算一般
-    if (classes == 1)
-        score = qMin(score, 2);
-    // 拿用户名当密码、或在密码里带着用户名：降一级
-    const QString name = m_authNameEdit ? m_authNameEdit->text().trimmed().toLower() : QString();
-    if (name.size() >= 2 && password.toLower().contains(name))
-        score = qMin(score, 2);
-
-    return qBound(1, score, 4);
+    if (textChanged)
+        QTimer::singleShot(0, this, [this]() { syncAuthViewHeight(); });
 }
 
 void ForumAccountPage::updatePasswordStrengthUi()
@@ -4396,13 +4812,18 @@ void ForumAccountPage::startOAuthLogin(const QString &provider)
         m_authError->hide();
     }
 
+    m_oauthProviderId = provider;
     m_oauthProviderName = m_oauthNames.value(provider, provider);
     m_oauthVerificationUrl.clear();
 
-    // 先切到「正在打开浏览器」，设备码到手后 oauthLoginStarted 会补上地址
+    // 先切到「正在打开…」，设备码到手后 oauthLoginStarted 会补上地址
     setOAuthWaiting(true);
     if (m_oauthStatus)
-        m_oauthStatus->setText(tr("正在打开浏览器…"));
+    {
+        m_oauthStatus->setText(usesInAppOAuth(provider)
+                                   ? tr("正在打开%1…").arg(oauthAppDisplayName(provider))
+                                   : tr("正在打开浏览器…"));
+    }
     if (m_oauthReopenBtn)
         m_oauthReopenBtn->setEnabled(false);
 
@@ -4433,6 +4854,7 @@ void ForumAccountPage::startWebLogin()
         m_authError->hide();
     }
 
+    m_oauthProviderId = QStringLiteral("web");
     m_oauthProviderName = oauthProviderLabel(QStringLiteral("web"), QString());
     m_oauthVerificationUrl.clear();
     setOAuthWaiting(true);
@@ -4498,7 +4920,13 @@ void ForumAccountPage::setOAuthWaiting(bool waiting)
     if (m_oauthWaiting)
         m_oauthWaiting->show();
     if (m_oauthReopenBtn)
+    {
+        const QString appName = oauthAppDisplayName(m_oauthProviderId);
+        m_oauthReopenBtn->setText(usesInAppOAuth(m_oauthProviderId)
+                                      ? tr("重新打开%1").arg(appName)
+                                      : tr("重新打开浏览器"));
         m_oauthReopenBtn->setEnabled(!m_oauthVerificationUrl.isEmpty());
+    }
     if (m_oauthStatus && (!m_oauthVerificationUrl.isEmpty() || m_service->oauthResumedFromDisk()))
     {
         if (m_service->oauthResumedFromDisk())
@@ -4508,6 +4936,13 @@ void ForumAccountPage::setOAuthWaiting(bool waiting)
                 tr("上次的 %1 授权还没结束，正在等你完成：在那边点完「允许」这里就会自动登录，"
                    "不用重新点一遍。")
                     .arg(m_oauthProviderName.isEmpty() ? tr("第三方账号") : m_oauthProviderName));
+        }
+        else if (usesInAppOAuth(m_oauthProviderId))
+        {
+            const QString appName = oauthAppDisplayName(m_oauthProviderId);
+            m_oauthStatus->setText(
+                tr("正在%1里等你确认授权；完成后这里会自动登录，没跳过去就点「重新打开%1」。")
+                    .arg(appName));
         }
         else if (m_oauthProviderName == tr("网页登录"))
         {
@@ -4525,6 +4960,248 @@ void ForumAccountPage::setOAuthWaiting(bool waiting)
         }
     }
     syncAuthViewHeight();
+}
+
+// ── 第三方授权成功但没有对应账号：新页面（注册新账号 / 绑定现有账号） ──
+
+void ForumAccountPage::showOAuthAccountJoin(const QString &provider, const QString &displayName,
+                                            const QString &avatar, const QString &username,
+                                            const QString &pendingToken)
+{
+    Q_UNUSED(avatar);
+    if (!m_oauthJoinPage || !m_viewStack)
+        return;
+
+    // 停在登录卡的扫码 / 微信码上时先停掉本地轮询，别让二维码在后台继续转
+    stopInlineQrLogin();
+    if (m_authQrWechatTimer)
+        m_authQrWechatTimer->stop();
+    m_authQrWechatQid.clear();
+
+    m_joinProvider = provider;
+    m_joinDisplayName = displayName;
+    m_joinAvatar = avatar;
+    m_joinSuggestedUsername = username;
+    m_joinPendingToken = pendingToken;
+    m_joinBusy = false;
+
+    const QString providerName = oauthProviderLabel(provider, QString());
+    m_oauthProviderName = providerName;
+    if (m_joinTitle)
+        m_joinTitle->setText(tr("这个%1账号还没有绑定方块盒子账号").arg(providerName));
+    if (m_joinSub)
+        m_joinSub->setText(tr("你可以用这个%1账号注册一个新的方块盒子账号，也可以把它绑定到你已经有的方块盒子账号上。")
+                               .arg(providerName));
+    if (m_joinIdentityIcon)
+        m_joinIdentityIcon->setPixmap(oauthProviderIcon(provider, 36).pixmap(36, 36));
+    if (m_joinIdentityName)
+        m_joinIdentityName->setText(displayName.isEmpty() ? tr("%1账号").arg(providerName) : displayName);
+    if (m_joinIdentityMeta)
+        m_joinIdentityMeta->setText(username.isEmpty() ? providerName
+                                                       : tr("%1 · 建议用户名 %2").arg(providerName, username));
+    if (m_joinRegNameEdit)
+        m_joinRegNameEdit->setText(username);
+    if (m_joinRegPasswordEdit)
+        m_joinRegPasswordEdit->clear();
+    if (m_joinRegConfirmEdit)
+        m_joinRegConfirmEdit->clear();
+    updateOAuthJoinPasswordStrengthUi();
+    if (m_joinBindNameEdit)
+        m_joinBindNameEdit->clear();
+    if (m_joinBindPasswordEdit)
+        m_joinBindPasswordEdit->clear();
+    if (m_joinError)
+    {
+        m_joinError->clear();
+        m_joinError->hide();
+    }
+    setOAuthJoinMode(false);
+    m_viewStack->setCurrentIndex(OAuthJoinView);
+    syncAuthViewHeight();
+    scrollToTop();
+    QTimer::singleShot(0, this, [this]() {
+        if (m_joinRegNameEdit)
+            m_joinRegNameEdit->setFocus();
+    });
+}
+
+void ForumAccountPage::setOAuthJoinMode(bool bindMode)
+{
+    m_joinBindMode = bindMode;
+    for (int i = 0; i < m_joinTabButtons.size(); ++i)
+        m_joinTabButtons.at(i)->setChecked(i == (bindMode ? 1 : 0));
+    if (m_joinRegisterPanel)
+        m_joinRegisterPanel->setVisible(!bindMode);
+    if (m_joinBindPanel)
+        m_joinBindPanel->setVisible(bindMode);
+    if (m_joinError)
+        m_joinError->hide();
+    setOAuthJoinBusy(m_joinBusy);
+    syncAuthViewHeight();
+}
+
+void ForumAccountPage::setOAuthJoinBusy(bool busy)
+{
+    m_joinBusy = busy;
+    if (m_joinRegisterBtn)
+    {
+        m_joinRegisterBtn->setEnabled(!busy);
+        m_joinRegisterBtn->setText(busy && !m_joinBindMode ? tr("注册中…") : tr("注册新账号"));
+    }
+    if (m_joinBindBtn)
+    {
+        m_joinBindBtn->setEnabled(!busy);
+        m_joinBindBtn->setText(busy && m_joinBindMode ? tr("绑定中…") : tr("绑定并登录"));
+    }
+    if (m_joinRegNameEdit)
+        m_joinRegNameEdit->setEnabled(!busy);
+    if (m_joinRegPasswordEdit)
+        m_joinRegPasswordEdit->setEnabled(!busy);
+    if (m_joinRegConfirmEdit)
+        m_joinRegConfirmEdit->setEnabled(!busy);
+    if (m_joinBindNameEdit)
+        m_joinBindNameEdit->setEnabled(!busy);
+    if (m_joinBindPasswordEdit)
+        m_joinBindPasswordEdit->setEnabled(!busy);
+    for (QPushButton *tab : m_joinTabButtons)
+        tab->setEnabled(!busy);
+    if (m_joinBackBtn)
+        m_joinBackBtn->setEnabled(!busy);
+}
+
+void ForumAccountPage::showOAuthJoinError(const QString &message)
+{
+    if (!m_joinError)
+        return;
+    m_joinError->setText(message);
+    m_joinError->show();
+    syncAuthViewHeight();
+}
+
+void ForumAccountPage::submitOAuthJoinRegister()
+{
+    if (m_joinBusy || m_joinPendingToken.isEmpty())
+        return;
+
+    const QString username = m_joinRegNameEdit ? m_joinRegNameEdit->text().trimmed() : QString();
+    if (!username.isEmpty())
+    {
+        if (username.size() < 2 || username.size() > 20)
+        {
+            showOAuthJoinError(tr("用户名需要 2–20 位"));
+            return;
+        }
+        bool allDigits = true;
+        for (const QChar ch : username)
+        {
+            if (!(ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-')))
+            {
+                showOAuthJoinError(tr("用户名只能包含中文、字母、数字、下划线和短横线"));
+                return;
+            }
+            if (!ch.isDigit())
+                allDigits = false;
+        }
+        if (allDigits)
+        {
+            showOAuthJoinError(tr("用户名不能是纯数字"));
+            return;
+        }
+    }
+
+    // 新账号必须设置并确认密码（至少 6 位，至多 72 位）
+    const QString password = m_joinRegPasswordEdit ? m_joinRegPasswordEdit->text() : QString();
+    const QString confirmPassword = m_joinRegConfirmEdit ? m_joinRegConfirmEdit->text() : QString();
+    if (password.isEmpty())
+    {
+        showOAuthJoinError(tr("请设置密码"));
+        return;
+    }
+    if (password.size() < 6)
+    {
+        showOAuthJoinError(tr("密码至少 6 位"));
+        return;
+    }
+    if (password.size() > 72)
+    {
+        showOAuthJoinError(tr("密码最多 72 位"));
+        return;
+    }
+    if (confirmPassword.isEmpty())
+    {
+        showOAuthJoinError(tr("请再输入一次密码确认"));
+        return;
+    }
+    if (password != confirmPassword)
+    {
+        showOAuthJoinError(tr("两次输入的密码不一样"));
+        return;
+    }
+    if (oauthJoinPasswordStrengthScore(password) < 2)
+    {
+        showOAuthJoinError(tr("密码强度太弱：请再长一些，或混入大写字母、数字和符号"));
+        return;
+    }
+
+    if (m_joinError)
+        m_joinError->hide();
+    setOAuthJoinBusy(true);
+    m_service->submitOAuthPendingRegister(username, password, confirmPassword);
+}
+
+void ForumAccountPage::submitOAuthJoinBind()
+{
+    if (m_joinBusy || m_joinPendingToken.isEmpty())
+        return;
+
+    const QString username = m_joinBindNameEdit ? m_joinBindNameEdit->text().trimmed() : QString();
+    const QString password = m_joinBindPasswordEdit ? m_joinBindPasswordEdit->text() : QString();
+    if (username.isEmpty())
+    {
+        showOAuthJoinError(tr("请填写已有方块盒子账号的用户名"));
+        return;
+    }
+    if (password.isEmpty())
+    {
+        showOAuthJoinError(tr("请填写密码"));
+        return;
+    }
+
+    if (m_joinError)
+        m_joinError->hide();
+    setOAuthJoinBusy(true);
+    m_service->submitOAuthPendingBind(username, password);
+}
+
+void ForumAccountPage::cancelOAuthJoin()
+{
+    if (m_authQrWechatTimer)
+        m_authQrWechatTimer->stop();
+    m_authQrWechatQid.clear();
+    if (m_service)
+    {
+        m_service->cancelOAuthLogin();
+        m_service->cancelWechatQrCode();
+    }
+    m_joinPendingToken.clear();
+    m_joinBusy = false;
+    if (m_joinError)
+    {
+        m_joinError->clear();
+        m_joinError->hide();
+    }
+    if (m_joinRegPasswordEdit)
+        m_joinRegPasswordEdit->clear();
+    if (m_joinRegConfirmEdit)
+        m_joinRegConfirmEdit->clear();
+    updateOAuthJoinPasswordStrengthUi();
+    if (m_joinBindNameEdit)
+        m_joinBindNameEdit->clear();
+    if (m_joinBindPasswordEdit)
+        m_joinBindPasswordEdit->clear();
+    setOAuthJoinBusy(false);
+    if (m_viewStack && m_viewStack->currentIndex() == OAuthJoinView)
+        releaseAuthViewHeight();
 }
 
 // ── 第三方账号绑定（账号设置） ──
@@ -5225,20 +5902,111 @@ void ForumAccountPage::updatePasswordUi()
     }
 }
 
+ForumAccountPage::GroupTab ForumAccountPage::groupForTab(TabIndex tab) const
+{
+    switch (tab)
+    {
+    case CharactersTab: return CharactersGroup;
+    case ThreadsTab:
+    case RepliesTab:
+    case BookmarksTab: return ContentGroup;
+    case NotificationsTab:
+    case FeedbackTab: return MessagesGroup;
+    case PointsTab:
+    case MemberTab:
+    case WalletTab:
+    case BillsTab: return WalletGroup;
+    case PlaytimeTab:
+    case MedalsTab: return PlaytimeGroup;
+    case SettingsTab: return SettingsGroup;
+    }
+    return CharactersGroup;
+}
+
+QVector<ForumAccountPage::SubTabSpec> ForumAccountPage::subTabsForGroup(GroupTab group) const
+{
+    switch (group)
+    {
+    case ContentGroup:
+        return {{ThreadsTab, -1, tr("主题")},
+                {RepliesTab, -1, tr("回复")},
+                {BookmarksTab, BookmarkResourceTab, tr("资源收藏")},
+                {BookmarksTab, BookmarkThreadTab, tr("帖子收藏")},
+                {BookmarksTab, BookmarkLocalTab, tr("本地收藏")}};
+    case MessagesGroup:
+        return {{NotificationsTab, -1, tr("通知")}, {FeedbackTab, -1, tr("反馈")}};
+    case WalletGroup:
+        return {{PointsTab, -1, tr("积分")},
+                {MemberTab, -1, tr("会员")},
+                {WalletTab, -1, tr("余额")},
+                {BillsTab, -1, tr("账单")}};
+    case PlaytimeGroup:
+        return {{PlaytimeTab, -1, tr("时长统计")}, {MedalsTab, -1, tr("勋章")}};
+    default:
+        return {};
+    }
+}
+
+void ForumAccountPage::syncGroupTabs(TabIndex tab)
+{
+    const GroupTab group = groupForTab(tab);
+    for (int i = 0; i < m_groupButtons.size(); ++i)
+        m_groupButtons.at(i)->setChecked(i == int(group));
+    m_groupLastTab[int(group)] = tab;
+
+    if (!m_subTabsLayout || !m_subTabsTrack || !m_subTabsHost)
+        return;
+
+    // 同组内切换只改选中；换组才重建子页签，避免把正在点的按钮自己删掉
+    if (m_subTabsGroup != int(group))
+    {
+        while (QLayoutItem *item = m_subTabsLayout->takeAt(0))
+        {
+            if (QWidget *widget = item->widget())
+            {
+                widget->hide();
+                widget->deleteLater();
+            }
+            delete item;
+        }
+        m_subTabButtons.clear();
+        m_subTabSpecs = subTabsForGroup(group);
+        for (const SubTabSpec &spec : m_subTabSpecs)
+        {
+            auto *sub = new QPushButton(spec.label, m_subTabsTrack);
+            sub->setObjectName(QStringLiteral("fbTab"));
+            sub->setCheckable(true);
+            sub->setAutoExclusive(true);
+            sub->setCursor(Qt::PointingHandCursor);
+            sub->setFixedHeight(28);
+            const SubTabSpec captured = spec;
+            connect(sub, &QPushButton::clicked, this, [this, captured]() {
+                if (captured.tab == BookmarksTab)
+                    m_bookmarkSubTab = captured.bookmarkSub;
+                setActiveTab(captured.tab);
+            });
+            m_subTabsLayout->addWidget(sub);
+            m_subTabButtons.append(sub);
+        }
+        m_subTabsGroup = int(group);
+    }
+
+    m_subTabsHost->setVisible(!m_subTabSpecs.isEmpty());
+    for (int i = 0; i < m_subTabButtons.size(); ++i)
+    {
+        const SubTabSpec &spec = m_subTabSpecs.at(i);
+        const bool active =
+            spec.tab == tab && (spec.tab != BookmarksTab || spec.bookmarkSub == m_bookmarkSubTab);
+        m_subTabButtons.at(i)->setChecked(active);
+    }
+}
+
 void ForumAccountPage::setActiveTab(TabIndex tab)
 {
     m_activeTab = tab;
-    for (int i = 0; i < m_tabButtons.size(); ++i)
-        m_tabButtons.at(i)->setChecked(i == int(tab));
-
-    // 充值轮询只跟着「积分」页走：切走先停，切回来再续
-    if (m_payPollTimer)
-    {
-        if (tab == PointsTab && !m_payOrderNo.isEmpty())
-            m_payPollTimer->start();
-        else
-            m_payPollTimer->stop();
-    }
+    syncGroupTabs(tab);
+    if (tab != BillsTab)
+        m_billsHighlightOrderNo.clear();
 
     showOverview();
     renderContentArea();
@@ -5259,6 +6027,15 @@ bool ForumAccountPage::returnToOverview()
         showOverview();
         renderContentArea();
         scrollToTop();
+        emit accountManagePageOpened();
+        return true;
+    }
+
+    // 第三方选账号的新页面：先放弃这次待办，再回到登录卡
+    if (m_viewStack->currentIndex() == OAuthJoinView)
+    {
+        cancelOAuthJoin();
+        openAuth(LoginMode);
         emit accountManagePageOpened();
         return true;
     }
@@ -5331,8 +6108,8 @@ void ForumAccountPage::refreshAccount()
     m_walletLoaded = false;
     m_billsLoaded = false;
     stopPayPolling();
-    if (m_pointsShopPayPanel)
-        m_pointsShopPayPanel->hide();
+    if (m_payDialog && m_payDialog->isVisible())
+        m_payDialog->close();
     m_myFeedbacks.clear();
     m_threads = QJsonArray();
     m_replies = QJsonArray();
@@ -5757,6 +6534,9 @@ void ForumAccountPage::reloadCharacters()
     // 它不在游戏账户列表里，但角色页得让人看见现在用的是哪个正版角色
     const bool rustCard = appendRustAccountCard(host);
 
+    // Rust 版选中正版角色后，列表里的账户都不是启动身份：卡片上不再标「使用中」
+    const bool authenticActive = m_rustMode && HorizonIdentity::authenticRoleSelected();
+
     // 资料卡上的「游戏账户」数量一起刷新
     if (m_statGameAccounts)
         m_statGameAccounts->setText(QString::number(accounts.size() + (rustCard ? 1 : 0)));
@@ -5766,7 +6546,9 @@ void ForumAccountPage::reloadCharacters()
         if (rustCard)
         {
             // 只有正版角色时不摆「还没有游戏账户」空态：卡片本身已经说明是谁
-            setTabHint(tr("当前正版角色：%1").arg(HorizonSession::instance()->accountName()));
+            const QString ms = HorizonSession::instance()->accountName();
+            setTabHint(m_rustMode ? tr("Rust 版用微软正版启动（Horizon 账号：%1）").arg(ms)
+                                  : tr("当前正版角色：%1").arg(ms));
             return;
         }
 
@@ -5800,18 +6582,21 @@ void ForumAccountPage::reloadCharacters()
         return;
     }
 
-    // 当前账户：默认账户；没有默认就取第一个
+    // 当前账户：默认账户；没有默认就取第一个。选中正版角色时列表里没有「当前」账户
     QString currentName;
-    for (const AccountInfo &account : accounts)
+    if (!authenticActive)
     {
-        if (account.isDefault)
+        for (const AccountInfo &account : accounts)
         {
-            currentName = account.username;
-            break;
+            if (account.isDefault)
+            {
+                currentName = account.username;
+                break;
+            }
         }
+        if (currentName.isEmpty() && !accounts.isEmpty())
+            currentName = accounts.first().username;
     }
-    if (currentName.isEmpty() && !accounts.isEmpty())
-        currentName = accounts.first().username;
 
     for (const AccountInfo &account : accounts)
     {
@@ -5932,8 +6717,9 @@ bool ForumAccountPage::appendRustAccountCard(QWidget *host)
     auto *card = new ClickableFrame(host);
     card->setObjectName(QStringLiteral("fbCharCard"));
     card->setFixedWidth(214);
-    // 只有切到微软正版身份时，Rust 版才真的用这个账号校验；选离线 / 第三方时它只是登录记录
-    const bool msActive = m_rustMode && HorizonIdentity::currentRole() == HorizonLaunchRole::Microsoft;
+    // 选中之后 Rust 版就用这个微软账号做正版校验；没选中时它只是登录记录，
+    // 启动身份还是账户列表里那个（离线 / 第三方 / 微软正版账户）
+    const bool msActive = m_rustMode && HorizonIdentity::authenticRoleSelected();
     card->setProperty("inUse", msActive);
 
     auto *cardLayout = new QVBoxLayout(card);
@@ -5967,28 +6753,77 @@ bool ForumAccountPage::appendRustAccountCard(QWidget *host)
     metaRow->addWidget(typeChip);
     metaRow->addStretch();
 
-    auto *stateLabel = new QLabel(msActive ? tr("当前正版") : tr("Rust 版账号"), body);
+    auto *stateLabel = new QLabel(msActive ? tr("使用中")
+                                           : (m_rustMode ? tr("点击选中") : tr("Rust 版账号")),
+                                  body);
     stateLabel->setObjectName(msActive ? QStringLiteral("fbChip") : QStringLiteral("fbNote"));
     metaRow->addWidget(stateLabel);
     bodyLayout->addLayout(metaRow);
 
     cardLayout->addWidget(body);
 
-    card->onClick = [this]() { emit rustAccountRequested(); };
+    card->onClick = [this]() { selectRustAccountRole(); };
     card->onDoubleClick = [this]() { emit rustAccountRequested(); };
-    card->setToolTip(msActive
-                         ? tr("%1\n现在选中的是微软正版，Rust 版启动时用 Horizon 的这个账号做正版校验；\n"
-                              "点一下去「Rust 版 > 账号」重新登录或换账号。")
-                               .arg(name)
-                         : tr("%1\n这是 Horizon 官方启动器里登录的微软账号；\n"
-                              "切到微软正版角色时才会用它校验，选离线 / 第三方角色时用不上。")
-                               .arg(name));
+    if (!m_rustMode)
+    {
+        card->setToolTip(HorizonIdentity::authenticRoleSelected()
+                             ? tr("%1\nRust 版已选它做启动身份；双击去「Rust 版 > 账号」"
+                                  "重新登录或换账号。")
+                                   .arg(name)
+                             : tr("%1\n这是 Horizon 官方启动器里登录的微软账号；\n"
+                                  "切到 Rust 版后点它选中，Rust 版就用这个账号做正版校验。")
+                                   .arg(name));
+    }
+    else if (msActive)
+    {
+        card->setToolTip(tr("%1\n已选中：玩 Rust 版时用这个微软账号做正版校验。\n"
+                            "双击去「Rust 版 > 账号」重新登录或换账号。")
+                             .arg(name));
+    }
+    else
+    {
+        card->setToolTip(tr("%1\n这是 Horizon 官方启动器里登录的微软账号；\n"
+                            "点一下选中它，玩 Rust 版时就用这个账号做正版校验。")
+                             .arg(name));
+    }
 
     m_charactersLayout->addWidget(card);
 
     // 本地没有这个角色的皮肤就异步拉一张（按 UUID 找官方皮肤）
     requestRemoteSkin(name, uuid, QString());
     return true;
+}
+
+void ForumAccountPage::selectRustAccountRole()
+{
+    HorizonSession *session = HorizonSession::instance();
+
+    // Java 版这张卡片只是登录记录；Rust 版还没登录时也用不了，两种都回账号页
+    if (!m_rustMode || !session || !session->hasAccount())
+    {
+        emit rustAccountRequested();
+        return;
+    }
+
+    const QString name = session->accountName();
+    if (HorizonIdentity::authenticRoleSelected())
+    {
+        NotificationManager::showInfo(this, tr("现在用的就是正版角色：%1").arg(name));
+        return;
+    }
+
+    HorizonIdentity::setAuthenticRoleSelected(true);
+    reloadCharacters();
+
+    // 顶栏跟着换成这个正版角色；Java 版的默认游戏账户不受影响
+    const QImage skin = skinForAccount(name, session->accountUuid());
+    QPixmap avatar;
+    if (!skin.isNull())
+        avatar = QPixmap::fromImage(SkinDownloader::cropHeadPortrait(skin, 64));
+    emit gameAccountSelected(name, avatar);
+
+    NotificationManager::showSuccess(
+        this, tr("已选中正版角色：%1，玩 Rust 版时用这个微软账号启动").arg(name));
 }
 
 void ForumAccountPage::setRustMode(bool rust)
@@ -6018,6 +6853,9 @@ void ForumAccountPage::switchGameAccount(const QString &accountName)
     }
 
     SettingsManager::instance()->setDefaultAccount(accountName);
+    // Rust 版：选了列表里的账户，启动身份就换成它，正版角色不再是当前身份
+    if (m_rustMode)
+        HorizonIdentity::setAuthenticRoleSelected(false);
     reloadCharacters();
 
     const QImage skin = skinForAccount(accountName, uuid);
@@ -7183,7 +8021,7 @@ void ForumAccountPage::renderContentArea()
         break;
     case BillsTab:
         showContentPage(BillsContent);
-        setTabHint(tr("充值、消费和创作分成"));
+        setTabHint(tr("订单、充值和消费明细"));
         loadBills(false);
         renderBills();
         break;
@@ -7293,15 +8131,6 @@ void ForumAccountPage::renderBookmarks()
 
     renderRows(m_bookmarkListLayout, m_bookmarks, 2);
     setTabHint(tr("共 %1 个帖子收藏").arg(m_bookmarkTotal));
-}
-
-void ForumAccountPage::setBookmarkSubTab(int subTab)
-{
-    if (m_bookmarkSubTab == subTab)
-        return;
-    m_bookmarkSubTab = subTab;
-    renderBookmarks();
-    loadTabData();
 }
 
 void ForumAccountPage::loadContentFavorites()
@@ -7836,64 +8665,6 @@ QWidget *ForumAccountPage::buildPointsContent(QWidget *parent)
     m_pointsShopGrid->setContentsMargins(0, 0, 0, 0);
     m_pointsShopGrid->setSpacing(8);
     shopLayout->addWidget(shopGridHost);
-
-    // 支付面板：下单后出现，显示订单、打开支付页的入口和「我已完成支付」
-    m_pointsShopPayPanel = new QWidget(shop);
-    m_pointsShopPayPanel->setObjectName(QStringLiteral("fbPointsPayPanel"));
-    // 自绘底色 / 边框：QWidget 默认不按 QSS 画背景
-    m_pointsShopPayPanel->setAttribute(Qt::WA_StyledBackground, true);
-    m_pointsShopPayPanel->hide();
-    auto *payRow = new QVBoxLayout(m_pointsShopPayPanel);
-    payRow->setContentsMargins(12, 10, 12, 10);
-    payRow->setSpacing(8);
-
-    m_pointsShopPayTitle = new QLabel(tr("订单已创建"), m_pointsShopPayPanel);
-    m_pointsShopPayTitle->setObjectName(QStringLiteral("fbPointsPayTitle"));
-    payRow->addWidget(m_pointsShopPayTitle);
-    m_pointsShopPayText = new QLabel(tr("在浏览器里完成支付，付完方块会自动到账。"),
-                                     m_pointsShopPayPanel);
-    m_pointsShopPayText->setObjectName(QStringLiteral("fbNote"));
-    m_pointsShopPayText->setWordWrap(true);
-    payRow->addWidget(m_pointsShopPayText);
-
-    // 按钮单独一行：窄屏（手机）放不下一横排时就换行，不会把面板挤爆
-    auto *payActions = new QHBoxLayout();
-    payActions->setContentsMargins(0, 0, 0, 0);
-    payActions->setSpacing(6);
-    m_pointsShopPayOpen = new QPushButton(tr("打开支付页"), m_pointsShopPayPanel);
-    m_pointsShopPayOpen->setObjectName(QStringLiteral("fbBtnGhost"));
-    m_pointsShopPayOpen->setCursor(Qt::PointingHandCursor);
-    m_pointsShopPayOpen->setFixedHeight(30);
-    connect(m_pointsShopPayOpen, &QPushButton::clicked, this, [this]() {
-        if (!m_payUrl.isEmpty())
-            QDesktopServices::openUrl(QUrl(m_payUrl));
-    });
-    payActions->addWidget(m_pointsShopPayOpen);
-
-    m_pointsShopPayCheck = new QPushButton(tr("我已完成支付"), m_pointsShopPayPanel);
-    m_pointsShopPayCheck->setObjectName(QStringLiteral("fbBtnPrimary"));
-    m_pointsShopPayCheck->setCursor(Qt::PointingHandCursor);
-    m_pointsShopPayCheck->setFixedHeight(30);
-    connect(m_pointsShopPayCheck, &QPushButton::clicked, this,
-            [this]() { checkPayOrder(true); });
-    payActions->addWidget(m_pointsShopPayCheck);
-
-    auto *payCancel = new QPushButton(tr("收起"), m_pointsShopPayPanel);
-    payCancel->setObjectName(QStringLiteral("fbBtnGhost"));
-    payCancel->setCursor(Qt::PointingHandCursor);
-    payCancel->setFixedHeight(30);
-    connect(payCancel, &QPushButton::clicked, this, [this]() {
-        // 只收面板，不停轮询：用户可能收起来之后才去付款，付完照样弹到账提示
-        if (m_pointsShopPayPanel)
-            m_pointsShopPayPanel->hide();
-        NotificationManager::showInfo(
-            this, tr("已收起。付完款方块会自动到账，付完回到这一页也能看到余额。"));
-    });
-    payActions->addWidget(payCancel);
-    payActions->addStretch();
-    payRow->addLayout(payActions);
-
-    shopLayout->addWidget(m_pointsShopPayPanel);
 
     auto *shopRule =
         new QLabel(tr("用支付宝或微信付款，付完方块自动到账，几秒内就能刷新余额。"), shop);
@@ -9432,13 +10203,6 @@ void ForumAccountPage::buyPointsPackage(const QString &packageId, QPushButton *b
                                       .arg(order.value(QStringLiteral("points")).toInt())
                                       .arg(order.value(QStringLiteral("price")).toString());
             startPayPolling(orderNo, order.value(QStringLiteral("points")).toInt(), title, payUrl);
-
-            // 浏览器打开收银台；打不开就提示用户点面板里的按钮
-            if (payUrl.isEmpty() || !QDesktopServices::openUrl(QUrl(payUrl)))
-            {
-                NotificationManager::showInfo(
-                    this, tr("没能自动打开浏览器，点下面的「打开支付页」继续付款"));
-            }
         },
         [this, button](const QString &message, int status) {
             Q_UNUSED(status);
@@ -9458,8 +10222,74 @@ void ForumAccountPage::buyPointsPackage(const QString &packageId, QPushButton *b
         });
 }
 
+void ForumAccountPage::ensurePayDialog()
+{
+    if (m_payDialog)
+        return;
+
+    m_payDialog = new QDialog(this);
+    m_payDialog->setObjectName(QStringLiteral("fbPayDialog"));
+    m_payDialog->setWindowTitle(tr("扫码支付"));
+    m_payDialog->setWindowModality(Qt::WindowModal);
+    auto *layout = new QVBoxLayout(m_payDialog);
+    layout->setContentsMargins(20, 18, 20, 16);
+    layout->setSpacing(10);
+
+    m_payDialogTitle = new QLabel(tr("待支付"), m_payDialog);
+    m_payDialogTitle->setObjectName(QStringLiteral("fbSectionTitle"));
+    m_payDialogTitle->setWordWrap(true);
+    m_payDialogTitle->setMaximumWidth(320);
+    layout->addWidget(m_payDialogTitle);
+
+    m_payDialogQr = new QLabel(m_payDialog);
+    m_payDialogQr->setObjectName(QStringLiteral("fbPayQrImage"));
+    m_payDialogQr->setAlignment(Qt::AlignCenter);
+    m_payDialogQr->setWordWrap(true);
+    m_payDialogQr->setContentsMargins(10, 10, 10, 10);
+    layout->addWidget(m_payDialogQr, 0, Qt::AlignHCenter);
+
+    m_payDialogText = new QLabel(tr("用手机微信 / 支付宝扫一扫上面的二维码，付完自动到账。"),
+                                 m_payDialog);
+    m_payDialogText->setObjectName(QStringLiteral("fbNote"));
+    m_payDialogText->setWordWrap(true);
+    m_payDialogText->setMaximumWidth(320);
+    layout->addWidget(m_payDialogText);
+
+    auto *actions = new QHBoxLayout();
+    actions->setContentsMargins(0, 0, 0, 0);
+    actions->setSpacing(8);
+
+    m_payDialogOpen = new QPushButton(tr("打开支付页"), m_payDialog);
+    m_payDialogOpen->setObjectName(QStringLiteral("fbBtnGhost"));
+    m_payDialogOpen->setCursor(Qt::PointingHandCursor);
+    m_payDialogOpen->setFixedHeight(32);
+    connect(m_payDialogOpen, &QPushButton::clicked, this, [this]() {
+        if (!m_payUrl.isEmpty())
+            QDesktopServices::openUrl(QUrl(m_payUrl));
+    });
+    actions->addWidget(m_payDialogOpen);
+
+    m_payDialogCheck = new QPushButton(tr("我已完成支付"), m_payDialog);
+    m_payDialogCheck->setObjectName(QStringLiteral("fbBtnPrimary"));
+    m_payDialogCheck->setCursor(Qt::PointingHandCursor);
+    m_payDialogCheck->setFixedHeight(32);
+    connect(m_payDialogCheck, &QPushButton::clicked, this, [this]() { checkPayOrder(true); });
+    actions->addWidget(m_payDialogCheck);
+
+    auto *cancel = new QPushButton(tr("关闭"), m_payDialog);
+    cancel->setObjectName(QStringLiteral("fbBtnGhost"));
+    cancel->setCursor(Qt::PointingHandCursor);
+    cancel->setFixedHeight(32);
+    connect(cancel, &QPushButton::clicked, m_payDialog, &QDialog::reject);
+    actions->addWidget(cancel);
+    actions->addStretch();
+    layout->addLayout(actions);
+
+    connect(m_payDialog, &QDialog::finished, this, [this](int) { stopPayPolling(); });
+}
+
 void ForumAccountPage::startPayPolling(const QString &outTradeNo, int points, const QString &title,
-                                       const QString &payUrl)
+                                       const QString &payUrl, const QString &channel)
 {
     if (m_payPollTimer)
         m_payPollTimer->stop();
@@ -9470,19 +10300,110 @@ void ForumAccountPage::startPayPolling(const QString &outTradeNo, int points, co
     m_payUrl = payUrl;
     m_payPollTries = 0;
 
-    if (m_pointsShopPayPanel)
+    ensurePayDialog();
+
+    const QString channelKey = channel.trimmed().toLower();
+    bool wechat = channelKey == QStringLiteral("wechat");
+    bool alipay = channelKey == QStringLiteral("alipay");
+    if (!wechat && !alipay)
     {
-        if (m_pointsShopPayTitle)
-            m_pointsShopPayTitle->setText(tr("待支付：%1").arg(title));
-        if (m_pointsShopPayText)
-            m_pointsShopPayText->setText(
-                tr("在浏览器里付完款，这里会自动刷新余额；没弹出浏览器就点「打开支付页」。"));
-        if (m_pointsShopPayOpen)
-            m_pointsShopPayOpen->setEnabled(!payUrl.isEmpty());
-        if (m_pointsShopPayCheck)
-            m_pointsShopPayCheck->setEnabled(true);
-        m_pointsShopPayPanel->show();
+        if (payUrl.contains(QStringLiteral("type=wxpay")))
+            wechat = true;
+        else if (payUrl.contains(QStringLiteral("type=alipay")))
+            alipay = true;
     }
+    const QString method = wechat ? tr("微信") : (alipay ? tr("支付宝") : QString());
+    // 手机上没有第二块屏幕可以扫二维码：选完支付方式后直接跳到收银台，
+    // 由收银台唤起微信 / 支付宝付款；电脑端才在本页显示二维码
+    const bool mobile = kMobileLoginPlatform;
+
+    m_payDialog->setWindowTitle(
+        mobile ? (method.isEmpty() ? tr("支付") : tr("%1支付").arg(method))
+               : (method.isEmpty() ? tr("扫码支付") : tr("%1扫码支付").arg(method)));
+    if (m_payDialogTitle)
+        m_payDialogTitle->setText(tr("待支付：%1").arg(title));
+    if (m_payDialogText)
+    {
+        if (payUrl.isEmpty())
+            m_payDialogText->setText(tr("没有拿到支付地址，请关闭后重新下单。"));
+        else if (mobile)
+            m_payDialogText->setText(
+                method.isEmpty()
+                    ? tr("正在跳转到支付页面完成付款，付完会自动到账并进入账单页；没跳过去就点下面的按钮继续付款。")
+                    : tr("正在跳转到%1完成付款，付完会自动到账并进入账单页；没跳过去就点下面的按钮继续付款。")
+                          .arg(method));
+        else if (!method.isEmpty())
+            m_payDialogText->setText(
+                tr("用手机上的%1扫一扫上面的二维码，付完会自动到账并进入账单页；扫不了就点「打开支付页」。")
+                    .arg(method));
+        else
+            m_payDialogText->setText(
+                tr("用手机扫一扫上面的二维码，付完会自动到账并进入账单页；扫不了就点「打开支付页」。"));
+    }
+    if (m_payDialogOpen)
+    {
+        m_payDialogOpen->setEnabled(!payUrl.isEmpty());
+        m_payDialogOpen->setText(mobile && !method.isEmpty() ? tr("打开%1支付").arg(method)
+                                                             : tr("打开支付页"));
+    }
+    if (m_payDialogCheck)
+        m_payDialogCheck->setEnabled(true);
+    if (m_payDialogQr)
+    {
+        if (mobile)
+        {
+            // 手机上不需要二维码，跳过生成更省时间
+            m_payDialogQr->setPixmap(QPixmap());
+            m_payDialogQr->setText(QString());
+            m_payDialogQr->hide();
+        }
+        else
+        {
+            m_payDialogQr->show();
+            if (payUrl.isEmpty())
+            {
+                m_payDialogQr->setPixmap(QPixmap());
+                m_payDialogQr->setText(tr("没有拿到支付二维码"));
+            }
+            else
+            {
+                QString qrError;
+                const QrCode::Matrix qrMatrix = QrCode::encodeMatrix(payUrl, &qrError);
+                if (qrMatrix.isEmpty())
+                {
+                    m_payDialogQr->setPixmap(QPixmap());
+                    m_payDialogQr->setText(tr("二维码生成失败：%1").arg(qrError));
+                }
+                else
+                {
+                    // 显示尺寸约 280，按 2 倍出图并让每个模块都落在整数像素上，
+                    // 高分屏上边缘依然锐利，手机扫得稳
+                    constexpr int kDisplayTarget = 280;
+                    constexpr int kPixelRatio = 2;
+                    const int totalModules = qrMatrix.size() + 8;
+                    const int scale = qMax(1, (kDisplayTarget * kPixelRatio) / totalModules);
+                    const QImage qrImage = QrCode::render(payUrl, totalModules * scale,
+                                                          QColor(0x11, 0x11, 0x11), QColor(Qt::white),
+                                                          &qrError);
+                    if (qrImage.isNull())
+                    {
+                        m_payDialogQr->setPixmap(QPixmap());
+                        m_payDialogQr->setText(tr("二维码生成失败：%1").arg(qrError));
+                    }
+                    else
+                    {
+                        QPixmap pixmap = QPixmap::fromImage(qrImage);
+                        pixmap.setDevicePixelRatio(kPixelRatio);
+                        m_payDialogQr->setText(QString());
+                        m_payDialogQr->setPixmap(pixmap);
+                    }
+                }
+            }
+        }
+    }
+    m_payDialog->show();
+    m_payDialog->raise();
+    m_payDialog->activateWindow();
 
     if (!m_payPollTimer)
     {
@@ -9491,6 +10412,17 @@ void ForumAccountPage::startPayPolling(const QString &outTradeNo, int points, co
         connect(m_payPollTimer, &QTimer::timeout, this, [this]() { checkPayOrder(false); });
     }
     m_payPollTimer->start();
+
+    // 手机端自动跳到收银台（浏览器里会再拉起微信 / 支付宝）；没打开成功时留在弹窗里手动点
+    if (mobile && !payUrl.isEmpty())
+    {
+        QTimer::singleShot(0, this, [this, payUrl]() {
+            if (m_payUrl != payUrl || !m_payDialog || !m_payDialog->isVisible())
+                return;
+            if (!QDesktopServices::openUrl(QUrl(payUrl)) && m_payDialogText)
+                m_payDialogText->setText(tr("没能自动跳转，请点下面的按钮继续付款。"));
+        });
+    }
 }
 
 void ForumAccountPage::stopPayPolling()
@@ -9499,6 +10431,14 @@ void ForumAccountPage::stopPayPolling()
         m_payPollTimer->stop();
     m_payOrderNo.clear();
     m_payPollTries = 0;
+}
+
+void ForumAccountPage::goToBillsAfterPayment(const QString &orderNo)
+{
+    m_billsLoaded = false;
+    m_billsHighlightOrderNo = orderNo;
+    setActiveTab(BillsTab);
+    scrollToTop();
 }
 
 void ForumAccountPage::checkPayOrder(bool manual)
@@ -9510,8 +10450,8 @@ void ForumAccountPage::checkPayOrder(bool manual)
         return;
     }
 
-    if (manual && m_pointsShopPayCheck)
-        m_pointsShopPayCheck->setEnabled(false);
+    if (manual && m_payDialogCheck)
+        m_payDialogCheck->setEnabled(false);
 
     const QString orderNo = m_payOrderNo;
     m_payPollTries += 1;
@@ -9519,8 +10459,8 @@ void ForumAccountPage::checkPayOrder(bool manual)
     m_service->getJson(
         QStringLiteral("/api/points/shop/order/%1").arg(orderNo),
         [this, orderNo, manual](const QJsonObject &root) {
-            if (m_pointsShopPayCheck)
-                m_pointsShopPayCheck->setEnabled(true);
+            if (m_payDialogCheck)
+                m_payDialogCheck->setEnabled(true);
             if (m_payOrderNo != orderNo)
                 return;
 
@@ -9530,8 +10470,8 @@ void ForumAccountPage::checkPayOrder(bool manual)
             {
                 const int gained = order.value(QStringLiteral("points")).toInt();
                 stopPayPolling();
-                if (m_pointsShopPayPanel)
-                    m_pointsShopPayPanel->hide();
+                if (m_payDialog)
+                    m_payDialog->accept();
                 if (m_statPoints)
                     m_statPoints->setText(QString::number(points));
                 // 余额充值和开通会员的订单本身不带方块，硬写「+0 方块」会让人以为没到账
@@ -9548,11 +10488,11 @@ void ForumAccountPage::checkPayOrder(bool manual)
                 loadPoints(true);
                 if (m_walletPage)
                     loadWallet(true);
-                if (m_billsPage)
-                    loadBills(true);
                 if (m_memberPage)
                     loadMemberPlans(true);
                 m_service->refreshProfile();
+                // 付完直接跳到账单页，最近订单里能看到订单号、价格和到账状态
+                goToBillsAfterPayment(orderNo);
                 return;
             }
 
@@ -9560,8 +10500,8 @@ void ForumAccountPage::checkPayOrder(bool manual)
             {
                 if (m_payPollTimer)
                     m_payPollTimer->stop();
-                if (m_pointsShopPayText)
-                    m_pointsShopPayText->setText(
+                if (m_payDialogText)
+                    m_payDialogText->setText(
                         tr("还没收到付款。支付页还开着就继续付，付完点「我已完成支付」。"));
             }
             else if (manual)
@@ -9571,8 +10511,8 @@ void ForumAccountPage::checkPayOrder(bool manual)
         },
         [this, manual](const QString &message, int status) {
             Q_UNUSED(status);
-            if (m_pointsShopPayCheck)
-                m_pointsShopPayCheck->setEnabled(true);
+            if (m_payDialogCheck)
+                m_payDialogCheck->setEnabled(true);
             if (manual)
                 NotificationManager::showError(this, message);
         });
@@ -9786,6 +10726,16 @@ QWidget *ForumAccountPage::buildBillsContent(QWidget *parent)
     m_billsPoolText->setObjectName(QStringLiteral("fbNote"));
     m_billsPoolText->setWordWrap(true);
     layout->addWidget(m_billsPoolText);
+
+    auto *ordersTitle = new QLabel(tr("最近订单"), page);
+    ordersTitle->setObjectName(QStringLiteral("fbSectionTitle"));
+    layout->addWidget(ordersTitle);
+
+    auto *ordersHost = new QWidget(page);
+    m_billsOrdersLayout = new QVBoxLayout(ordersHost);
+    m_billsOrdersLayout->setContentsMargins(0, 0, 0, 0);
+    m_billsOrdersLayout->setSpacing(4);
+    layout->addWidget(ordersHost);
 
     auto *listTitle = new QLabel(tr("余额明细"), page);
     listTitle->setObjectName(QStringLiteral("fbSectionTitle"));
@@ -10173,6 +11123,81 @@ void ForumAccountPage::renderBills()
                       .arg(last.value(QStringLiteral("works")).toInt()));
     }
 
+    // 最近订单：订单号、价格、状态都在这里，付完款跳过来一眼就能找到这笔
+    if (m_billsOrdersLayout)
+    {
+        clearLayout(m_billsOrdersLayout);
+        const QJsonArray orders = m_billsState.value(QStringLiteral("orders")).toArray();
+        if (orders.isEmpty())
+        {
+            auto *empty = makeMutedLabel(
+                tr("还没有订单。买方块、开通会员或充值余额后，会在这里留下记录。"),
+                m_billsOrdersLayout->parentWidget(), "fbEmpty");
+            empty->setAlignment(Qt::AlignCenter);
+            m_billsOrdersLayout->addWidget(empty);
+            m_billsOrdersLayout->addStretch();
+        }
+        else
+        {
+            for (const QJsonValue &value : orders)
+            {
+                const QJsonObject item = value.toObject();
+                const QString orderNo = item.value(QStringLiteral("out_trade_no")).toString();
+                const QString status = item.value(QStringLiteral("status")).toString();
+                const QString statusText =
+                    status == QStringLiteral("paid")      ? tr("已支付")
+                    : status == QStringLiteral("pending") ? tr("待支付")
+                    : status == QStringLiteral("closed")  ? tr("已关闭")
+                                                         : status;
+                const qint64 created = item.value(QStringLiteral("created_at")).toVariant().toLongLong();
+                const qint64 paid = item.value(QStringLiteral("paid_at")).toVariant().toLongLong();
+                const qint64 stamp = status == QStringLiteral("paid") && paid > 0 ? paid : created;
+                const QString when =
+                    QDateTime::fromSecsSinceEpoch(stamp).toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+
+                auto *row = new QFrame(m_billsOrdersLayout->parentWidget());
+                row->setObjectName(QStringLiteral("fbPointsHistoryRow"));
+                auto *rowLayout = new QHBoxLayout(row);
+                rowLayout->setContentsMargins(12, 8, 12, 8);
+                rowLayout->setSpacing(10);
+
+                auto *main = new QVBoxLayout();
+                main->setContentsMargins(0, 0, 0, 0);
+                main->setSpacing(2);
+                auto *name = new QLabel(item.value(QStringLiteral("package_name")).toString(), row);
+                name->setObjectName(QStringLiteral("fbPointsHistoryDay"));
+                name->setWordWrap(true);
+                name->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                main->addWidget(name);
+                auto *no = new QLabel(tr("订单号：%1 · %2").arg(orderNo, when), row);
+                no->setObjectName(QStringLiteral("fbNote"));
+                no->setWordWrap(true);
+                no->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                main->addWidget(no);
+                rowLayout->addLayout(main, 1);
+
+                if (!m_billsHighlightOrderNo.isEmpty() && orderNo == m_billsHighlightOrderNo)
+                {
+                    auto *focus = new QLabel(tr("本次支付"), row);
+                    focus->setObjectName(QStringLiteral("fbChip"));
+                    rowLayout->addWidget(focus);
+                }
+
+                auto *statusLabel = new QLabel(statusText, row);
+                statusLabel->setObjectName(QStringLiteral("fbChip"));
+                rowLayout->addWidget(statusLabel);
+
+                auto *price = new QLabel(
+                    QStringLiteral("¥%1").arg(item.value(QStringLiteral("price")).toString()), row);
+                price->setObjectName(QStringLiteral("fbPointsHistoryAmount"));
+                rowLayout->addWidget(price);
+
+                m_billsOrdersLayout->addWidget(row);
+            }
+            m_billsOrdersLayout->addStretch();
+        }
+    }
+
     clearLayout(m_billsListLayout);
     const QJsonArray items = m_billsState.value(QStringLiteral("transactions")).toArray();
     if (items.isEmpty())
@@ -10217,7 +11242,7 @@ void ForumAccountPage::renderBills()
 
 /**
  * 结算：先问支付方式（微信 / 支付宝 / 余额），再下单。
- * 余额支付当场完成；第三方支付打开浏览器收银台并开始轮询到账。
+ * 余额支付当场完成；第三方支付电脑端在本页显示二维码、手机端跳收银台，随后轮询到账并切到账单页。
  */
 void ForumAccountPage::startCheckout(const QString &productId, const QString &title, int priceCents,
                                      bool upgrade, const QString &customAmount)
@@ -10297,6 +11322,10 @@ void ForumAccountPage::startCheckout(const QString &productId, const QString &ti
     if (upgrade)
         body.insert(QStringLiteral("intent"), QStringLiteral("upgrade"));
     body.insert(QStringLiteral("channel"), channel);
+    // 支付网关只认 wxpay / alipay；这里直接带上 type，老版本服务端也能一步到位
+    if (channel == QStringLiteral("wechat") || channel == QStringLiteral("alipay"))
+        body.insert(QStringLiteral("type"),
+                    channel == QStringLiteral("wechat") ? QStringLiteral("wxpay") : channel);
 
     m_service->sendJson(
         QByteArrayLiteral("POST"), QStringLiteral("/api/points/shop/order"), body,
@@ -10317,11 +11346,11 @@ void ForumAccountPage::startCheckout(const QString &productId, const QString &ti
                     loadPoints(true);
                 if (m_walletPage)
                     loadWallet(true);
-                if (m_billsPage)
-                    loadBills(true);
                 if (m_memberPage)
                     loadMemberPlans(true);
                 m_service->refreshProfile();
+                // 付完直接跳到账单页，最近订单里能看到订单号、价格和到账状态
+                goToBillsAfterPayment(orderNo);
                 return;
             }
             if (orderNo.isEmpty())
@@ -10329,10 +11358,7 @@ void ForumAccountPage::startCheckout(const QString &productId, const QString &ti
                 NotificationManager::showError(this, tr("下单失败：没有拿到订单号，请再试一次"));
                 return;
             }
-            startPayPolling(orderNo, order.value(QStringLiteral("points")).toInt(), title, payUrl);
-            if (payUrl.isEmpty() || !QDesktopServices::openUrl(QUrl(payUrl)))
-                NotificationManager::showInfo(this, tr("没能自动打开浏览器，点下面的「打开支付页」继续付款"));
-            Q_UNUSED(channel);
+            startPayPolling(orderNo, order.value(QStringLiteral("points")).toInt(), title, payUrl, channel);
         },
         [this](const QString &message, int status) {
             Q_UNUSED(status);

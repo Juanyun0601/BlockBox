@@ -18,6 +18,7 @@
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QUrl>
 #include <QStandardItemModel>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -25,10 +26,12 @@
 #include "components/AppInputDialog.h"
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonHealth.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
 #include "utils/horizon/HorizonSession.h"
+#include "utils/links/LinkRouter.h"
 
 namespace {
 
@@ -114,7 +117,9 @@ void RustResourcesPage::buildUi()
     m_sourceCombo = new QComboBox(this);
     m_sourceCombo->setMinimumWidth(170);
     m_sourceCombo->addItem(QStringLiteral("Horizon"), QStringLiteral("horizon"));
-    m_sourceCombo->addItem(QStringLiteral("Modrinth"), QStringLiteral("modrinth"));
+    // 手机端没有官方启动器，Modrinth 源先不提供
+    if (!HorizonAndroidApp::isAndroidRuntime())
+        m_sourceCombo->addItem(QStringLiteral("Modrinth"), QStringLiteral("modrinth"));
     searchRow->addWidget(m_sourceCombo);
 
     m_searchBtn = makeActionButton(this, tr("搜索"), true);
@@ -140,7 +145,8 @@ void RustResourcesPage::buildUi()
     actions->setContentsMargins(0, 4, 0, 0);
     actions->setSpacing(10);
 
-    m_installBtn = makeActionButton(this, tr("下载并安装"), true);
+    m_installBtn = makeActionButton(
+        this, HorizonAndroidApp::isAndroidRuntime() ? tr("在网页里下载") : tr("下载并安装"), true);
     connect(m_installBtn, &QPushButton::clicked, this,
             &RustResourcesPage::installSelected);
     actions->addWidget(m_installBtn);
@@ -192,9 +198,10 @@ void RustResourcesPage::setCategory(Category category)
     m_category = category;
     m_title->setText(categoryTitle(category));
     m_subtitle->setText(categoryHint(category));
-
     m_searchEdit->setPlaceholderText(
-        tr("搜索%1（通过 Horizon 官方启动器下载）").arg(categoryTitle(category)));
+        HorizonAndroidApp::isAndroidRuntime()
+            ? tr("搜索%1（Horizon 注册表）").arg(categoryTitle(category))
+            : tr("搜索%1（通过 Horizon 官方启动器下载）").arg(categoryTitle(category)));
 
     m_importModpackBtn->setVisible(category == Category::Modpacks);
     m_localInstallBtn->setVisible(category != Category::Modpacks);
@@ -257,7 +264,10 @@ void RustResourcesPage::showResults(bool ok, const QVector<HorizonModItem> &item
         row->setToolTip(item.page);
     }
 
-    m_status->setText(tr("共 %1 个结果；选中后点「下载并安装」。").arg(items.size()));
+    m_status->setText(
+        HorizonAndroidApp::isAndroidRuntime()
+            ? tr("共 %1 个结果；选中后点「在网页里下载」。").arg(items.size())
+            : tr("共 %1 个结果；选中后点「下载并安装」。").arg(items.size()));
     updateButtons();
 }
 
@@ -270,6 +280,17 @@ void RustResourcesPage::installSelected()
     }
 
     const HorizonModItem item = m_items.at(index);
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        // 手机端改为在项目页里点下载，下载完会自动交给 Starling 安装
+        if (item.source == QStringLiteral("horizon") && !item.page.isEmpty()
+            && LinkRouter::instance()->openInAppWindow(QUrl(item.page), item.title, this,
+                                                        kindKey())) {
+            return;
+        }
+        NotificationManager::showInfo(
+            this, tr("手机版的资源要在 Starling 里安装；先点开项目页，在页面里点下载。"));
+        return;
+    }
     if (item.support.compare(QStringLiteral("No"), Qt::CaseInsensitive) == 0) {
         NotificationManager::showInfo(
             this, tr("Horizon 官方标记这个项目不兼容：%1").arg(item.reason));
@@ -308,13 +329,25 @@ void RustResourcesPage::openSelectedPage()
     const int index = m_resultList->currentRow();
     if (index < 0 || index >= m_items.size())
         return;
-    const QString page = m_items.at(index).page;
-    if (!page.isEmpty())
-        QDesktopServices::openUrl(QUrl(page));
+    const HorizonModItem &item = m_items.at(index);
+    const QString page = item.page;
+    if (page.isEmpty())
+        return;
+    // Horizon 项目页在方块盒子内置窗口里打开，页面里点下载会装进当前选中的实例
+    if (item.source == QStringLiteral("horizon")
+        && LinkRouter::instance()->openInAppWindow(QUrl(page), item.title, this, kindKey())) {
+        return;
+    }
+    QDesktopServices::openUrl(QUrl(page));
 }
 
 void RustResourcesPage::installLocalFile()
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的资源要在 Starling 里安装；方块盒子手机端不代装。"));
+        return;
+    }
     const QString id = instanceId();
     if (id.isEmpty()) {
         NotificationManager::showInfo(this, tr("先在实例管理里选择一个 Rust 实例。"));
@@ -363,6 +396,11 @@ void RustResourcesPage::installLocalFile()
 
 void RustResourcesPage::openModpackImport()
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的整合包要在 Starling 里导入；方块盒子手机端不代装。"));
+        return;
+    }
     const QString path = QFileDialog::getOpenFileName(
         this, tr("选择整合包"), QString(),
         tr("整合包 (*.mrpack *.zip);;所有文件 (*)"));
@@ -406,6 +444,18 @@ HorizonModsService::Kind RustResourcesPage::serviceKind() const
     return HorizonModsService::Kind::Mod;
 }
 
+QString RustResourcesPage::kindKey() const
+{
+    switch (m_category) {
+    case Category::Modpacks:     return QStringLiteral("modpack");
+    case Category::Mods:         return QStringLiteral("mod");
+    case Category::ResourcePacks:return QStringLiteral("resourcepack");
+    case Category::ShaderPacks:  return QStringLiteral("shader");
+    case Category::DataPacks:    return QStringLiteral("datapack");
+    }
+    return QStringLiteral("mod");
+}
+
 QString RustResourcesPage::categoryTitle(Category category) const
 {
     switch (category) {
@@ -420,6 +470,10 @@ QString RustResourcesPage::categoryTitle(Category category) const
 
 QString RustResourcesPage::categoryHint(Category category) const
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        return tr("搜索 Horizon 注册表；点开项目页会在方块盒子里打开，"
+                  "页面里点下载会自动交给 Starling 安装。");
+    }
     switch (category) {
     case Category::Modpacks:
         return tr("通过 Horizon 官方启动器的模组浏览器搜索 Horizon 注册表或 Modrinth；安装后会导入成 Horizon 的整合包。"

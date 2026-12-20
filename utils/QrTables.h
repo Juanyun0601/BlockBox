@@ -5,7 +5,8 @@
  * @date   2026-11-25
  *
  * 编码器（QrCode.cpp）和解码器（QrDecode.cpp）都要用这几张表，
- * 放在一处避免两边写岔。只覆盖本项目用得到的版本 1-10、纠错等级 L / M。
+ * 放在一处避免两边写岔。覆盖版本 1-20、纠错等级 L / M：登录和支付
+ * 二维码都能编出来，解码器目前仍只识别版本 1-10。
  */
 #pragma once
 
@@ -31,9 +32,9 @@ enum EcLevel
     EcMedium = 1 ///< M，约 15% 恢复能力
 };
 
-/** 支持的版本范围：1-10（21x21 ~ 57x57） */
+/** 支持的版本范围：1-20（21x21 ~ 97x97） */
 constexpr int kMinVersion = 1;
-constexpr int kMaxVersion = 10;
+constexpr int kMaxVersion = 20;
 
 /** 纠错等级 L 的分块方案，下标为版本号 */
 const EcBlockInfo &ecLow(int version);

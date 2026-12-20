@@ -641,6 +641,19 @@ void ForumAccountService::pollOAuthStatus()
 
         const QJsonObject root = doc.object();
         const QString state = root.value(QStringLiteral("status")).toString();
+
+        // 第三方授权成功但还没有对应的方块盒子账号：别当成失败，进入选「注册 / 绑定」的新页面
+        if (state == QLatin1String("needs_account"))
+        {
+            if (root.value(QStringLiteral("pending_token")).toString().isEmpty())
+            {
+                failOAuth(tr("第三方登录成功，但没拿到账号设置信息，请重试"));
+                return;
+            }
+            beginOAuthAccountChoice(root, false);
+            return;
+        }
+
         if (state == QLatin1String("pending"))
         {
             m_oauthNetworkRetries = 0;
@@ -689,7 +702,125 @@ void ForumAccountService::cancelOAuthLogin()
 {
     // 递增代次：已经发出去、还没回来的设备码 / 轮询响应都作废
     ++m_oauthGeneration;
+    // 停在「注册 / 绑定」新页面时取消：待办令牌和还没回来的提交一起作废
+    ++m_oauthChoiceGeneration;
+    m_oauthPendingToken.clear();
+    m_oauthPendingProvider.clear();
+    m_oauthPendingFromWechatQr = false;
     stopOAuthPolling();
+}
+
+// ────────────────────────────────────────────────────────────── 没有对应账号：注册新账号 / 绑定现有账号
+
+void ForumAccountService::beginOAuthAccountChoice(const QJsonObject &root, bool fromWechatQr)
+{
+    // 设备码流程的定时器先停住：接下来等用户在启动器里做选择，不再反复轮询；
+    // 设备码先留在本地（不调 stopOAuthPolling），进程被系统回收后重开还能接着问出来。
+    if (m_oauthTimer)
+        m_oauthTimer->stop();
+    m_oauthBusy = false;
+    m_oauthPendingToken = root.value(QStringLiteral("pending_token")).toString();
+    m_oauthPendingProvider = root.value(QStringLiteral("provider")).toString();
+    if (m_oauthPendingProvider.isEmpty())
+        m_oauthPendingProvider = m_oauthProvider;
+    m_oauthPendingFromWechatQr = fromWechatQr;
+    ++m_oauthChoiceGeneration;
+
+    emit oauthAccountRequired(
+        m_oauthPendingProvider,
+        root.value(QStringLiteral("display_name")).toString(),
+        root.value(QStringLiteral("avatar")).toString(),
+        root.value(QStringLiteral("username")).toString(),
+        m_oauthPendingToken);
+}
+
+void ForumAccountService::finishOAuthAccountChoice(const QJsonObject &root)
+{
+    const QString sessionToken = root.value(QStringLiteral("token")).toString();
+    const QJsonObject userObject = root.value(QStringLiteral("user")).toObject();
+    if (sessionToken.isEmpty() || userObject.isEmpty())
+    {
+        failOAuthAccountChoice(tr("账号设置完成但没拿到会话，请重试"), QString());
+        return;
+    }
+
+    const bool fromWechatQr = m_oauthPendingFromWechatQr;
+    m_oauthPendingToken.clear();
+    m_oauthPendingProvider.clear();
+    m_oauthPendingFromWechatQr = false;
+    ++m_oauthChoiceGeneration;
+    stopOAuthPolling();
+    saveSession(sessionToken);
+    setUser(parseUser(userObject));
+    if (fromWechatQr)
+        emit wechatQrLoginSucceeded(m_user);
+    else
+        emit oauthLoginSucceeded(m_user);
+    emit userChanged(m_user);
+}
+
+void ForumAccountService::failOAuthAccountChoice(const QString &message, const QString &fallback)
+{
+    emit oauthAccountActionFailed(
+        message.isEmpty() ? (fallback.isEmpty() ? tr("操作没有完成，请重试") : fallback) : message);
+}
+
+void ForumAccountService::submitOAuthPendingRegister(const QString &username, const QString &password,
+                                                     const QString &confirmPassword)
+{
+    if (m_oauthPendingToken.isEmpty())
+    {
+        failOAuthAccountChoice(tr("这次第三方登录已经过期，请重新发起"), QString());
+        return;
+    }
+
+    const int generation = ++m_oauthChoiceGeneration;
+    QJsonObject body;
+    body.insert(QStringLiteral("token"), m_oauthPendingToken);
+    const QString name = username.trimmed();
+    if (!name.isEmpty())
+        body.insert(QStringLiteral("username"), name);
+    body.insert(QStringLiteral("password"), password);
+    body.insert(QStringLiteral("confirm_password"), confirmPassword);
+
+    sendJson(QByteArrayLiteral("POST"), QStringLiteral("/api/auth/oauth/pending/register"), body,
+             [this, generation](const QJsonObject &root) {
+                 if (generation != m_oauthChoiceGeneration)
+                     return;
+                 finishOAuthAccountChoice(root);
+             },
+             [this, generation](const QString &message, int) {
+                 if (generation != m_oauthChoiceGeneration)
+                     return;
+                 failOAuthAccountChoice(message, tr("注册没有完成，请重试"));
+             });
+}
+
+void ForumAccountService::submitOAuthPendingBind(const QString &username, const QString &password)
+{
+    if (m_oauthPendingToken.isEmpty())
+    {
+        failOAuthAccountChoice(tr("这次第三方登录已经过期，请重新发起"), QString());
+        return;
+    }
+
+    const int generation = ++m_oauthChoiceGeneration;
+    QJsonObject body;
+    body.insert(QStringLiteral("token"), m_oauthPendingToken);
+    body.insert(QStringLiteral("username"), username.trimmed());
+    body.insert(QStringLiteral("password"), password);
+
+    sendJson(QByteArrayLiteral("POST"), QStringLiteral("/api/auth/oauth/pending/bind"), body,
+             [this, generation](const QJsonObject &root) {
+                 if (generation != m_oauthChoiceGeneration)
+                     return;
+                 finishOAuthAccountChoice(root);
+             },
+             [this, generation](const QString &message, int) {
+                 if (generation != m_oauthChoiceGeneration)
+                     return;
+                 failOAuthAccountChoice(message, tr("绑定没有完成，请重试"));
+             });
 }
 
 void ForumAccountService::stopOAuthPolling()
@@ -1041,6 +1172,13 @@ void ForumAccountService::finishWechatQrLogin(const QString &redirectUrl)
              [this, generation](const QJsonObject &root) {
                  if (generation != m_wechatQrGeneration)
                      return;
+                 // 微信授权成功、但还没有对应的方块盒子账号：进新页面选注册还是绑定
+                 if (root.value(QStringLiteral("needs_account")).toBool()
+                     && !root.value(QStringLiteral("pending_token")).toString().isEmpty())
+                 {
+                     beginOAuthAccountChoice(root, true);
+                     return;
+                 }
                  const QString token = root.value(QStringLiteral("token")).toString();
                  const QJsonObject userObject = root.value(QStringLiteral("user")).toObject();
                  if (token.isEmpty() || userObject.isEmpty())

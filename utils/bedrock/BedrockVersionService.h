@@ -67,14 +67,21 @@ public:
     static BedrockVersionService* instance();
 
     /**
-     * @brief 并行拉取两个源的版本列表，完成后统一发射 versionListFetched
+     * @brief 并行拉取各源（mcappx / mcapks / bbk）的版本列表，完成后统一发射 versionListFetched
      */
     void fetchVersionList();
 
     /**
-     * @brief 拉取指定版本的网盘下载链接（仅 mcapks 源）
+     * @brief 只拉 mcapks.net 的 Android 版版本列表（手机端使用），
+     *        mcappx（Windows）与 bbk 不请求，列表更快出来
      */
-    void fetchDownloadLinks(const QString &version);
+    void fetchMcapksListOnly();
+
+    /**
+     * @brief 拉取指定版本、指定架构的网盘下载链接（仅 mcapks 源）
+     * @param abi v8a（64 位，默认）或 v7a（32 位）；接口没有对应架构时会自动回退
+     */
+    void fetchDownloadLinks(const QString &version, const QString &abi = QStringLiteral("v8a"));
 
     /// 源显示名（用于错误提示）
     static QString sourceDisplayName(const QString &source);
@@ -96,22 +103,26 @@ signals:
     void versionListFetched(const QVector<BedrockVersionEntry> &versions);
     /// 单个源拉取失败（sourceName 为源显示名）
     void fetchError(const QString &sourceName, const QString &error);
-    /// mcapks 网盘链接拉取完成
-    void downloadLinksFetched(const QString &version, const QVector<BedrockCloudLink> &links);
+    /// mcapks 网盘链接拉取完成（abi 为请求架构，resolvedType 为接口实际返回架构，如 v8a/v7a）
+    void downloadLinksFetched(const QString &version, const QString &abi,
+                              const QString &resolvedType,
+                              const QVector<BedrockCloudLink> &links);
     /// mcapks 网盘链接拉取失败
-    void downloadLinksFailed(const QString &version, const QString &error);
+    void downloadLinksFailed(const QString &version, const QString &abi, const QString &error);
 
 private:
     explicit BedrockVersionService(QObject *parent = nullptr);
     ~BedrockVersionService() override;
 
+    /// mcapksOnly: true 时只拉 mcapks.net
+    void startVersionFetch(bool mcapksOnly);
     void fetchMcappxList();
     void fetchMcapksList();
     void fetchBbkList();
 
     void handleMcappxReply(QNetworkReply *reply);
     void handleMcapksListReply(QNetworkReply *reply);
-    void handleLinksReply(QNetworkReply *reply, const QString &version);
+    void handleLinksReply(QNetworkReply *reply, const QString &version, const QString &abi);
     void handleBbkReply(QNetworkReply *reply);
 
     QVector<BedrockVersionEntry> parseMcappx(const QByteArray &data);
@@ -133,6 +144,7 @@ private:
     QVector<BedrockVersionEntry> m_mcappxEntries;
     QVector<BedrockVersionEntry> m_mcapksEntries;
     QVector<BedrockVersionEntry> m_bbkEntries;
+    bool m_mcapksOnly = false;             ///< 只拉 mcapks.net（手机端）
     QVector<QNetworkReply *> m_bbkReplies; ///< bbk 各主版本家族的并行请求
     int m_bbkPending;                      ///< bbk 剩余未完成请求数
     QTimer *m_fetchWatchdog;               ///< 拉取看门狗（防卡死）

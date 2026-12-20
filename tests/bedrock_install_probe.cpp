@@ -58,8 +58,8 @@ int main(int argc, char **argv)
         out << "[mirror] 节点数=" << mirrors.size() << "\n";
         for (const QString &m : mirrors)
             out << "         " << BedrockVersionService::mirrorLabel(m) << "\n";
-        if (mirrors.isEmpty() || !mirrors.first().contains(QStringLiteral("assets2.xboxlive.cn"))) {
-            out << "[FAIL] 首个节点不是实测最快的 assets2.xboxlive.cn\n";
+        if (mirrors.isEmpty() || !mirrors.first().contains(QStringLiteral("assets2.xboxlive.com"))) {
+            out << "[FAIL] 首个节点不是支持完整分段下载的 assets2.xboxlive.com\n";
             ++failures;
         }
         if (!mirrors.filter(QStringLiteral("xboxlive.com")).size()) {
@@ -127,7 +127,7 @@ int main(int argc, char **argv)
                            .arg(r.bytes / (1024.0 * 1024.0), 0, 'f', 2)
                            .arg(r.elapsedMs)
                            .arg(r.mbps(), 0, 'f', 2);
-                if ((r.rangeStatus == 206 || r.rangeStatus == 200) && r.bytes > 0)
+                if (r.rangeStatus == 206 && r.bytes > 0)
                     usable.append(r);
             }
             if (usable.isEmpty()) {
@@ -166,7 +166,9 @@ int main(int argc, char **argv)
 
                 QNetworkRequest range{QUrl(mirror)};
                 range.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BlockBox/1.0"));
-                range.setRawHeader("Range", "bytes=0-262143");
+                // 从 8 MB 偏移起测：只允许从文件开头下载的节点会在这里返回 403，
+                // 不能再被当成可用节点
+                range.setRawHeader("Range", "bytes=8388608-9437183");
                 range.setTransferTimeout(15000);
                 QNetworkReply *rangeReply = nam->get(range);
                 auto *timer = new QElapsedTimer;

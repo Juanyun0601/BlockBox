@@ -14388,7 +14388,22 @@
         <source>请先在邮箱那栏填一个正确的地址</source>
         <translation>先にメールアドレス欄に正しいアドレスを入力してください</translation>
     </message>
+        <message>
+        <source>正在打开%1…</source>
+        <translation>%1を起動中…</translation>
+    </message>
     <message>
+        <source>正在%1里等你确认授权；完成后这里会自动登录，没跳过去就点「重新打开%1」。</source>
+        <translation>%1で承認してください。完了するとここに自動でログインします。開かない場合は「%1を開き直す」を押してください。</translation>
+    </message>
+    <message>
+        <source>重新打开%1</source>
+        <translation>%1を開き直す</translation>
+    </message>
+    <message>
+        <source>没能打开%1，请点「重新打开%1」完成授权。</source>
+        <translation>%1を開けませんでした。「%1を開き直す」を押して認証を完了してください。</translation>
+    </message><message>
         <location filename="../pages/ForumAccountPage.cpp" line="2435"/>
         <location filename="../pages/ForumAccountPage.cpp" line="4386"/>
         <source>正在打开浏览器…</source>
@@ -16601,6 +16616,31 @@
         <location filename="../pages/ForumAccountPage.cpp" line="10942"/>
         <source>选择封面图</source>
         <translation>カバー画像を選択</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>内容</source>
+        <translation>コンテンツ</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>消息</source>
+        <translation>メッセージ</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1985"/>
+        <source>钱包</source>
+        <translation>ウォレット</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5870"/>
+        <source>反馈</source>
+        <translation>フィードバック</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5877"/>
+        <source>时长统计</source>
+        <translation>プレイ時間統計</translation>
     </message>
 </context>
 <context>
@@ -61507,34 +61547,14 @@ https://www.bilibili.com/video/BVxxxxxxxx
         <translation>試験的な機能</translation>
     </message>
     <message>
+        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="332"/>
+        <source>基岩版 / Rust 版</source>
+        <translation>Bedrock 版 / Rust 版</translation>
+    </message>
+    <message>
         <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="333"/>
-        <source>基岩版</source>
-        <translation>Bedrock 版</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="334"/>
-        <source>开启后顶栏版本入口里可以切到基岩版。</source>
-        <translation>オンにすると上部バーのバージョン入口から統合版に切り替えられます。</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="335"/>
-        <source>基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后会立即回到 Java 版。</source>
-        <translation>統合版の機能は開発中で、一部のページは未完成の可能性があります。オフにするとすぐ Java 版に戻ります。</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="347"/>
-        <source>Rust 版</source>
-        <translation>Rust 版</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="348"/>
-        <source>开启后顶栏版本入口里可以切到 Rust 版（Horizon）。</source>
-        <translation>オンにすると上部バーのバージョン入口から Rust 版（Horizon）に切り替えられます。</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="349"/>
-        <source>切过去能装运行时、装版本、准备资源并启动；需要你自己的正版 26.3 与一次微软账号登录。关闭后会立即回到 Java 版。</source>
-        <translation>切り替えるとランタイムとバージョンを入れ、リソースを準備して起動できます。ご自身の正規版 26.3 と Microsoft アカウントでのログインが1回必要です。オフにするとすぐ Java 版に戻ります。</translation>
+        <source>两者仍属于实验性功能，可以直接在顶栏的版本入口里切换，无需在这里开启。</source>
+        <translation>どちらもまだ実験的な機能です。トップバーのバージョン入口から直接切り替えられるので、ここで有効にする必要はありません。</translation>
     </message>
     <message>
         <source>开启后顶栏会显示 Java 版 / 基岩版 切换入口。</source>

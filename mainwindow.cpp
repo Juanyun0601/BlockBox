@@ -47,6 +47,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QStandardPaths>
 
 #include "components/BackgroundWidget.h"
 #include "components/AppDialogBase.h"
@@ -92,8 +93,12 @@
 #include "pages/ResourcesPage.h"
 #include "pages/RustEditionPage.h"
 #include "pages/RustInstanceSelectPage.h"
+#include "pages/RustInstanceWorkspacePage.h"
 #include "pages/RustResourcesPage.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "components/AppInputDialog.h"
+#include "utils/AndroidBridge.h"
+#include "utils/horizon/HorizonDownload.h"
 #include "utils/horizon/HorizonHealth.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
@@ -321,6 +326,18 @@ MainWindow::MainWindow(QWidget *parent)
     // Rust 版资源安装由官方启动器执行：全局给一次结果提示
     connect(HorizonModsService::instance(), &HorizonModsService::installFinished, this,
             [this](bool ok, const QString &message) {
+        if (m_horizonWebDownloadActive) {
+            const QString title = m_horizonWebDownloadTitle;
+            m_horizonWebDownloadActive = false;
+            m_horizonWebDownloadTitle.clear();
+            QString firstLine = message.section(QLatin1Char('\n'), 0, 0).trimmed();
+            if (firstLine.size() > 80)
+                firstLine = firstLine.left(79) + QChar(0x2026);
+            LinkRouter::instance()->setWebPageDownloadStatus(
+                ok ? tr("已下载并安装：%1").arg(title)
+                   : tr("下载失败：%1").arg(firstLine),
+                false);
+        }
         if (ok)
             NotificationManager::showSuccess(this, message);
         else
@@ -385,20 +402,6 @@ MainWindow::MainWindow(QWidget *parent)
     // Connect game edition switch (Java版 / 基岩版 / Rust版)
     // 顶栏版本入口常驻：点一下弹出居中的版本选择窗口，三版都在里面选
     connect(m_topBar, &TopBar::editionSwitchRequested, this, &MainWindow::openEditionSwitchDialog);
-    // 实验性版本在设置里被关掉时，若正停在该版本就切回 Java 版
-    connect(SettingsManager::instance(), &SettingsManager::experimentalBedrockChanged, this, [this](bool enabled) {
-        if (!enabled && m_edition == GameEdition::Bedrock) {
-            NotificationManager::showInfo(this, tr("已关闭基岩版实验性功能，已切回 Java 版"));
-            switchEdition(GameEdition::Java);
-        }
-    });
-    connect(SettingsManager::instance(), &SettingsManager::experimentalRustChanged, this, [this](bool enabled) {
-        if (!enabled && m_edition == GameEdition::Rust) {
-            NotificationManager::showInfo(this, tr("已关闭 Rust 版实验性功能，已切回 Java 版"));
-            switchEdition(GameEdition::Java);
-        }
-    });
-
     connect(m_taskBar, &TaskBar::showTaskListPageRequested, this, &MainWindow::onShowTaskListPageRequested);
     connect(m_taskBar, &TaskBar::taskDetailRequested, this, &MainWindow::onTaskDetailRequested);
 
@@ -472,6 +475,13 @@ MainWindow::MainWindow(QWidget *parent)
     // 论坛开了人机验证：请求被拦下来就弹滑块，验完再继续
     connect(forumAccount, &ForumAccountService::humanCheckRequired, this,
             &MainWindow::onHumanCheckRequired);
+
+    // Rust 版的启动身份可能是 Horizon 里登录的微软账号（角色页选中的正版角色）：
+    // 账号是异步读出来的，读完 / 换了账号后顶栏跟着对上
+    connect(HorizonSession::instance(), &HorizonSession::accountChanged, this, [this]() {
+        if (m_edition == GameEdition::Rust)
+            restoreDefaultAccount();
+    });
 
     // 自动登录：从保存的账户文件中恢复默认账户
     restoreDefaultAccount();
@@ -846,6 +856,10 @@ void MainWindow::setupLinkRouter()
             showModDetailPage(info, m_currentInstanceVersion, m_currentInstanceLoader);
         else
             showContentDetailPage(info, type);
+    };
+    handlers.handleHorizonDownload = [this](const QUrl &url, const QString &fileName,
+                                            const QUrl &pageUrl, const QString &kindKey) {
+        handleHorizonWebDownload(url, fileName, pageUrl, kindKey);
     };
     LinkRouter::instance()->setHandlers(handlers);
 }
@@ -1375,22 +1389,6 @@ void MainWindow::onParentNavClicked(int parentIndex)
 {
     // Rust 版：首页与资源走 Rust 自己的数据，设置、社区这些启动器级页面保持原样。
     if (m_edition == GameEdition::Rust) {
-#ifdef Q_OS_ANDROID
-        // 安卓端 Rust 版跑的是社区移植版（Starling），桌面那套实例、资源准备、
-        // 模组下载在手机上都不适用：首页 / 资源 / 实例管理统一进 Rust 版控制台，
-        // 由那一页负责检测、下载安装包与启动手机版。
-        if (parentIndex == 0 || parentIndex == 1 || parentIndex == 4) {
-            m_subNavPanel->hidePanel();
-            m_sideBar->setSelectedIndex(0);
-            disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
-            connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
-            m_topBar->setAccountCardVisible(true);
-            m_topBar->setWindowControlCardVisible(true);
-            showRustEditionPage();
-            m_lastSidebarIndex = 0;
-            return;
-        }
-#endif
         if (parentIndex == 0) {
             // 首页与 Java 版一致：同一套首页，只把实例卡片与快捷入口换成 Rust 版
             m_subNavPanel->hidePanel();
@@ -1513,6 +1511,19 @@ void MainWindow::onChildNavClicked(int parentIndex, int childIndex)
             };
             if (childIndex >= 0 && childIndex < titles.size())
                 m_topBar->setTitle(titles[childIndex]);
+
+            // 收藏夹：0~6 是上面的资源入口，7 是「新建收藏夹」，8 起是各个收藏夹
+            if (childIndex == 7) {
+                onCreateFavoriteFolderRequested();
+                return;
+            }
+            if (childIndex >= 8) {
+                QList<FavoriteFolder> folders = FavoritesManager::instance()->folders();
+                const int folderIdx = childIndex - 8;
+                if (folderIdx >= 0 && folderIdx < folders.size())
+                    showFavoritesPage(folders[folderIdx].id);
+                return;
+            }
 
             if (childIndex == 0) {
                 // 安装新实例：先进「版本与更新」（运行时 / 版本安装 / 准备资源），
@@ -1646,7 +1657,7 @@ void MainWindow::onChildNavClicked(int parentIndex, int childIndex)
         if (scrollArea)
             settingsPage = qobject_cast<SettingsPage*>(scrollArea->widget());
 
-        // 「插件管理」是挂在设置子导航最后的插件整页（设置内容页里没有这一页）
+        // 「插件」是挂在设置子导航「启动器」分组里的独立整页（设置内容页里没有这一页）
         if (settingsPage && settingsPage->isPluginManageTab(childIndex)) {
             showPluginManagePage(childIndex);
             return;
@@ -1684,6 +1695,19 @@ void MainWindow::onChildNavClicked(int parentIndex, int childIndex)
             m_topBar->setSettingsTitle();
         }
     } else if (parentIndex == 4) { // Instance Manage child
+        if (m_edition == GameEdition::Rust) {
+            // Rust 版实例子导航：0 概览 / 1 设置 / 2 存档 / 3 模组 / 4 资源包 / 5 光影包 / 6 数据包 / 7 日志
+            const QStringList rustTitles = {
+                tr("实例管理>概览"), tr("实例管理>设置"), tr("实例管理>存档"),
+                tr("实例管理>模组"), tr("实例管理>资源包"), tr("实例管理>光影包"),
+                tr("实例管理>数据包"), tr("实例管理>截图"), tr("实例管理>日志")
+            };
+            if (childIndex >= 0 && childIndex < rustTitles.size())
+                m_topBar->setTitle(rustTitles[childIndex]);
+            if (childIndex >= 0 && childIndex < RustInstanceWorkspacePage::TabCount)
+                showRustInstanceWorkspace(QString(), childIndex);
+            return;
+        }
         // "修改"子项已改为直接前往安装新实例页进入修改模式，不再对应本页标签
         if (childIndex == 2) {
             if (m_currentInstancePath.isEmpty()) {
@@ -1830,7 +1854,7 @@ void MainWindow::onSettingsNavItemClicked(int index)
     if (scrollArea)
         settingsPage = qobject_cast<SettingsPage*>(scrollArea->widget());
 
-    // 「插件管理」是设置子导航最后一项，内容仍是插件整页
+    // 「插件」是设置子导航里的独立整页，内容仍是插件页
     if (settingsPage && settingsPage->isPluginManageTab(index)) {
         showPluginManagePage(index);
         return;
@@ -2136,8 +2160,11 @@ void MainWindow::onInstanceSettingsClicked()
         HorizonInstanceManager *manager = HorizonInstanceManager::instance();
         const QString targetId = manager->activeInstanceId();
         if (targetId.isEmpty() || !manager->contains(targetId)) {
-            NotificationManager::showInfo(this,
-                tr("还没有 Rust 版实例，先在「实例管理」里新建一个。"));
+            NotificationManager::showInfo(
+                this,
+                HorizonAndroidApp::isAndroidRuntime()
+                    ? tr("手机版的实例由 Starling 自己管理；先到「资源 → 安装新实例」安装手机版 Rust 版。")
+                    : tr("还没有 Rust 版实例，先在「实例管理」里新建一个。"));
             showRustInstanceSelectPage();
             return;
         }
@@ -2280,8 +2307,9 @@ void MainWindow::applyInstanceContext(const QString &instancePath)
 
     m_topBar->setInstanceName(instanceName);
 
-    // 同步到首页经典模式皮肤面板
-    if (m_homePage) {
+    // 同步到首页经典模式皮肤面板：只在 Java 版下换这个名字，
+    // 基岩版 / Rust 版的首页实例名由各自版本维护，不能被残留的 Java 上下文盖掉
+    if (m_homePage && m_edition == GameEdition::Java) {
         m_homePage->setCurrentInstanceName(instanceName);
     }
 
@@ -2950,6 +2978,24 @@ void MainWindow::restoreDefaultAccount()
 {
     m_gameAccountName.clear();
     m_gameAccountAvatar = QPixmap();
+
+    // Rust 版把角色页的「正版角色」选成了启动身份：顶栏显示 Horizon 里的微软账号，
+    // 它不在游戏账户列表里，不能拿默认账户顶上
+    if (m_edition == GameEdition::Rust)
+    {
+        HorizonSession *session = HorizonSession::instance();
+        if (HorizonIdentity::authenticRoleSelected() && !session->accountName().isEmpty())
+        {
+            m_gameAccountName = session->accountName();
+            const QImage skin =
+                SkinDownloader::loadSkinForAccount(m_gameAccountName, session->accountUuid());
+            const QImage head = SkinDownloader::cropHeadPortrait(skin);
+            if (!head.isNull())
+                m_gameAccountAvatar = QPixmap::fromImage(head);
+            syncTopBarAccount();
+            return;
+        }
+    }
 
     AccountInfo defaultAccount = SettingsManager::instance()->getDefaultAccount();
     if (!defaultAccount.username.isEmpty())
@@ -4299,6 +4345,12 @@ void MainWindow::handleExternalQuickLaunchPayload(const QString &payloadJson)
 
 void MainWindow::launchValidatedQuickLaunchTarget(const QuickLaunchManager::Target &target)
 {
+    if (target.edition == QuickLaunchManager::Edition::Rust)
+    {
+        launchValidatedRustQuickLaunchTarget(target);
+        return;
+    }
+
     if (!QDir(target.instancePath).exists())
     {
         NotificationManager::showError(
@@ -4330,6 +4382,68 @@ void MainWindow::launchValidatedQuickLaunchTarget(const QuickLaunchManager::Targ
     }
 
     launchQuickLaunchTarget(target.instancePath, target);
+}
+
+void MainWindow::launchValidatedRustQuickLaunchTarget(const QuickLaunchManager::Target &target)
+{
+#ifdef Q_OS_ANDROID
+    Q_UNUSED(target);
+    // 手机端 Rust 版的「实例」就是 Starling 这个 App：快捷方式只负责把它拉起来
+    QString error;
+    if (!HorizonAndroidAppService::instance()->launch(&error))
+        NotificationManager::showError(this, error);
+    return;
+#else
+    const QString instanceId = target.instanceId.isEmpty()
+        ? QFileInfo(QDir::fromNativeSeparators(target.instancePath)).fileName()
+        : target.instanceId;
+    HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+    if (instanceId.isEmpty() || !manager->contains(instanceId)
+        || !QDir(target.instancePath).exists())
+    {
+        NotificationManager::showError(
+            this, tr("快捷启动指向的 Rust 版实例不存在：%1")
+                      .arg(QDir::toNativeSeparators(target.instancePath)));
+        return;
+    }
+
+    // 和 Java 版一样：目标存档可能已经被删掉或改名，先确认还在再启动
+    if (target.kind == QuickLaunchManager::Kind::Save)
+    {
+        const QString savePath = HorizonPaths::savesDir(instanceId) + QLatin1Char('/')
+                                 + target.saveName;
+        if (!QDir(savePath).exists())
+        {
+            NotificationManager::showError(
+                this, tr("存档「%1」已经不在了，可能被删除或改名了。").arg(target.saveName));
+            return;
+        }
+    }
+
+    if (m_edition != GameEdition::Rust)
+        switchEdition(GameEdition::Rust);
+    ensureRustEditionPage();
+    manager->setActiveInstanceId(instanceId);
+    if (m_rustEditionPage)
+        m_rustEditionPage->setActiveInstance(instanceId);
+    refreshRustTopBar();
+
+    QString saveName;
+    QString serverAddress;
+    if (target.kind == QuickLaunchManager::Kind::Save)
+    {
+        saveName = target.saveName;
+    }
+    else if (target.kind == QuickLaunchManager::Kind::Server)
+    {
+        serverAddress = target.serverAddress.trimmed();
+        if (target.serverPort != 25565)
+            serverAddress += QStringLiteral(":%1").arg(target.serverPort);
+    }
+
+    if (m_rustEditionPage)
+        m_rustEditionPage->launchInstance(instanceId, saveName, serverAddress);
+#endif
 }
 
 void MainWindow::launchQuickLaunchTarget(const QString &instancePath,
@@ -5135,13 +5249,17 @@ int MainWindow::bedrockClassIdForChildIndex(int childIndex)
 void MainWindow::applyBedrockEdition(bool bedrock)
 {
     m_bedrockEdition = bedrock;
-    const bool oldMode = FavoritesManager::instance()->isBedrockMode();
-    if (oldMode == bedrock)
+    // 收藏夹跟着当前版本走：Java / 基岩版 / Rust 版各用一份独立存储
+    const FavoritesManager::EditionMode favMode =
+        bedrock ? FavoritesManager::EditionMode::Bedrock
+                : (m_edition == GameEdition::Rust ? FavoritesManager::EditionMode::Rust
+                                                  : FavoritesManager::EditionMode::Java);
+    if (FavoritesManager::instance()->editionMode() == favMode)
         return;
 
-    // 收藏夹先切（favorites.json / favorites_bedrock.json 独立存储），
+    // 收藏夹先切（favorites.json / favorites_bedrock.json / favorites_rust.json 独立存储），
     // SideBar 与 ResourcesPage 重建时读到的就是新版本的收藏夹列表
-    FavoritesManager::instance()->setBedrockMode(bedrock);
+    FavoritesManager::instance()->setEditionMode(favMode);
     m_sideBar->setBedrockMode(bedrock);
     if (m_homePage) {
         m_homePage->setBedrockMode(bedrock);
@@ -5184,17 +5302,10 @@ void MainWindow::switchEdition(GameEdition edition)
     if (edition == m_edition)
         return;
 
-    // 选中实验性版本即视为开启对应开关：省得用户再去设置里单独打开；
-    // 反过来在设置里关掉开关时，若正停在该版本会切回 Java 版
-    SettingsManager *settings = SettingsManager::instance();
-    if (edition == GameEdition::Bedrock && !settings->isExperimentalBedrockEnabled())
-        settings->setExperimentalBedrockEnabled(true);
-    if (edition == GameEdition::Rust && !settings->isExperimentalRustEnabled())
-        settings->setExperimentalRustEnabled(true);
-
+    // 基岩版 / Rust 版仍属实验性内容，但不再需要在设置页手动开启，顶栏选完即切
     applyEdition(edition);
     // 记住这个版本：下次启动直接按它起来（安卓进程随时可能被回收）
-    settings->setCurrentGameEdition(edition);
+    SettingsManager::instance()->setCurrentGameEdition(edition);
 
     switch (edition) {
     case GameEdition::Java:
@@ -5214,14 +5325,7 @@ void MainWindow::restoreGameEdition(GameEdition edition)
     if (edition == GameEdition::Java || edition == m_edition)
         return;
 
-    // 停在实验性版本就必须是开着实验开关的状态，否则设置页显示「关闭」、
-    // 界面却在基岩版 / Rust 版，两边对不上；这里补开一次（已经开着时不会触发信号）
-    SettingsManager *settings = SettingsManager::instance();
-    if (edition == GameEdition::Bedrock && !settings->isExperimentalBedrockEnabled())
-        settings->setExperimentalBedrockEnabled(true);
-    if (edition == GameEdition::Rust && !settings->isExperimentalRustEnabled())
-        settings->setExperimentalRustEnabled(true);
-
+    // 基岩版 / Rust 版直接恢复，不需要在设置页提前开启实验开关
     // 只把界面切到该版本，不跳页、不弹「已切换到…」：启动时用户还在首页
     applyEdition(edition, false);
 }
@@ -5259,6 +5363,8 @@ void MainWindow::applyEdition(GameEdition edition, bool navigate)
             m_forumAccountPage->setRustMode(true);
             HorizonSession::instance()->refreshAccount();
         }
+        // 顶栏显示这次真的拿来启动的身份（选中的正版角色或默认游戏账户）
+        restoreDefaultAccount();
         if (navigate) {
             m_sideBar->setSelectedIndex(0);
             onParentNavClicked(0);
@@ -5277,6 +5383,8 @@ void MainWindow::applyEdition(GameEdition edition, bool navigate)
     // 角色页的正版角色卡片退回「登录记录」的样子，不再标成当前
     if (m_forumAccountPage)
         m_forumAccountPage->setRustMode(false);
+    // 离开 Rust 版：顶栏换回 Java / 基岩版实际在用的那个游戏账户
+    restoreDefaultAccount();
     if (SettingsPage *settingsPage = settingsPageWidget()) {
         settingsPage->setRustMode(false);
         refreshSearchSettingsRows();
@@ -5319,6 +5427,10 @@ void MainWindow::ensureRustEditionPage()
     });
     connect(m_rustEditionPage, &RustEditionPage::instanceListRequested, this,
             &MainWindow::showRustInstanceSelectPage);
+    connect(m_rustEditionPage, &RustEditionPage::instanceWorkspaceRequested, this,
+            [this](const QString &instanceId, int tab) {
+        showRustInstanceWorkspace(instanceId, tab);
+    });
     connect(m_rustEditionPage, &RustEditionPage::instanceChanged, this,
             [this](const QString &) { refreshRustTopBar(); });
     // 实例设置了「启动后自动关闭启动器」：游戏真正跑起来后再退出发送器（与基岩版一致）
@@ -5406,11 +5518,113 @@ void MainWindow::ensureRustEditionPage()
 
 void MainWindow::showRustInstanceConsole(const QString &instanceId, int section)
 {
+    // 设置 / 存档 / 日志都收进实例工作区：左侧有和 Java 版一样的实例子导航
+    const auto rustSection = static_cast<RustEditionPage::Section>(section);
+    if (rustSection == RustEditionPage::Section::Settings) {
+        showRustInstanceWorkspace(instanceId, RustInstanceWorkspacePage::Settings);
+        return;
+    }
+    if (rustSection == RustEditionPage::Section::Content) {
+        showRustInstanceWorkspace(instanceId, RustInstanceWorkspacePage::Saves);
+        return;
+    }
+    if (rustSection == RustEditionPage::Section::Logs) {
+        showRustInstanceWorkspace(instanceId, RustInstanceWorkspacePage::Logs);
+        return;
+    }
     ensureRustEditionPage();
     if (!instanceId.isEmpty())
         m_rustEditionPage->setActiveInstance(instanceId);
     showRustEditionPage();
     m_rustEditionPage->showSection(static_cast<RustEditionPage::Section>(section));
+}
+
+void MainWindow::showRustInstanceWorkspace(const QString &instanceId, int tab)
+{
+    ensureRustEditionPage();
+
+    if (!m_rustInstanceWorkspacePage) {
+        m_rustInstanceWorkspacePage = new RustInstanceWorkspacePage(this);
+        m_stackedWidget->addWidget(m_rustInstanceWorkspacePage);
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::launchRequested, this,
+                [this](const QString &id) { launchRustInstance(id); });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::healthCheckRequested,
+                this, [this](const QString &id) {
+            if (m_rustEditionPage)
+                m_rustEditionPage->runHealthCheck(id);
+        });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::upgradeRequested, this,
+                [this](const QString &id) {
+            if (m_rustEditionPage)
+                m_rustEditionPage->upgradeInstance(id);
+        });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::rollbackRequested, this,
+                [this](const QString &id) {
+            if (m_rustEditionPage)
+                m_rustEditionPage->rollbackInstance(id);
+        });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::prepareRequested, this,
+                [this](const QString &id) {
+            if (m_rustEditionPage)
+                m_rustEditionPage->prepareInstance(id);
+        });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::accountRequested, this,
+                [this]() { showRustAccountPage(); });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::instanceRemoved, this,
+                [this](const QString &) { showRustInstanceSelectPage(); });
+        connect(m_rustInstanceWorkspacePage,
+                &RustInstanceWorkspacePage::browseResourcesRequested, this,
+                [this](int category) { showRustResourcesPage(category); });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::askAiRequested, this,
+                &MainWindow::openAiChatWithReference);
+    } else if (m_stackedWidget->indexOf(m_rustInstanceWorkspacePage) < 0) {
+        m_stackedWidget->addWidget(m_rustInstanceWorkspacePage);
+    }
+
+    QString target = instanceId;
+    if (target.isEmpty())
+        target = HorizonInstanceManager::instance()->activeInstanceId();
+    if (target.isEmpty() && m_rustEditionPage)
+        target = m_rustEditionPage->activeInstanceId();
+    if (target.isEmpty()) {
+        // 还没有任何实例：先回实例列表，别停在一个空的工作区里
+        showRustInstanceSelectPage();
+        return;
+    }
+
+    if (!target.isEmpty()) {
+        HorizonInstanceManager::instance()->setActiveInstanceId(target);
+        if (m_rustEditionPage)
+            m_rustEditionPage->setActiveInstance(target);
+        m_rustInstanceWorkspacePage->setInstanceId(target);
+    }
+
+    if (tab < 0 || tab >= RustInstanceWorkspacePage::TabCount)
+        tab = RustInstanceWorkspacePage::Overview;
+    m_rustInstanceWorkspacePage->setTab(tab);
+
+    setSideBarVisible(true);
+    m_topBar->setGameCardVisible(true);
+    // 和 Java 版一样：实例管理子导航走左侧悬浮面板（SideBar 里的 Rust 版实例分组）
+    if (m_subNavPanel && m_subNavPanel->isVisible()
+        && m_subNavPanel->currentParentIndex() == 4) {
+        // 面板已经开在实例子导航上：只切换选中项，不重建按钮、不丢搜索框内容
+        if (m_sideBar)
+            m_sideBar->clearSelection();
+        m_subNavPanel->setSelectedChild(tab);
+    } else {
+        restoreSideBarWithSubNav(4, tab);
+    }
+    m_topBar->setTitle(tr("实例管理>%1").arg(RustInstanceWorkspacePage::tabTitle(tab)));
+    m_topBar->setBackButtonVisible(true);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+
+    if (m_pageAnimator)
+        m_pageAnimator->animateToWidget(m_rustInstanceWorkspacePage);
+    else
+        m_stackedWidget->setCurrentWidget(m_rustInstanceWorkspacePage);
+    refreshRustTopBar();
 }
 
 void MainWindow::showRustBuildsPage()
@@ -5448,11 +5662,7 @@ void MainWindow::showRustEditionPage()
 
 void MainWindow::showRustInstanceSelectPage()
 {
-#ifdef Q_OS_ANDROID
-    // 安卓端的实例由手机版 App 自己管，没有方块盒子侧的实例列表可看
-    showRustEditionPage();
-    return;
-#endif
+    ensureRustEditionPage(); // 实例升级 / 回滚由 Rust 版控制台执行，这里要有它的实例
 
     if (!m_rustInstanceSelectPage) {
         m_rustInstanceSelectPage = new RustInstanceSelectPage(this);
@@ -5483,6 +5693,30 @@ void MainWindow::showRustInstanceSelectPage()
             showRustInstanceConsole(instanceId,
                                     static_cast<int>(RustEditionPage::Section::Settings));
         });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::manageRequested, this,
+                [this](const QString &instanceId) {
+            showRustInstanceWorkspace(instanceId, RustInstanceWorkspacePage::Overview);
+        });
+        // 单个实例的版本管理：统一交给 Rust 版控制台（下载、准备资源都在那边）
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::upgradeRequested, this,
+                [this](const QString &instanceId) {
+            m_rustEditionPage->upgradeInstance(instanceId);
+        });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::rollbackRequested, this,
+                [this](const QString &instanceId) {
+            m_rustEditionPage->rollbackInstance(instanceId);
+        });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::switchVersionRequested, this,
+                [this](const QString &instanceId, const QString &tag) {
+            m_rustEditionPage->switchInstanceVersion(instanceId, tag);
+        });
+        // 升级进度回到实例管理页顶部的任务条上
+        connect(m_rustEditionPage, &RustEditionPage::instanceUpgradeStarted,
+                m_rustInstanceSelectPage, &RustInstanceSelectPage::onInstanceUpgradeStarted);
+        connect(m_rustEditionPage, &RustEditionPage::instanceUpgradeProgress,
+                m_rustInstanceSelectPage, &RustInstanceSelectPage::onInstanceUpgradeProgress);
+        connect(m_rustEditionPage, &RustEditionPage::instanceUpgradeFinished,
+                m_rustInstanceSelectPage, &RustInstanceSelectPage::onInstanceUpgradeFinished);
     } else if (m_stackedWidget->indexOf(m_rustInstanceSelectPage) < 0) {
         m_stackedWidget->addWidget(m_rustInstanceSelectPage);
     }
@@ -5549,6 +5783,14 @@ void MainWindow::launchRustInstance(const QString &instanceId)
     // 体检不通过 / 启动失败的对话框由控制台页面弹出，日志也留在那里可回看
     ensureRustEditionPage();
 
+#ifdef Q_OS_ANDROID
+    // 手机端 Rust 版的「实例」就是 Starling 这个 App：所有启动入口统一打开它
+    if (m_rustEditionPage)
+        m_rustEditionPage->launchInstance(QString());
+    refreshRustTopBar();
+    return;
+#endif
+
     QString target = instanceId;
     if (target.isEmpty()) {
         target = HorizonInstanceManager::instance()->activeInstanceId();
@@ -5569,12 +5811,20 @@ void MainWindow::refreshRustTopBar()
 {
     if (!m_topBar)
         return;
+#ifdef Q_OS_ANDROID
+    // 手机端没有方块盒子托管的实例：顶栏与首页统一显示手机版本体
+    const QString name = tr("手机版 Rust 版");
+    m_topBar->setRustInstanceName(name);
+    if (m_homePage)
+        m_homePage->setCurrentInstanceName(name);
+#else
     HorizonInstanceManager *manager = HorizonInstanceManager::instance();
     const HorizonInstance instance = manager->instanceById(manager->activeInstanceId());
     m_topBar->setRustInstanceName(instance.id.isEmpty() ? QString() : instance.name);
     // 首页启动卡片上的实例名跟着 Rust 实例走
     if (m_homePage)
         m_homePage->setCurrentInstanceName(instance.id.isEmpty() ? QString() : instance.name);
+#endif
 }
 
 void MainWindow::showBedrockContentPage(int classId)
@@ -5673,6 +5923,8 @@ void MainWindow::showBedrockContentDetailPage(const ModInfo &info, int bedrockCl
 
 void MainWindow::showBedrockDownloadPage()
 {
+    // 手机端与电脑端一致：使用原生版本列表 / 详情页，数据直接取自 mcapks.net 接口，
+    // 详情页里选网盘后交给系统浏览器打开，不再走内置网页窗口。
     if (!m_bedrockDownloadPage)
     {
         // 注册页面（懒创建）：versionDetailRequested 由列表页翻卡时发出
@@ -5694,12 +5946,12 @@ void MainWindow::showBedrockDownloadPage()
     // 顶栏返回键回资源主页
     disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
     connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
-    // 首次/每次进入刷新一次版本列表
+    // 版本列表由页面首次显示时自行加载，重复进入不重新拉取（与 Java 版安装实例页一致）；
+    // 需要最新列表时点页面上的「刷新」。
     if (m_pageAnimator)
         m_pageAnimator->animateToWidget(m_bedrockDownloadPage);
     else
         m_stackedWidget->setCurrentWidget(m_bedrockDownloadPage);
-    m_bedrockDownloadPage->refresh();
 }
 
 void MainWindow::showBedrockVersionDetailPage(const BedrockVersionEntry &entry)
@@ -5862,8 +6114,15 @@ void MainWindow::showContentDownloadPage(ContentType type)
                 showRustContentDetailPage(info, type);
                 return;
             }
-            if (!info.pageUrl.isEmpty())
-                QDesktopServices::openUrl(QUrl(info.pageUrl));
+            if (!info.pageUrl.isEmpty()) {
+                // Horizon 来源的项目页放进方块盒子的内置窗口，页面里点下载直接装进当前实例；
+                // Modrinth 来源仍交给系统浏览器
+                if (info.source == QStringLiteral("horizon"))
+                    openHorizonResourcePage(QUrl(info.pageUrl), info.name,
+                                            ContentTypeConfig::getConfig(type).mrProjectType);
+                else
+                    QDesktopServices::openUrl(QUrl(info.pageUrl));
+            }
         });
         connect(m_contentDownloadPage, &ContentDownloadPage::cardDownloadRequested, this,
                 [this, type](const ModInfo &info) { installRustContent(info, type); });
@@ -5915,8 +6174,21 @@ void MainWindow::showContentDownloadPage(ContentType type)
     });
 }
 
-void MainWindow::installRustContent(const ModInfo &info, ContentType type)
+void MainWindow::installRustContent(const ModInfo &info, ContentType type,
+                                    const QString &instanceIdOverride)
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        // 手机端的 Horizon 资源在项目页里点下载，下载完会自动交给 Starling 安装
+        if (info.source == QStringLiteral("horizon") && !info.pageUrl.isEmpty()) {
+            openHorizonResourcePage(QUrl(info.pageUrl), info.name,
+                                    ContentTypeConfig::getConfig(type).mrProjectType);
+            return;
+        }
+        NotificationManager::showInfo(
+            this, tr("手机版的模组、资源包等要在 Starling 里搜索和下载；"
+                     "方块盒子手机端只负责安装与启动手机版。"));
+        return;
+    }
     if (info.id.isEmpty()) {
         NotificationManager::showError(this, tr("这个资源没有可安装的项目 ID。"));
         return;
@@ -5952,9 +6224,9 @@ void MainWindow::installRustContent(const ModInfo &info, ContentType type)
     }
 
     HorizonInstanceManager *manager = HorizonInstanceManager::instance();
-    QString instanceId = m_contentDownloadPage && m_contentDownloadPage->isRustMode()
-                             ? m_contentDownloadPage->rustInstanceId()
-                             : QString();
+    QString instanceId = instanceIdOverride;
+    if (instanceId.isEmpty() && m_contentDownloadPage && m_contentDownloadPage->isRustMode())
+        instanceId = m_contentDownloadPage->rustInstanceId();
     if (instanceId.isEmpty())
         instanceId = manager->activeInstanceId();
     if (instanceId.isEmpty()) {
@@ -5993,6 +6265,7 @@ void MainWindow::installRustContent(const ModInfo &info, ContentType type)
     item.summary = info.description;
     item.author = info.author;
     item.page = info.pageUrl;
+    item.fileUrl = info.downloadUrl;
     item.downloads = info.downloadCount;
     // Horizon 注册表与 Modrinth 的项目 ID 不通用，安装要用搜索时的同一个源
     item.source = (info.source == QStringLiteral("horizon")) ? QStringLiteral("horizon")
@@ -6005,10 +6278,274 @@ void MainWindow::installRustContent(const ModInfo &info, ContentType type)
     HorizonModsService::instance()->install(item, kind, instanceId, world, item.source);
 }
 
+namespace {
+
+/// Horizon 项目页地址（https://playhorizon.dev/mods/<slug>）里的项目名
+QString horizonSlugFromPageUrl(const QUrl &url)
+{
+    const QString host = url.host().toLower();
+    if (host != QLatin1String("playhorizon.dev")
+        && !host.endsWith(QLatin1String(".playhorizon.dev"))) {
+        return QString();
+    }
+    const QString path = url.path();
+    if (!path.startsWith(QLatin1String("/mods/")))
+        return QString();
+    const QStringList parts = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.size() < 2 || parts.at(1) == QLatin1String("releases"))
+        return QString();
+    return QUrl::fromPercentEncoding(parts.at(1).toUtf8());
+}
+
+/// 下载地址（/mods/releases/<slug>-<版本>/...）兜底解析出项目名
+QString horizonSlugFromDownloadUrl(const QUrl &url)
+{
+    const QStringList parts = url.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    const int releases = parts.indexOf(QStringLiteral("releases"));
+    if (releases <= 0 || releases + 1 >= parts.size()
+        || parts.at(releases - 1) != QLatin1String("mods")) {
+        return QString();
+    }
+    QString folder = parts.at(releases + 1);
+    static const QRegularExpression versionSuffix(QStringLiteral("-v?\\d+(?:\\.\\d+)*$"));
+    folder.remove(versionSuffix);
+    return QUrl::fromPercentEncoding(folder.toUtf8());
+}
+
+ContentType horizonTypeForDownload(const QString &fileName, const QUrl &url,
+                                   const QString &kindKey)
+{
+    QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (suffix.isEmpty())
+        suffix = QFileInfo(url.path()).suffix().toLower();
+    if (suffix == QLatin1String("hmod"))
+        return ContentType::Mod;
+    if (suffix == QLatin1String("hshader"))
+        return ContentType::ShaderPack;
+    if (suffix == QLatin1String("mrpack"))
+        return ContentType::Modpack;
+    // .zip 可能是资源包 / 光影包 / 数据包 / 整合包，优先用列表里点开时的类型
+    if (kindKey == QLatin1String("mod"))
+        return ContentType::Mod;
+    if (kindKey == QLatin1String("resourcepack"))
+        return ContentType::ResourcePack;
+    if (kindKey == QLatin1String("shader"))
+        return ContentType::ShaderPack;
+    if (kindKey == QLatin1String("datapack"))
+        return ContentType::DataPack;
+    if (kindKey == QLatin1String("modpack"))
+        return ContentType::Modpack;
+    return ContentType::ResourcePack;
+}
+
+} // namespace
+
+void MainWindow::openHorizonResourcePage(const QUrl &pageUrl, const QString &title,
+                                         const QString &kindKey)
+{
+    if (!pageUrl.isValid() || pageUrl.isEmpty())
+        return;
+    if (LinkRouter::instance()->openInAppWindow(pageUrl, title, this, kindKey))
+        return;
+    QDesktopServices::openUrl(pageUrl);
+}
+
+void MainWindow::handleHorizonWebDownload(const QUrl &url, const QString &fileName,
+                                          const QUrl &pageUrl, const QString &kindKey)
+{
+    // 不是 Rust 版时，网页里的下载照旧交给系统浏览器，不去碰 Rust 实例
+    if (m_edition != GameEdition::Rust) {
+        QDesktopServices::openUrl(url);
+        return;
+    }
+
+    QString slug = horizonSlugFromDownloadUrl(url);
+    if (slug.isEmpty())
+        slug = horizonSlugFromPageUrl(pageUrl);
+    if (slug.isEmpty()) {
+        NotificationManager::showError(this, tr("没能从网页里认出要下载的资源。"));
+        return;
+    }
+
+    ModInfo info;
+    info.id = slug;
+    info.name = slug;
+    info.pageUrl = pageUrl.isValid() ? pageUrl.toString() : url.toString();
+    info.downloadUrl = url.toString();
+    info.source = QStringLiteral("horizon");
+    const ContentType type = horizonTypeForDownload(fileName, url, kindKey);
+
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        installHorizonDownloadOnAndroid(url, fileName, info, type);
+        return;
+    }
+
+    QString instanceId;
+    if (m_contentDownloadPage && m_contentDownloadPage->isRustMode()
+        && m_contentDownloadPage->isVisible()) {
+        instanceId = m_contentDownloadPage->rustInstanceId();
+    }
+    if (instanceId.isEmpty())
+        instanceId = HorizonInstanceManager::instance()->activeInstanceId();
+    if (instanceId.isEmpty()) {
+        LinkRouter::instance()->setWebPageDownloadStatus(
+            tr("下载失败：请先在实例管理里选择一个 Rust 实例"), false);
+        installRustContent(info, type, instanceId);
+        return;
+    }
+
+    const bool wasInstalling = HorizonModsService::instance()->isInstalling();
+    installRustContent(info, type, instanceId);
+    if (!wasInstalling && HorizonModsService::instance()->isInstalling()) {
+        // 方块盒子内嵌窗口里发起的安装：任务栏有任务，浏览器窗口底部也显示下载中
+        m_horizonWebDownloadActive = true;
+        m_horizonWebDownloadTitle = info.name;
+        LinkRouter::instance()->setWebPageDownloadStatus(
+            tr("正在下载：%1…").arg(info.name), true);
+    }
+}
+
+void MainWindow::installHorizonDownloadOnAndroid(const QUrl &url, const QString &fileName,
+                                                 const ModInfo &info, ContentType type)
+{
+    const HorizonAndroidApp::InstalledInfo installed = HorizonAndroidApp::installed();
+    if (!installed.installed) {
+        LinkRouter::instance()->setWebPageDownloadStatus(
+            tr("下载失败：还没有安装手机版 Rust 版（Starling）"), false);
+        NotificationManager::showInfo(
+            this, tr("手机版的资源要交给 Starling 安装；先在「资源 → 安装新实例」里装好手机版 Rust 版。"));
+        return;
+    }
+    if (!url.isValid()) {
+        LinkRouter::instance()->setWebPageDownloadStatus(
+            tr("下载失败：这个下载地址用不了"), false);
+        NotificationManager::showError(this, tr("这个下载地址用不了。"));
+        return;
+    }
+    if (m_horizonWebDownload && m_horizonWebDownload->isRunning()) {
+        NotificationManager::showInfo(this, tr("正在下载另一个资源，请稍候。"));
+        return;
+    }
+
+    QString name = QFileInfo(fileName).fileName().trimmed();
+    if (name.isEmpty())
+        name = url.fileName();
+    if (name.isEmpty())
+        name = info.id + (type == ContentType::Mod ? QStringLiteral(".hmod")
+                        : type == ContentType::ShaderPack ? QStringLiteral(".hshader")
+                                                          : QStringLiteral(".zip"));
+    name = Safety::safeFileName(name, QStringLiteral("resource.hmod"));
+
+    QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (base.isEmpty())
+        base = QDir::tempPath() + QStringLiteral("/BlockBox");
+    const QString dir = base + QStringLiteral("/horizon-web");
+    if (!QDir().mkpath(dir)) {
+        LinkRouter::instance()->setWebPageDownloadStatus(
+            tr("下载失败：无法创建临时下载目录"), false);
+        NotificationManager::showError(this, tr("无法创建临时下载目录。"));
+        return;
+    }
+    const QString dest = dir + QLatin1Char('/') + name;
+
+    LinkRouter::instance()->setWebPageDownloadStatus(
+        tr("正在下载：%1…").arg(info.name), true);
+    NotificationManager::showInfo(
+        this, tr("正在下载 %1，完成后会自动交给 Starling 安装…").arg(info.name));
+
+    DownloadTaskManager *taskManager = DownloadTaskManager::instance();
+    const QString taskId = taskManager->addContentTask(
+        tr("手机版 Rust 版（Starling）"), dir,
+        ContentTypeConfig::getConfig(type).displayName, info.name, name);
+    taskManager->updateTaskStatus(taskId, DownloadTaskStatus::Downloading,
+                                  tr("正在下载：%1").arg(info.name));
+    taskManager->updateTaskStep(taskId, tr("正在下载：%1").arg(info.name));
+    taskManager->updateTaskProgressPercent(taskId, 1);
+
+    auto *download = new HorizonDownload(this);
+    m_horizonWebDownload = download;
+    connect(download, &HorizonDownload::progress, this,
+            [taskId, name](qint64 received, qint64 total) {
+                DownloadTaskManager *manager = DownloadTaskManager::instance();
+                manager->updateTaskFileProgress(taskId, name, received, total);
+                if (total > 0) {
+                    const int pct =
+                        qBound(1, static_cast<int>(received * 100 / total), 100);
+                    manager->updateTaskProgress(taskId, pct, received, total);
+                }
+            });
+    taskManager->bindTaskController(
+        taskId, this, [this, download, taskId, info](TaskControlAction action) {
+            if (action != TaskControlAction::Cancel)
+                return false;
+            if (!download || !download->isRunning())
+                return false;
+            download->abort();
+            if (m_horizonWebDownload == download)
+                m_horizonWebDownload = nullptr;
+            DownloadTaskManager *manager = DownloadTaskManager::instance();
+            manager->updateTaskStep(taskId, tr("已取消"));
+            manager->updateTaskStatus(taskId, DownloadTaskStatus::Cancelled, tr("已取消"));
+            manager->unbindTaskController(taskId);
+            LinkRouter::instance()->setWebPageDownloadStatus(
+                tr("已取消下载：%1").arg(info.name), false);
+            download->deleteLater();
+            return true;
+        });
+    connect(download, &HorizonDownload::finished, this,
+            [this, download, installed, taskId, info](bool ok, const QString &error,
+                                                       const QString &path) {
+                if (m_horizonWebDownload == download)
+                    m_horizonWebDownload = nullptr;
+                download->deleteLater();
+                DownloadTaskManager *manager = DownloadTaskManager::instance();
+                manager->unbindTaskController(taskId);
+                if (!ok) {
+                    manager->updateTaskStep(taskId, tr("下载失败"));
+                    manager->updateTaskStatus(taskId, DownloadTaskStatus::Failed,
+                                              error.isEmpty() ? tr("下载失败") : error);
+                    LinkRouter::instance()->setWebPageDownloadStatus(
+                        tr("下载失败：%1").arg(error), false);
+                    NotificationManager::showError(this, tr("下载失败：%1").arg(error));
+                    return;
+                }
+                manager->updateTaskStage(taskId, DownloadStage::Completed, 100);
+                manager->updateTaskProgressPercent(taskId, 100);
+                manager->updateTaskStep(taskId, tr("下载完成"));
+                const QString lower = path.toLower();
+                const QString mime = (lower.endsWith(QLatin1String(".zip"))
+                                      || lower.endsWith(QLatin1String(".mrpack")))
+                                         ? QStringLiteral("application/zip")
+                                         : QStringLiteral("application/octet-stream");
+                if (AndroidBridge::openFileWithApp(installed.packageId, path, mime)) {
+                    manager->updateTaskStatus(taskId, DownloadTaskStatus::Completed,
+                                              tr("已下载并交给 Starling 安装"));
+                    LinkRouter::instance()->setWebPageDownloadStatus(
+                        tr("已下载并交给 Starling 安装：%1").arg(info.name), false);
+                    NotificationManager::showSuccess(this, tr("已交给 Starling 安装。"));
+                    return;
+                }
+                manager->updateTaskStatus(taskId, DownloadTaskStatus::Completed,
+                                          tr("已下载，等待选择 Starling 打开"));
+                AndroidBridge::shareFile(path, mime);
+                LinkRouter::instance()->setWebPageDownloadStatus(
+                    tr("已下载，请在分享面板里选择 Starling：%1").arg(info.name), false);
+                NotificationManager::showInfo(
+                    this, tr("文件已下载，但没能直接交给 Starling；已在分享面板里打开，请选择 Starling。"));
+            });
+    download->start(HorizonPaths::downloadCandidates(url.toString()), dest, QString(), 0);
+}
+
 void MainWindow::installRustBlockBoxVersion(const ModInfo &info,
                                             const ModVersionFile &versionFile,
                                             ContentType type)
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        NotificationManager::showInfo(
+            this, tr("手机版的模组、资源包等要在 Starling 里搜索和下载；"
+                     "方块盒子手机端只负责安装与启动手机版。"));
+        return;
+    }
     if (versionFile.downloadUrl.isEmpty()) {
         NotificationManager::showError(this, tr("%1 这个版本没有可用的下载链接").arg(info.name));
         return;
@@ -6161,8 +6698,13 @@ void MainWindow::showRustContentDetailPage(const ModInfo &info, ContentType type
             [this, type](const ModInfo &modInfo) {
                 if (modInfo.source == QStringLiteral("blockbox"))
                     showRustContentDetailPage(modInfo, type);
-                else if (!modInfo.pageUrl.isEmpty())
-                    QDesktopServices::openUrl(QUrl(modInfo.pageUrl));
+                else if (!modInfo.pageUrl.isEmpty()) {
+                    if (modInfo.source == QStringLiteral("horizon"))
+                        openHorizonResourcePage(QUrl(modInfo.pageUrl), modInfo.name,
+                                                ContentTypeConfig::getConfig(type).mrProjectType);
+                    else
+                        QDesktopServices::openUrl(QUrl(modInfo.pageUrl));
+                }
             });
     connect(m_contentDetailPage, &ContentDetailPage::askAiRequested,
             this, &MainWindow::openAiChatWithReference);
@@ -6375,6 +6917,26 @@ void MainWindow::showContentDetailFromFavorite(const FavoriteItem &item)
 
     // 用最少的展示字段构造 ModInfo，详情页加载时会按 id/source 重新拉取完整信息
     ModInfo info = item.toModInfo();
+
+    // Rust 版的收藏按来源走各自的打开方式：
+    // Horizon 项目页 → 内置窗口（页面里可直接下载）；方块盒子资源 → 资源详情页；
+    // Modrinth → 系统浏览器（与资源列表里点开的行为一致）
+    if (m_edition == GameEdition::Rust) {
+        if (item.source == QStringLiteral("horizon")) {
+            if (!item.pageUrl.isEmpty())
+                openHorizonResourcePage(QUrl(item.pageUrl), info.name,
+                                        ContentTypeConfig::getConfig(type).mrProjectType);
+            else
+                NotificationManager::showInfo(this, tr("这个收藏没有可打开的项目页。"));
+        } else if (item.source == QStringLiteral("blockbox")) {
+            showRustContentDetailPage(info, type);
+        } else if (!item.pageUrl.isEmpty()) {
+            QDesktopServices::openUrl(QUrl(item.pageUrl));
+        } else {
+            NotificationManager::showInfo(this, tr("这个收藏没有可打开的项目页。"));
+        }
+        return;
+    }
 
     // 基岩版收藏条目带 bedrockClassId：走基岩详情页（CurseForge 游戏 ID 78022），
     // Java 详情页按 432 拉 数据会张冠李戴

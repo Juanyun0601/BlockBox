@@ -1,0 +1,4 @@
+edition(property)=rust
+topbar label text=RustProbeA tooltip=RustProbeA
+home label text=RustProbeA tooltip=RustProbeA
+expected rust instance name=RustProbeA java instance name=JAVA-PROBE-INSTANCE

@@ -15,9 +15,14 @@
 #include <QByteArray>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QProcess;
+class QTimer;
+class HorizonDownload;
+class QNetworkAccessManager;
+class QNetworkReply;
 
 struct HorizonModItem
 {
@@ -29,6 +34,7 @@ struct HorizonModItem
     QString support;  ///< Works / Partly / No
     QString reason;   ///< 不兼容时的原因
     QString page;
+    QString fileUrl;  ///< 网页里点下载拿到的文件地址（有的话直接用这个文件装，不再去 GitHub 重下）
     QString source;   ///< 来自哪个源：modrinth / horizon（安装要用同一个源）
     qint64 downloads = 0;
 };
@@ -56,8 +62,8 @@ public:
                  const QString &world = QString(),
                  const QString &source = QString());
 
-    bool isSearching() const { return m_searchProcess != nullptr; }
-    bool isInstalling() const { return m_installProcess != nullptr; }
+    bool isSearching() const { return m_searchProcess != nullptr || m_indexReply != nullptr; }
+    bool isInstalling() const { return m_installProcess != nullptr || m_installDownload != nullptr; }
 
     /** 官方支持状态的中文文案 */
     static QString supportText(const HorizonModItem &item);
@@ -73,10 +79,35 @@ private:
 
     QString launcherPath() const;
     static QString kindArgument(Kind kind);
+    /** 手机端没有 Horizon 启动器：直接读官方注册表的索引（horizon-mods）来搜索 */
+    void searchViaIndex(Kind kind, const QString &query);
+    void applyIndexPayload(const QByteArray &payload);
+    /** 启动官方启动器执行 mods install；localIndexPath 非空时读本地索引（文件已在本地，不再联网） */
+    void startInstallProcess(const QString &exe, const QStringList &args,
+                             const QString &instanceDirectory, const QString &itemId,
+                             const QString &fallbackFileName, const QString &localIndexPath,
+                             bool trackStagingProgress);
+    /// 删掉这次安装临时落盘的下载文件和本地索引
+    void cleanupInstallFiles();
 
     QProcess *m_searchProcess = nullptr;
     QProcess *m_installProcess = nullptr;
     QByteArray m_installBuffer;
+    /** 网页下载安装时先下的资源文件 */
+    HorizonDownload *m_installDownload = nullptr;
+    QString m_installDownloadPath;
+    QString m_installLocalIndexPath;
+    /** 安装任务栏里对应的那条资源任务 */
+    QString m_installTaskId;
+    QTimer *m_installProgressTimer = nullptr;
+    bool m_installCancelled = false;
+
+    QNetworkAccessManager *m_indexNetwork = nullptr;
+    QNetworkReply *m_indexReply = nullptr;
+    QByteArray m_indexCache;
+    qint64 m_indexFetchedMs = 0;
+    Kind m_pendingKind = Kind::Mod;
+    QString m_pendingQuery;
 };
 
 #endif // HORIZONMODSSERVICE_H

@@ -81,11 +81,12 @@ int main(int argc, char *argv[])
     SettingsPage page;
     page.resize(1180, 900);
     page.show();
-    page.setCurrentSettingsTab(8); // 8 = AI 助手
+    const int mcpTab = page.tabIndex(SettingsPage::AiMcpTab);
+    page.setCurrentSettingsTab(mcpTab);
     QApplication::processEvents();
 
-    QWidget *ai = page.findChild<QWidget *>(QStringLiteral("settingsAiAssistantContent"));
-    expect("AI 助手内容容器存在", ai != nullptr);
+    QWidget *ai = page.findChild<QWidget *>(QStringLiteral("settingsAiMcpContent"));
+    expect("MCP 与插件内容容器存在", ai != nullptr);
     if (!ai)
     {
         std::printf("结果：有失败项\n");

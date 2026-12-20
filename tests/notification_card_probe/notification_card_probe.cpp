@@ -155,6 +155,17 @@ int main(int argc, char *argv[])
     check(&win, "resize-bigger");
     win.grab().save(QStringLiteral("probe_out/notification_card_resize.png"));
 
+    // ── 5) 标题 + 详情的两段式提示：标题加粗、详情小一号，路径换行不被裁掉 ──
+    NotificationManager::showSuccess(
+        page,
+        NotificationManager::withDetail(
+            QStringLiteral("Minecraft %1 已成功安装到\r\n%2"),
+            QStringLiteral("1.21.1"),
+            QStringLiteral("D:/BlockBox/.minecraft/versions/1.21.1")));
+    settle(500);
+    check(&win, "two-line");
+    win.grab().save(QStringLiteral("probe_out/notification_card_twoline.png"));
+
     fprintf(stderr, "[probe] %s（failures=%d）\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -33,6 +33,7 @@ struct NavItem
     bool isSectionLabel = false;    // 是否为分组标签
     bool isParentItem = false;      // 是否为主导航项（顶级）
     bool hideInSidebar = false;     // 是否在侧边栏中隐藏（仅数据，不渲染按钮）
+    bool opensSeparatePage = false; // 打开独立整页（如插件页），不占用设置内容堆栈的序号
     QVariant data;                  // 附加数据（如收藏夹分组的 ID）
     QVector<NavItem> children;      // 子导航项列表
 };

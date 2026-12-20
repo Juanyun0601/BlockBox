@@ -169,13 +169,6 @@ void SideBar::buildNavStructure()
         resources.isParentItem = true;
         resources.hideInSidebar = !settings->isResourcesButtonVisible();
 
-#ifdef Q_OS_ANDROID
-        // 安卓端 Rust 版由社区移植版（Starling）自己管模组 / 资源包，桌面那套依赖
-        // Horizon CLI 的下载页在手机上没有可执行文件，整个资源分组不显示。
-        if (m_rustMode)
-            resources.hideInSidebar = true;
-#endif
-
         if (m_rustMode)
         {
             // 与 Java 版同一套资源结构：新游戏 / 社区资源
@@ -345,8 +338,7 @@ void SideBar::buildNavStructure()
             resources.children.append(gameResSection);
         }
 
-        // 收藏夹分组（Java/基岩版独立存储；Rust 版没有资源收藏，直接不显示）
-        if (!m_rustMode)
+        // 收藏夹分组（Java / 基岩版 / Rust 版各自独立存储，左栏都显示）
         {
             NavItem favSection;
             favSection.text = tr("收藏夹");
@@ -375,7 +367,9 @@ void SideBar::buildNavStructure()
         m_parentItems.append(resources);
     }
 
-    // 设置 - 有子项（无分组）
+    // 设置 - 有子项（按大分类分组：启动器 / 游戏 / AI / 更多）
+    // 分组标签只影响子导航的视觉分段；子项序号仍按出现顺序连续排，
+    // 与设置页内容堆栈的页签顺序一一对应。
     {
         NavItem settingsItem;
         settingsItem.text = tr("设置");
@@ -383,111 +377,73 @@ void SideBar::buildNavStructure()
         settingsItem.isParentItem = true;
         settingsItem.hideInSidebar = !settings->isSettingsButtonVisible();
 
-        NavItem general;
-        general.text = tr("常规设置");
-        general.iconPath = ":/Images/Icons/nav_general.svg";
-        settingsItem.children.append(general);
+        const auto makeSection = [](const QString &title) {
+            NavItem section;
+            section.text = title;
+            section.isSectionLabel = true;
+            return section;
+        };
+        const auto makeChild = [](const QString &text, const QString &iconPath) {
+            NavItem child;
+            child.text = text;
+            child.iconPath = iconPath;
+            return child;
+        };
 
-        NavItem appearance;
-        appearance.text = tr("界面设置");
-        appearance.iconPath = ":/Images/Icons/nav_appearance.svg";
-        settingsItem.children.append(appearance);
+        // ── 启动器：常规 / 样式 / 按键绑定 / 高级 / 插件 ──
+        NavItem launcherSection = makeSection(tr("启动器"));
+        launcherSection.children.append(makeChild(tr("常规"), ":/Images/Icons/nav_general.svg"));
+        launcherSection.children.append(makeChild(tr("样式"), ":/Images/Icons/nav_appearance.svg"));
+        // 操作设置是手机 / 平板专属：桌面端用键鼠，不需要触屏方案与手柄选项
+        if (Platform::isMobile())
+            launcherSection.children.append(makeChild(tr("操作设置"), ":/Images/Icons/nav_control.svg"));
+        launcherSection.children.append(makeChild(tr("按键绑定"), ":/Images/Icons/nav_advanced.svg"));
+        // 高级设置里是 JVM 参数等 Java 版专属项，基岩版 / Rust 版不显示
+        if (!m_bedrockMode && !m_rustMode)
+            launcherSection.children.append(makeChild(tr("高级"), ":/Images/Icons/nav_advanced.svg"));
+        // 插件管理是独立整页（设置内容堆栈里没有这一页）：不占内容页的序号，
+        // 点击时由主窗口按插件页序号转到插件整页
+        NavItem pluginManage;
+        pluginManage.text = tr("插件");
+        pluginManage.iconPath = ":/Images/Icons/nav_plugin.svg";
+        pluginManage.opensSeparatePage = true;
+        launcherSection.children.append(pluginManage);
+        settingsItem.children.append(launcherSection);
 
+        // ── 游戏：全局游戏 / 实例 / Java（按版本模式换成对应页面）──
+        NavItem gameSection = makeSection(tr("游戏"));
         if (m_rustMode)
         {
-            // Rust 版只有运行时 / 镜像 / 26.3 来源这些设置，不显示 Java 版专属页
-            NavItem rust;
-            rust.text = tr("Rust 版");
-            rust.iconPath = ":/Images/Icons/edition_rust.svg";
-            settingsItem.children.append(rust);
-
-            if (Platform::isMobile())
-            {
-                NavItem control;
-                control.text = tr("操作设置");
-                control.iconPath = ":/Images/Icons/nav_control.svg";
-                settingsItem.children.append(control);
-            }
+            gameSection.children.append(makeChild(tr("Rust 版"), ":/Images/Icons/edition_rust.svg"));
         }
         else
         {
-            NavItem game;
-            game.text = tr("全局游戏设置");
-            game.iconPath = ":/Images/Icons/nav_game.svg";
-            settingsItem.children.append(game);
-
-            // 操作设置是手机 / 平板专属：桌面端用键鼠，不需要触屏方案与手柄选项
-            if (Platform::isMobile())
-            {
-                NavItem control;
-                control.text = tr("操作设置");
-                control.iconPath = ":/Images/Icons/nav_control.svg";
-                settingsItem.children.append(control);
-            }
-
+            gameSection.children.append(makeChild(tr("全局游戏"), ":/Images/Icons/nav_game.svg"));
             if (!m_bedrockMode)
             {
-                NavItem instance;
-                instance.text = tr("实例设置");
-                instance.iconPath = ":/Images/Icons/nav_instance.svg";
-                settingsItem.children.append(instance);
-
-                NavItem java;
-                java.text = tr("Java管理");
-                java.iconPath = ":/Images/Icons/nav_java.svg";
-                settingsItem.children.append(java);
-
-                NavItem advanced;
-                advanced.text = tr("高级设置");
-                advanced.iconPath = ":/Images/Icons/nav_advanced.svg";
-                settingsItem.children.append(advanced);
+                gameSection.children.append(makeChild(tr("实例"), ":/Images/Icons/nav_instance.svg"));
+                gameSection.children.append(makeChild(tr("Java"), ":/Images/Icons/nav_java.svg"));
+                // 图形层只有安卓的 Java 版才有：渲染层 / 画面优化 / 图形层包
+                if (AndroidGraphicsLayer::isSupported())
+                    gameSection.children.append(makeChild(tr("图形层"), ":/Images/Icons/nav_game.svg"));
             }
         }
+        settingsItem.children.append(gameSection);
 
-        NavItem keyBind;
-        keyBind.text = tr("按键绑定");
-        keyBind.iconPath = ":/Images/Icons/nav_advanced.svg";
-        settingsItem.children.append(keyBind);
+        // ── AI：常规 / 服务商 / MCP ──
+        NavItem aiSection = makeSection(QStringLiteral("AI"));
+        aiSection.children.append(makeChild(tr("常规"), ":/Images/Icons/nav_ai.svg"));
+        aiSection.children.append(makeChild(tr("服务商"), ":/Images/Icons/server.svg"));
+        aiSection.children.append(makeChild(tr("MCP"), ":/Images/Icons/nav_plugin.svg"));
+        settingsItem.children.append(aiSection);
 
-        NavItem systemInfo;
-        systemInfo.text = tr("系统信息");
-        systemInfo.iconPath = ":/Images/Icons/nav_system.svg";
-        settingsItem.children.append(systemInfo);
-
-        NavItem aiAssistant;
-        aiAssistant.text = tr("AI 助手");
-        aiAssistant.iconPath = ":/Images/Icons/nav_ai.svg";
-        settingsItem.children.append(aiAssistant);
-
-        NavItem about;
-        about.text = tr("关于");
-        about.iconPath = ":/Images/Icons/nav_about.svg";
-        settingsItem.children.append(about);
-
+        // ── 更多：投影编辑器 / 系统信息 / 关于 ──
+        NavItem moreSection = makeSection(tr("更多"));
         if (!m_bedrockMode && !m_rustMode)
-        {
-            NavItem projectionEditor;
-            projectionEditor.text = tr("投影编辑器");
-            projectionEditor.iconPath = ":/Images/Icons/brush.svg";
-            settingsItem.children.append(projectionEditor);
-        }
-
-        // 图形层只有安卓的 Java 版才有：渲染层 / 画面优化 / 图形层包
-        // 排在投影编辑器之后，前面各子项的序号不受影响
-        if (!m_bedrockMode && !m_rustMode && AndroidGraphicsLayer::isSupported())
-        {
-            NavItem graphics;
-            graphics.text = tr("图形层");
-            graphics.iconPath = ":/Images/Icons/nav_game.svg";
-            settingsItem.children.append(graphics);
-        }
-
-        // 插件管理整页挂在设置子导航最后：子项序号正好等于设置内容页数量，
-        // 点击时由主窗口按这个序号转到插件页（设置页本身没有这一页）
-        NavItem pluginManage;
-        pluginManage.text = tr("插件管理");
-        pluginManage.iconPath = ":/Images/Icons/nav_plugin.svg";
-        settingsItem.children.append(pluginManage);
+            moreSection.children.append(makeChild(tr("投影编辑器"), ":/Images/Icons/brush.svg"));
+        moreSection.children.append(makeChild(tr("系统信息"), ":/Images/Icons/nav_system.svg"));
+        moreSection.children.append(makeChild(tr("关于"), ":/Images/Icons/nav_about.svg"));
+        settingsItem.children.append(moreSection);
 
         m_parentItems.append(settingsItem);
     }
@@ -509,6 +465,74 @@ void SideBar::buildNavStructure()
         instanceManage.isParentItem = true;
         instanceManage.hideInSidebar = true;
 
+        if (m_rustMode)
+        {
+            // Rust 版实例管理：和 Java 版同一套分组（管理 / 资源 / 日志）
+            NavItem manageSection;
+            manageSection.text = tr("管理");
+            manageSection.isSectionLabel = true;
+
+            NavItem overview;
+            overview.text = tr("概览");
+            overview.iconPath = ":/Images/Icons/overview.svg";
+            manageSection.children.append(overview);
+
+            NavItem instSettings;
+            instSettings.text = tr("设置");
+            instSettings.iconPath = ":/Images/Icons/instance_settings.svg";
+            manageSection.children.append(instSettings);
+
+            instanceManage.children.append(manageSection);
+
+            NavItem resourceSection;
+            resourceSection.text = tr("资源");
+            resourceSection.isSectionLabel = true;
+
+            NavItem saves;
+            saves.text = tr("存档");
+            saves.iconPath = ":/Images/Icons/nav_worlds.svg";
+            resourceSection.children.append(saves);
+
+            NavItem rustMods;
+            rustMods.text = tr("模组");
+            rustMods.iconPath = ":/Images/Icons/nav_mods.svg";
+            resourceSection.children.append(rustMods);
+
+            NavItem rustResourcepack;
+            rustResourcepack.text = tr("资源包");
+            rustResourcepack.iconPath = ":/Images/Icons/nav_resourcepacks.svg";
+            resourceSection.children.append(rustResourcepack);
+
+            NavItem rustShader;
+            rustShader.text = tr("光影包");
+            rustShader.iconPath = ":/Images/Icons/nav_shaders.svg";
+            resourceSection.children.append(rustShader);
+
+            NavItem rustDatapacks;
+            rustDatapacks.text = tr("数据包");
+            rustDatapacks.iconPath = ":/Images/Icons/nav_datapacks.svg";
+            resourceSection.children.append(rustDatapacks);
+
+            NavItem rustScreenshot;
+            rustScreenshot.text = tr("截图");
+            rustScreenshot.iconPath = ":/Images/Icons/screenshot.svg";
+            resourceSection.children.append(rustScreenshot);
+
+            instanceManage.children.append(resourceSection);
+
+            NavItem rustLogSection;
+            rustLogSection.text = tr("日志");
+            rustLogSection.isSectionLabel = true;
+
+            NavItem rustLogItem;
+            rustLogItem.text = tr("日志");
+            rustLogItem.iconPath = ":/Images/Icons/nav_log.svg";
+            rustLogSection.children.append(rustLogItem);
+
+            instanceManage.children.append(rustLogSection);
+        }
+        else
+        {
         // 管理分组
         NavItem manageSection;
         manageSection.text = tr("管理");
@@ -604,6 +628,7 @@ void SideBar::buildNavStructure()
         logSection.children.append(logItem);
 
         instanceManage.children.append(logSection);
+        }
 
         m_parentItems.append(instanceManage);
     }

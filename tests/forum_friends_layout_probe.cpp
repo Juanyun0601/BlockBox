@@ -134,6 +134,8 @@ int main(int argc, char *argv[])
     page.m_pollTimer.stop();
     settle(4000);
 
+    // 探针用假好友数据，先退出免登录客服模式（真实程序里登录后就是这个模式）
+    page.m_guestMode = false;
     // 注入假数据（showEvent 里的未登录分支会清空列表，所以放在 show 之后）
     page.m_snapshot.friends = {
         makeFriend(1, QStringLiteral("阿伟"), QStringLiteral("今晚一起开黑？"), true, 3, 2),

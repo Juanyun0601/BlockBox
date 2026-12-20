@@ -367,7 +367,7 @@ struct ForumResourceUpload
     bool isValid() const { return uploadId > 0; }
 };
 
-/** 发布一个资源帖所需的全部内容（字段与 Modrinth 的项目 + 版本一致） */
+/** 发布一个资源帖所需的内容（对应 Modrinth 的项目信息；版本发布后再单独上传） */
 struct ForumResourcePublishRequest
 {
     QString kind;                 ///< mod / resourcepack / shader / datapack
@@ -377,13 +377,11 @@ struct ForumResourcePublishRequest
     QString license;
     QStringList tags;
     QStringList categories;
-    int uploadId = 0;             ///< 主文件上传 id
     int iconUploadId = 0;         ///< 图标（图床 id，0 = 不要）
     int coverUploadId = 0;        ///< 封面（图床 id，0 = 不要）
     QVector<ForumResourceLink> links;
     QVector<ForumCarouselItem> carousel;
     ForumWorkSource source;
-    ForumResourceVersionInfo version;
     ForumCollectionPick collection;   ///< 发布时选的合集（可空）
 };
 

@@ -14388,7 +14388,22 @@ Haz clic en el botón de estrella en la página de detalles del recurso para añ
         <source>请先在邮箱那栏填一个正确的地址</source>
         <translation>Primero introduce una dirección válida en el campo de correo</translation>
     </message>
+        <message>
+        <source>正在打开%1…</source>
+        <translation>Abriendo %1…</translation>
+    </message>
     <message>
+        <source>正在%1里等你确认授权；完成后这里会自动登录，没跳过去就点「重新打开%1」。</source>
+        <translation>Esperando tu autorización en %1; en cuanto la completes, iniciarás sesión aquí automáticamente. Si no se abrió, pulsa «Volver a abrir %1».</translation>
+    </message>
+    <message>
+        <source>重新打开%1</source>
+        <translation>Volver a abrir %1</translation>
+    </message>
+    <message>
+        <source>没能打开%1，请点「重新打开%1」完成授权。</source>
+        <translation>No se pudo abrir %1. Pulsa «Volver a abrir %1» para completar la autorización.</translation>
+    </message><message>
         <location filename="../pages/ForumAccountPage.cpp" line="2435"/>
         <location filename="../pages/ForumAccountPage.cpp" line="4386"/>
         <source>正在打开浏览器…</source>
@@ -16601,6 +16616,31 @@ Haz clic para cambiar a esta cuenta; haz doble clic para ver los detalles</trans
         <location filename="../pages/ForumAccountPage.cpp" line="10942"/>
         <source>选择封面图</source>
         <translation>Elegir imagen de portada</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>内容</source>
+        <translation>Contenido</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>消息</source>
+        <translation>Mensajes</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1985"/>
+        <source>钱包</source>
+        <translation>Cartera</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5870"/>
+        <source>反馈</source>
+        <translation>Comentarios</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5877"/>
+        <source>时长统计</source>
+        <translation>Estadísticas de juego</translation>
     </message>
 </context>
 <context>
@@ -62873,34 +62913,14 @@ Atajos: + / - zoom · 0 ajustar a la ventana · G cuadrícula · R regenerar</tr
         <translation>Contenido experimental</translation>
     </message>
     <message>
+        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="332"/>
+        <source>基岩版 / Rust 版</source>
+        <translation>Edición Bedrock / Edición Rust</translation>
+    </message>
+    <message>
         <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="333"/>
-        <source>基岩版</source>
-        <translation>Edición Bedrock</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="334"/>
-        <source>开启后顶栏版本入口里可以切到基岩版。</source>
-        <translation>Al activarlo, puedes cambiar a Bedrock en el selector de versión de la barra superior.</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="335"/>
-        <source>基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后会立即回到 Java 版。</source>
-        <translation>Lo de Bedrock sigue en desarrollo y algunas páginas pueden estar incompletas; al desactivarlo vuelves al instante a Java.</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="347"/>
-        <source>Rust 版</source>
-        <translation>Versión Rust</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="348"/>
-        <source>开启后顶栏版本入口里可以切到 Rust 版（Horizon）。</source>
-        <translation>Al activarlo, puedes cambiar a la versión Rust (Horizon) en el selector de versión de la barra superior.</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="349"/>
-        <source>切过去能装运行时、装版本、准备资源并启动；需要你自己的正版 26.3 与一次微软账号登录。关闭后会立即回到 Java 版。</source>
-        <translation>Una vez allí puedes instalar el entorno de ejecución, instalar versiones, preparar recursos e iniciar; necesitas tu propio 26.3 original y haber iniciado sesión una vez con una cuenta de Microsoft. Al desactivarlo vuelves al instante a Java.</translation>
+        <source>两者仍属于实验性功能，可以直接在顶栏的版本入口里切换，无需在这里开启。</source>
+        <translation>Ambas siguen siendo funciones experimentales. Puedes cambiar a ellas directamente desde el selector de versión de la barra superior, sin necesidad de activarlas aquí.</translation>
     </message>
     <message>
         <source>开启后顶栏会显示 Java 版 / 基岩版 切换入口。</source>

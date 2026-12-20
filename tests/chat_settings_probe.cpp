@@ -163,6 +163,9 @@ void shootPage()
     page->show();
     waitFor(300);
 
+    // 探针要的是登录后的好友会话样式：别按未登录的官方客服模式渲染
+    page->m_guestMode = false;
+
     ForumFriendInfo peer;
     peer.id = 1;
     peer.username = QStringLiteral("awei");

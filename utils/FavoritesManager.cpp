@@ -43,19 +43,30 @@ FavoritesManager *FavoritesManager::instance()
 
 QString FavoritesManager::filePath() const
 {
-    // 基岩版与 Java 版收藏夹独立存储
-    return m_bedrockMode
-        ? Platform::getDataDirectory() + "/favorites_bedrock.json"
-        : Platform::getDataDirectory() + "/favorites.json";
+    // Java / 基岩版 / Rust 版收藏夹各自独立存储，避免不同版本下点开对方资源时张冠李戴
+    switch (m_editionMode) {
+    case EditionMode::Bedrock:
+        return Platform::getDataDirectory() + "/favorites_bedrock.json";
+    case EditionMode::Rust:
+        return Platform::getDataDirectory() + "/favorites_rust.json";
+    case EditionMode::Java:
+    default:
+        return Platform::getDataDirectory() + "/favorites.json";
+    }
+}
+
+void FavoritesManager::setEditionMode(EditionMode mode)
+{
+    if (m_editionMode == mode)
+        return;
+    m_editionMode = mode;
+    load();
+    emit foldersChanged();
 }
 
 void FavoritesManager::setBedrockMode(bool bedrock)
 {
-    if (m_bedrockMode == bedrock)
-        return;
-    m_bedrockMode = bedrock;
-    load();
-    emit foldersChanged();
+    setEditionMode(bedrock ? EditionMode::Bedrock : EditionMode::Java);
 }
 
 ContentType FavoritesManager::bedrockClassIdToContentType(int classId)
@@ -205,6 +216,9 @@ static QJsonObject folderToJson(const FavoriteFolder &folder)
 void FavoritesManager::load()
 {
     QMutexLocker locker(&m_mutex);
+
+    // 切换版本 / 重新载入时先丢掉内存里的旧列表，避免把上一个版本的收藏夹混进来
+    m_folders.clear();
 
     QFile file(filePath());
     if (!file.open(QIODevice::ReadOnly))

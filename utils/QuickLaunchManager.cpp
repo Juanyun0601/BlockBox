@@ -264,8 +264,13 @@ QJsonObject payloadJsonForTarget(const QuickLaunchManager::Target &target)
     const QString instancePath = QDir::fromNativeSeparators(target.instancePath);
     QJsonObject payload;
     payload.insert("format", kPayloadFormat);
+    payload.insert("edition", target.edition == QuickLaunchManager::Edition::Rust
+                                  ? QStringLiteral("rust")
+                                  : QStringLiteral("java"));
     payload.insert("kind", kindToString(target.kind));
     payload.insert("instancePath", instancePath);
+    if (target.edition == QuickLaunchManager::Edition::Rust)
+        payload.insert("instanceId", target.instanceId);
     payload.insert("instanceName", target.instanceName.isEmpty()
                                        ? instanceDisplayName(instancePath)
                                        : target.instanceName);
@@ -332,6 +337,104 @@ bool QuickLaunchManager::createServerShortcut(const QString &instancePath,
 #endif
 }
 
+// ── Rust 版（Horizon）：存档 / 服务器 / 实例 ──
+
+bool QuickLaunchManager::createRustInstanceShortcut(const QString &instanceId,
+                                                    const QString &instanceName,
+                                                    const QString &instancePath,
+                                                    const QPixmap &icon,
+                                                    QString *errorMessage)
+{
+    Target target;
+    target.edition = Edition::Rust;
+    target.kind = Kind::Instance;
+    target.instanceId = instanceId;
+    target.instancePath = instancePath;
+    target.instanceName = instanceName.trimmed().isEmpty() ? instanceId
+                                                           : instanceName.trimmed();
+    target.title = target.instanceName;
+    target.icon = icon;
+#ifdef Q_OS_ANDROID
+    return createHomeScreenShortcut(target, errorMessage);
+#else
+    return createShortcut(target, errorMessage);
+#endif
+}
+
+bool QuickLaunchManager::createRustSaveShortcut(const QString &instanceId,
+                                                const QString &instanceName,
+                                                const QString &instancePath,
+                                                const QString &saveName,
+                                                const QPixmap &icon,
+                                                QString *errorMessage)
+{
+    Target target;
+    target.edition = Edition::Rust;
+    target.kind = Kind::Save;
+    target.instanceId = instanceId;
+    target.instancePath = instancePath;
+    target.instanceName = instanceName.trimmed().isEmpty() ? instanceId
+                                                           : instanceName.trimmed();
+    target.saveName = saveName;
+    target.title = target.instanceName + QStringLiteral(" - ") + saveName;
+    target.icon = icon;
+#ifdef Q_OS_ANDROID
+    return createHomeScreenShortcut(target, errorMessage);
+#else
+    return createShortcut(target, errorMessage);
+#endif
+}
+
+bool QuickLaunchManager::createRustServerShortcut(const QString &instanceId,
+                                                  const QString &instanceName,
+                                                  const QString &instancePath,
+                                                  const QString &serverName,
+                                                  const QString &address, quint16 port,
+                                                  const QPixmap &icon,
+                                                  QString *errorMessage)
+{
+    Target target;
+    target.edition = Edition::Rust;
+    target.kind = Kind::Server;
+    target.instanceId = instanceId;
+    target.instancePath = instancePath;
+    target.instanceName = instanceName.trimmed().isEmpty() ? instanceId
+                                                           : instanceName.trimmed();
+    target.serverAddress = address.trimmed();
+    target.serverPort = port == 0 ? 25565 : port;
+    target.icon = icon;
+    const QString displayName = serverName.trimmed().isEmpty()
+        ? serverAddressText(target.serverAddress, target.serverPort)
+        : serverName.trimmed();
+    target.title = target.instanceName + QStringLiteral(" - ") + displayName;
+#ifdef Q_OS_ANDROID
+    return createHomeScreenShortcut(target, errorMessage);
+#else
+    return createShortcut(target, errorMessage);
+#endif
+}
+
+bool QuickLaunchManager::createRustMobileShortcut(const QString &title, const QPixmap &icon,
+                                                  QString *errorMessage)
+{
+#ifdef Q_OS_ANDROID
+    Target target;
+    target.edition = Edition::Rust;
+    target.kind = Kind::Instance;
+    target.instanceId = QStringLiteral("starling");
+    target.instanceName = title.trimmed().isEmpty() ? QObject::tr("Rust 版") : title.trimmed();
+    target.title = target.instanceName;
+    target.icon = icon;
+    return createHomeScreenShortcut(target, errorMessage);
+#else
+    Q_UNUSED(title);
+    Q_UNUSED(icon);
+    if (errorMessage)
+        *errorMessage = QObject::tr("手机版 Rust 版的快捷方式只能在安卓手机上创建");
+    return false;
+#endif
+}
+
 bool QuickLaunchManager::usesHomeScreenShortcuts()
 {
 #ifdef Q_OS_ANDROID
@@ -349,7 +452,12 @@ bool QuickLaunchManager::createHomeScreenShortcut(const Target &target, QString 
         return false;
     };
 
-    if (target.instancePath.isEmpty() || !QDir(target.instancePath).exists())
+    // 手机版 Rust 版没有方块盒子托管的实例目录：只要记住实例标识（starling）即可
+    const bool mobileRustApp = target.edition == Edition::Rust
+                               && target.kind == Kind::Instance
+                               && target.instanceId == QStringLiteral("starling");
+    if (!mobileRustApp
+        && (target.instancePath.isEmpty() || !QDir(target.instancePath).exists()))
         return fail(QObject::tr("实例不存在，无法创建桌面快捷启动"));
 
     // 目标参数校验：存档名不能跳出实例目录，服务器地址不能为空
@@ -357,6 +465,8 @@ bool QuickLaunchManager::createHomeScreenShortcut(const Target &target, QString 
         return fail(QObject::tr("存档名无效，无法创建桌面快捷启动"));
     if (target.kind == Kind::Server && target.serverAddress.trimmed().isEmpty())
         return fail(QObject::tr("服务器地址为空，无法创建桌面快捷启动"));
+    if (target.edition == Edition::Rust && target.instanceId.trimmed().isEmpty())
+        return fail(QObject::tr("快捷启动缺少实例标识"));
 
     // 图标与 .blockbox 文件同一套回退顺序：服务器图标 → 实例图标 → 存档封面 → 应用图标
     const QPixmap icon = iconPixmapForTarget(target);
@@ -367,8 +477,13 @@ bool QuickLaunchManager::createHomeScreenShortcut(const Target &target, QString 
         return fail(QObject::tr("无法生成快捷启动名称"));
 
     // 稳定 ID：同名目标重复发送时更新桌面上的同一个快捷方式，不会越堆越多
-    QString identity = QDir::fromNativeSeparators(target.instancePath) + QLatin1Char('|')
-        + kindToString(target.kind);
+    QString identity;
+    if (target.edition == Edition::Rust)
+        identity = QStringLiteral("rust|%1|%2")
+                       .arg(target.instanceId.trimmed(), kindToString(target.kind));
+    else
+        identity = QDir::fromNativeSeparators(target.instancePath) + QLatin1Char('|')
+                   + kindToString(target.kind);
     if (target.kind == Kind::Save)
         identity += QLatin1Char('|') + target.saveName;
     else if (target.kind == Kind::Server)
@@ -405,6 +520,8 @@ bool QuickLaunchManager::createShortcut(const Target &target, QString *errorMess
         return fail(QObject::tr("存档名无效，无法创建桌面快捷启动"));
     if (target.kind == Kind::Server && target.serverAddress.trimmed().isEmpty())
         return fail(QObject::tr("服务器地址为空，无法创建桌面快捷启动"));
+    if (target.edition == Edition::Rust && target.instanceId.trimmed().isEmpty())
+        return fail(QObject::tr("快捷启动缺少实例标识"));
 
     // 1. 图标部分：存档封面 / 服务器图标 / 实例图标 → 多尺寸 ICO
     const QByteArray icoData = buildIcoData(iconPixmapForTarget(target));
@@ -420,7 +537,7 @@ bool QuickLaunchManager::createShortcut(const Target &target, QString *errorMess
     const QString shortcutPath = desktopDirectory() + "/" + baseName + ".blockbox";
 
     // 3. 实例快捷方式改名后桌面文件不再同名：清掉记录的旧文件，桌面始终只有一个
-    if (target.kind == Kind::Instance)
+    if (target.kind == Kind::Instance && target.edition == Edition::Java)
     {
         const QString recorded = SettingsManager::instance()
             ->getProperty("instance/" + instancePath + kRecordedFileSuffix).toString();
@@ -438,7 +555,7 @@ bool QuickLaunchManager::createShortcut(const Target &target, QString *errorMess
     if (!file.commit())
         return fail(QObject::tr("无法写入桌面文件：%1").arg(shortcutPath));
 
-    if (target.kind == Kind::Instance)
+    if (target.kind == Kind::Instance && target.edition == Edition::Java)
     {
         SettingsManager::instance()->setProperty(
             "instance/" + instancePath + kRecordedFileSuffix, shortcutPath);
@@ -466,13 +583,25 @@ bool QuickLaunchManager::parseQuickLaunchPayload(const QString &json, Target *ta
         return fail(QObject::tr("快捷启动载荷解析失败"));
 
     const QJsonObject object = doc.object();
+    const QString edition = object.value("edition").toString().trimmed().toLower();
+    const bool rust = edition == QStringLiteral("rust");
     const QString path = QDir::fromNativeSeparators(
         object.value("instancePath").toString());
-    if (path.isEmpty())
+    if (path.isEmpty() && !rust)
         return fail(QObject::tr("快捷启动文件缺少实例路径"));
 
     Target parsed;
+    parsed.edition = rust ? Edition::Rust : Edition::Java;
     parsed.instancePath = path;
+    if (rust)
+    {
+        parsed.instanceId = object.value("instanceId").toString().trimmed();
+        // 老/手写载荷只有路径时按目录名兜底
+        if (parsed.instanceId.isEmpty() && !path.isEmpty())
+            parsed.instanceId = QFileInfo(path).fileName();
+        if (parsed.instanceId.isEmpty())
+            return fail(QObject::tr("快捷启动文件缺少实例标识"));
+    }
     parsed.instanceName = object.value("instanceName").toString();
     parsed.title = object.value("title").toString();
 

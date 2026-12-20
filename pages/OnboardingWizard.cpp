@@ -35,6 +35,7 @@
 
 #include "components/AppColorDialog.h"
 #include "components/OutlinedLabel.h"
+#include "MicrosoftLoginDialog.h"
 
 #include "layouts/FlowLayout.h"
 
@@ -850,9 +851,9 @@ void OnboardingWizard::buildStepDlSource()
     tip->setObjectName(QStringLiteral("obwTip"));
     lay->addWidget(tip);
 
-    // 默认勾选当前原版下载源
+    // 默认勾选当前原版下载源（自动调度 / 备用线路先归到镜像一侧，用户可再改）
     const bool currentOfficial =
-        SettingsManager::instance()->getDownloadSource() != DownloadSource::BMCL;
+        SettingsManager::instance()->getDownloadSource() == DownloadSource::Official;
     if (QAbstractButton *btn = group->button(currentOfficial ? 0 : 1))
         btn->setChecked(true);
 
@@ -1410,11 +1411,44 @@ void OnboardingWizard::buildStep2Manual()
     msLogin->setObjectName(QStringLiteral("obwBtnPrimary"));
     msLogin->setCursor(Qt::PointingHandCursor);
     connect(msLogin, &QPushButton::clicked, this, [this]() {
-        m_footerHint->setText(tr("\u5F53\u524D\u6682\u4E0D\u53EF\u7528\uFF0C\u5DF2\u5411 Mojang \u7533\u8BF7\u767B\u5F55 API\uFF0C\u8BF7\u7B49\u5F85\u3002"));
+        auto *loginDialog = new MicrosoftLoginDialog(this);
+        connect(loginDialog, &MicrosoftLoginDialog::loginSucceeded,
+                this, [this, loginDialog](const QString &username, const QString &accessToken,
+                                          const QString &refreshToken, const QString &uuid) {
+                    SettingsManager *sm = SettingsManager::instance();
+                    if (sm) {
+                        const bool firstAccount = sm->getAccounts().isEmpty();
+                        sm->addMicrosoftAccount(username, accessToken, refreshToken, uuid,
+                                                QString(), firstAccount);
+                        if (sm->accountExists(username)) {
+                            if (m_addAccountPanel)
+                                m_addAccountPanel->setVisible(false);
+                            refreshAccountList();
+                            m_footerHint->setText(tr("已添加微软正版账户「%1」").arg(username));
+                        } else {
+                            m_footerHint->setText(tr("微软正版账户保存失败：请检查启动器所在文件夹的写入权限。"));
+                        }
+                    }
+                    loginDialog->deleteLater();
+                });
+        connect(loginDialog, &MicrosoftLoginDialog::loginFailed,
+                this, [this, loginDialog](const QString &message) {
+                    m_footerHint->setText(message.isEmpty()
+                                              ? tr("微软登录失败")
+                                              : tr("微软登录失败：%1").arg(message));
+                    loginDialog->deleteLater();
+                });
+        connect(loginDialog, &MicrosoftLoginDialog::loginCanceled,
+                this, [this, loginDialog]() {
+                    m_footerHint->setText(tr("已取消微软登录"));
+                    loginDialog->deleteLater();
+                });
+        loginDialog->startLogin();
+        loginDialog->exec();
     });
     mForm->addWidget(msLogin);
     QLabel *msHint = new QLabel(
-        tr("\u5FAE\u8F6F\u8D26\u6237\u767B\u5F55\u6682\u4E0D\u53EF\u7528\uFF1A\u767B\u5F55 API \u6B63\u5728\u5411 Mojang \u7533\u8BF7\u4E2D\uFF0C\u53EF\u5148\u6DFB\u52A0\u79BB\u7EBF\u8D26\u6237\u3002"), m_formMicrosoft);
+        tr("点下面的按钮会打开微软登录页，按页面提示输入验证码完成登录，登录成功后自动添加正版账户。"), m_formMicrosoft);
     msHint->setObjectName(QStringLiteral("obwMutedText"));
     msHint->setWordWrap(true);
     mForm->addWidget(msHint);

@@ -15,6 +15,7 @@
 #include <QDateTime>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 struct HorizonInstance
@@ -24,6 +25,7 @@ struct HorizonInstance
     QString iconPath;        ///< 自定义实例图标（可为空，空时卡片用 Rust 徽标）
     QString tag;             ///< 使用的版本 tag
     QString previousTag;     ///< 升级前用的版本 tag（用于一键回滚，可为空）
+    QString category;        ///< 自定义分类（空 = 未分类）
     QString minecraftDir;    ///< 最近一次准备资源用的 26.3 目录
     QString serverAddress;   ///< 启动后自动进入的服务器（host:port，可为空）
     QString extraArgs;       ///< 透传给游戏本体的额外参数
@@ -62,6 +64,25 @@ public:
                           const QString &extraArgs, bool autoBackup, bool closeAfterLaunch);
     void markLaunched(const QString &id);
 
+    // ── 实例分类（实例管理页左侧的分类区）──
+    /** 已建好的分类（按创建顺序，不含「未分类」） */
+    QStringList categories() const { return m_categories; }
+    /** 把实例归入某个分类；传空字符串表示移回「未分类」 */
+    bool setInstanceCategory(const QString &id, const QString &category);
+    bool addCategory(const QString &name);
+    /** 重命名分类：实例自己的分类字段跟着改 */
+    bool renameCategory(const QString &oldName, const QString &newName);
+    /** 删除分类：属于它的实例全部回到「未分类」 */
+    bool removeCategory(const QString &name);
+
+    /**
+     * @brief 复制实例的设置（不含存档等数据）
+     *
+     * 「复制实例」先建一条新记录，再把图标、分类、版本、26.3 目录与启动选项
+     * 一起抄过去，最后在后台复制实例目录。
+     */
+    bool copyInstanceSettings(const QString &fromId, const QString &toId);
+
     /** 当前激活实例（顶栏实例卡、首页启动入口共用） */
     QString activeInstanceId() const { return m_activeInstanceId; }
     void setActiveInstanceId(const QString &id);
@@ -82,6 +103,7 @@ private:
 
     QVector<HorizonInstance> m_instances;
     QString m_activeInstanceId;
+    QStringList m_categories;
 };
 
 #endif // HORIZONINSTANCEMANAGER_H

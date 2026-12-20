@@ -66,6 +66,7 @@ struct ForumGroupInfo
     QString avatar;
     int ownerId = 0;           ///< 群主用户 id（自己退出即解散时用来换提示文案）
     bool official = false;     ///< 官方全用户群（默认群聊，不能退出）
+    QString announcement;      ///< 群公告（只有群主能改，最多 300 字；空 = 还没写）
     int memberCount = 0;
     int unread = 0;            ///< 群里别人发的未读消息数
     qint64 lastMessageAt = 0;  ///< 最后一条群消息时间（0 = 还没聊过）
@@ -189,6 +190,14 @@ struct ForumGroupDetail
     bool hasMore = false;
 };
 
+/** 免登录客服的一次拉取（POST /api/support/guest/poll 的解析结果） */
+struct ForumGuestSupportHistory
+{
+    ForumFriendInfo support;              ///< 官方客服账号卡片
+    QVector<ForumChatMessage> messages;   ///< 按时间升序
+    bool hasMore = false;                 ///< before 翻页时还有更早的
+};
+
 /** 轻量轮询（GET /api/messages/poll 的解析结果） */
 struct ForumPollResult
 {
@@ -253,6 +262,14 @@ public:
      */
     void uploadGroupIcon(const QString &filePath, std::function<void(const QString &url)> onOk,
                          FailHandler onFail = nullptr);
+
+    /**
+     * 改群公告（仅群主，官方群不可改）：传空串表示清空。
+     * 成功后回调服务端返回的最新群信息（含刚写进去的公告）。
+     */
+    void updateGroupAnnouncement(int groupId, const QString &announcement,
+                                 std::function<void(const ForumGroupInfo &)> onOk,
+                                 FailHandler onFail = nullptr);
 
     /** 邀请好友进已有的群：群里任何成员都能拉自己的好友（群总人数上限 50，服务端自动截断） */
     void inviteGroupMembers(int groupId, const QVector<int> &memberIds,
@@ -368,6 +385,21 @@ public:
               std::function<void(const ForumPollResult &)> onOk,
               FailHandler onFail = nullptr);
 
+    // ── 免登录客服（没登录论坛时也能和官方客服对话）──
+    /**
+     * 拉免登录客服会话：afterId > 0 拉更新的消息，beforeId > 0 翻更早的，
+     * 都为 0 取最近一页。第一次调用会自动开会话并把口令存到本机，
+     * 之后一直沿用同一段会话；口令失效（如论坛数据被清）会自动换新会话重试一次。
+     */
+    void fetchGuestSupport(int afterId, int beforeId,
+                           std::function<void(const ForumGuestSupportHistory &)> onOk,
+                           FailHandler onFail = nullptr);
+
+    /** 免登录客服发一条文字消息（第一次发会自动开会话） */
+    void sendGuestSupportMessage(const QString &body,
+                                 std::function<void(const ForumChatMessage &)> onOk,
+                                 FailHandler onFail = nullptr);
+
 private:
     explicit ForumChatService(QObject *parent = nullptr);
 
@@ -381,6 +413,22 @@ private:
     static bool prepareImagePayload(const QString &filePath, QByteArray &data, QString &mime, QString &error);
     void postMessage(int userId, const QJsonObject &payload,
                      std::function<void(const ForumChatMessage &)> onOk, FailHandler onFail);
+    /** 当前论坛地址对应的免登录客服口令（换论坛地址会当作没存过） */
+    QString guestSupportToken();
+    /** 记住 / 清掉免登录客服口令（写进 QSettings，重启后还能接着聊） */
+    void setGuestSupportToken(const QString &token);
+    void ensureGuestSupportSession(std::function<void()> onOk, FailHandler onFail);
+    void fetchGuestSupportInternal(int afterId, int beforeId,
+                                   std::function<void(const ForumGuestSupportHistory &)> onOk,
+                                   FailHandler onFail, bool retried);
+    void sendGuestSupportInternal(const QString &body,
+                                  std::function<void(const ForumChatMessage &)> onOk,
+                                  FailHandler onFail, bool retried);
+    QString m_guestSupportToken;
+    QString m_guestSupportBaseUrl;
+    /** 并发请求共用同一次「开会话」：成功后一起拿到同一个口令 */
+    bool m_guestSessionBusy = false;
+    QVector<std::function<void(bool success, const QString &message, int status)>> m_guestSessionWaiters;
     void postGroupMessage(int groupId, const QJsonObject &payload,
                           std::function<void(const ForumChatMessage &)> onOk, FailHandler onFail);
     void uploadImage(const QByteArray &data, const QString &mime,

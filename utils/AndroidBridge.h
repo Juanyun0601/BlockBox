@@ -14,6 +14,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QtGlobal>
 
 #include <functional>
@@ -79,6 +80,91 @@ bool hasLegacyStoragePermission();
  */
 bool requestLegacyStoragePermissions();
 
+/**
+ * @brief 手机端第三方登录（微信 / QQ）：在软件内打开授权页并自动拉起对应软件
+ *
+ * 桌面端、非微信 / QQ 方式或参数不合法时返回 false，由调用方回退系统浏览器。
+ * 安卓端用一个几乎不可见的 WebView 加载 http(s) 授权地址，自动点击页面上的
+ * 授权按钮并截住微信 / QQ 的协议跳转；没装对应软件或页面加载失败时，
+ * 内部会自动改回浏览器打开同一个授权地址。
+ *
+ * @param url      设备码授权地址（必须为 http/https）
+ * @param provider 登录方式 id：wechat 或 qq
+ * @return 是否已排队开始应用内拉起
+ */
+bool openAuthInApp(const QString &url, const QString &provider);
+
+/**
+ * 内嵌登录窗口的回调：用户关掉窗口 / 页面打不开。
+ * 关掉窗口时调用方要取消这次登录；页面打不开时调用方回退系统浏览器。
+ */
+struct WebLoginCallbacks
+{
+    std::function<void()> onClosed;
+    std::function<void(const QString &error)> onError;
+};
+
+/**
+ * @brief 手机端在方块盒子里打开微软设备码验证页（带标题栏和关闭按钮）
+ *
+ * 安卓端在方块盒子界面上盖一层全屏 WebView，带「关闭」按钮和返回键处理；
+ * 验证页会自动把设备码填进去。用户关窗 / 页面加载失败会走 callbacks。
+ * 非安卓端、参数不合法或已有登录窗口在显示时返回 false。
+ *
+ * @param url          微软验证页地址（http/https）
+ * @param title        标题栏文字
+ * @param autoFillCode 设备码；非空时自动用 otc 参数预填
+ * @param hint         标题栏下面的一行说明
+ * @param accentColor  标题栏底色（用方块盒子当前主题色，如 #2E7D32）
+ */
+bool openWebLogin(const QString &url, const QString &title, const QString &autoFillCode,
+                  const QString &hint, const QString &accentColor,
+                  WebLoginCallbacks callbacks);
+/// 关掉当前的内嵌登录窗口（不发 onClosed 回调）
+void closeWebLogin();
+
+/**
+ * 内嵌网页窗口的回调：用户关掉窗口 / 页面打不开。
+ * 和登录窗口共用同一层全屏 WebView，但走各自独立的回调。
+ */
+struct WebPageCallbacks
+{
+    /// 网页里点了下载：下载地址、建议文件名、所在页面地址
+    std::function<void(const QString &url, const QString &fileName,
+                       const QString &pageUrl)> onDownload;
+    std::function<void()> onClosed;
+    std::function<void(const QString &error)> onError;
+};
+
+/**
+ * @brief 手机端在方块盒子里打开一个普通网页（带标题栏和关闭按钮）
+ *
+ * 安卓端在方块盒子界面上盖一层全屏 WebView，返回键先走网页后退、退到头再关窗。
+ * 非安卓端、参数不合法或已有内嵌窗口在显示时返回 false。
+ *
+ * @param url         网页地址（http/https）
+ * @param title       标题栏文字
+ * @param hint        标题栏下面的一行说明
+ * @param accentColor 标题栏底色（用方块盒子当前主题色，如 #2E7D32）
+ * @param stayHosts   留在内置窗口里浏览的域名（如 "mcapks.net"）；非空时点到其它域名的
+ *                    链接会交给系统浏览器打开。留空表示照旧全部留在窗口里。
+ */
+bool openWebPage(const QString &url, const QString &title, const QString &hint,
+                 const QString &accentColor, WebPageCallbacks callbacks,
+                 const QStringList &stayHosts = QStringList());
+/// 关掉当前的内嵌网页窗口（不发 onClosed 回调；不会关掉登录窗口）
+void closeWebPage();
+
+/**
+ * @brief 更新内嵌网页窗口顶部的提示文字（下载中 / 下载结果）
+ *
+ * 传空字符串恢复默认提示。只在网页窗口开着时生效，登录窗口不受影响。
+ */
+void setWebPageStatus(const QString &text, bool busy);
+
+/// 设置普通网页窗口要注入的控件中文翻译脚本（打开页面前调用；登录窗口不注入）
+void setWebPageTranslationScript(const QString &script);
+
 /// 通过包名启动已安装应用（ACTION_MAIN / CATEGORY_LAUNCHER / NEW_TASK）
 bool launchApp(const QString &packageName);
 
@@ -102,6 +188,15 @@ bool isAppInstalled(const QString &packageName);
  * @return 未安装、URI 组装失败或 Intent 被拒绝时返回 false，由调用方回退
  */
 bool openPathWith(const QString &packageName, const QString &path, const QString &mimeType);
+
+/**
+ * @brief 用指定应用打开方块盒子自己目录里的文件（FileProvider content:// URI）
+ *
+ * 和 openPathWith 的区别：走 FileProvider，安卓 7.0 起也能把应用私有目录里的
+ * 文件安全地交给别的应用（例如把下载好的 .hmod 交给 Starling 导入）。
+ */
+bool openFileWithApp(const QString &packageName, const QString &filePath,
+                     const QString &mimeType);
 
 /**
  * @brief 安卓桌面快捷启动：把一个目标固定到手机桌面（系统 ShortcutManager）

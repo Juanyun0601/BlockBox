@@ -15,7 +15,6 @@
 #include <QListWidgetItem>
 #include <QMap>
 #include <QPushButton>
-#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -42,7 +41,6 @@ public slots:
     void setVersionType(const QString &versionType);
     void addSelectedLoader(const QString &loaderName, const QString &loaderVersion, const QString &fileName = QString());
     void removeSelectedLoader(const QString &loaderName);
-    void showMessage(const QString &message, bool isError = false);
     void enterModifyMode(const QString &instancePath, const QString &instanceName,
                          const QString &version, const QString &loader);
     void exitModifyMode();
@@ -102,12 +100,6 @@ private:
     QWidget *m_selectedCardsContainer;
     QHBoxLayout *m_selectedCardsLayout;
     QListWidget *m_loaderListWidget;
-    
-    // Message bar
-    QWidget *m_messageBar;
-    QHBoxLayout *m_messageBarLayout;
-    QLabel *m_messageLabel;
-    QTimer *m_messageTimer;
 
     // Version info
     QString m_currentVersion;

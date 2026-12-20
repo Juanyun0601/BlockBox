@@ -8,6 +8,7 @@
 #include "CreationCenterPage.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -23,6 +24,22 @@
 #include "components/NotificationManager.h"
 #include "utils/ForumAccountService.h"
 #include "utils/StyleKit.h"
+
+namespace
+{
+QString resourceKindLabel(const QString &kind)
+{
+    if (kind == QLatin1String("mod"))
+        return QCoreApplication::translate("CreationCenterPage", "模组");
+    if (kind == QLatin1String("resourcepack"))
+        return QCoreApplication::translate("CreationCenterPage", "资源包");
+    if (kind == QLatin1String("shader"))
+        return QCoreApplication::translate("CreationCenterPage", "光影包");
+    if (kind == QLatin1String("datapack"))
+        return QCoreApplication::translate("CreationCenterPage", "数据包");
+    return QCoreApplication::translate("CreationCenterPage", "资源");
+}
+}
 
 CreationCenterPage::CreationCenterPage(QWidget *parent)
     : QWidget(parent)
@@ -167,6 +184,7 @@ void CreationCenterPage::buildUi()
     addChip(WorkFilter::All, tr("全部"));
     addChip(WorkFilter::Plugin, tr("插件"));
     addChip(WorkFilter::Schematic, tr("投影"));
+    addChip(WorkFilter::Resource, tr("资源"));
     addChip(WorkFilter::Plain, tr("普通帖"));
     filterRowLayout->addStretch(1);
 
@@ -387,8 +405,11 @@ bool CreationCenterPage::matchesFilter(const ForumThreadInfo &thread, WorkFilter
         return thread.plugin.isValid();
     case WorkFilter::Schematic:
         return thread.schematic.isValid();
+    case WorkFilter::Resource:
+        return thread.resource.isValid();
     case WorkFilter::Plain:
-        return !thread.plugin.isValid() && !thread.schematic.isValid();
+        return !thread.plugin.isValid() && !thread.schematic.isValid()
+               && !thread.resource.isValid();
     case WorkFilter::All:
     default:
         return true;
@@ -438,7 +459,7 @@ void CreationCenterPage::setFilter(WorkFilter filter)
     if (m_filter == filter)
         return;
     m_filter = filter;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
         if (m_filterChips[i])
             m_filterChips[i]->setChecked(static_cast<WorkFilter>(i) == filter);
     m_page = 1;
@@ -608,7 +629,7 @@ void CreationCenterPage::manageCollections()
 /** 胶囊文字带上各类型数量，比如「插件 3」 */
 void CreationCenterPage::updateFilterChips()
 {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         auto *chip = m_filterChips[i];
         if (!chip)
@@ -621,7 +642,8 @@ void CreationCenterPage::updateFilterChips()
         const QString label = filter == WorkFilter::All      ? tr("全部 %1")
                               : filter == WorkFilter::Plugin ? tr("插件 %1")
                               : filter == WorkFilter::Schematic ? tr("投影 %1")
-                                                                : tr("普通帖 %1");
+                              : filter == WorkFilter::Resource ? tr("资源 %1")
+                                                               : tr("普通帖 %1");
         chip->setText(label.arg(count));
         chip->setChecked(filter == m_filter);
     }
@@ -718,6 +740,8 @@ void CreationCenterPage::renderCurrentPage()
             titleRow->addWidget(ForumKit::makeBadge(row, tr("插件")));
         if (thread.schematic.isValid())
             titleRow->addWidget(ForumKit::makeBadge(row, tr("投影")));
+        if (thread.resource.isValid())
+            titleRow->addWidget(ForumKit::makeBadge(row, resourceKindLabel(thread.resource.kind)));
         if (thread.source.isRepost())
             titleRow->addWidget(ForumKit::makeBadge(row, tr("转载")));
         if (thread.pinned)
@@ -763,6 +787,18 @@ void CreationCenterPage::renderCurrentPage()
                 metaParts << tr("%1 个版本").arg(thread.schematic.versionCount());
             metaParts << ForumKit::humanFileSize(thread.schematic.fileSize);
             metaParts << tr("已下载 %1 次").arg(thread.schematic.downloads);
+        }
+        else if (thread.resource.isValid())
+        {
+            // 模组 / 资源包 / 光影包 / 数据包：同一个作品可有多个版本
+            if (thread.resource.latestVersion.isValid()
+                && !thread.resource.latestVersion.version.isEmpty())
+                metaParts << tr("版本 %1").arg(thread.resource.latestVersion.version);
+            if (thread.resource.versionCount > 0)
+                metaParts << tr("%1 个版本").arg(thread.resource.versionCount);
+            else
+                metaParts << tr("还没有上传版本");
+            metaParts << tr("已下载 %1 次").arg(thread.resource.downloads);
         }
         if (!thread.boardName.isEmpty())
             metaParts << thread.boardName;
@@ -860,8 +896,13 @@ void CreationCenterPage::editWork(const ForumThreadInfo &thread)
                 return;
             }
             // 这里只改标题/标签：把帖子上已绑的相关链接原样带回，避免被清空
-            const QVector<ForumResourceLink> keepLinks =
-                thread.plugin.isValid() ? thread.plugin.links : thread.schematic.links;
+            QVector<ForumResourceLink> keepLinks;
+            if (thread.plugin.isValid())
+                keepLinks = thread.plugin.links;
+            else if (thread.schematic.isValid())
+                keepLinks = thread.schematic.links;
+            else if (thread.resource.isValid())
+                keepLinks = thread.resource.links;
             ForumContentService::instance()->editThread(thread.id, title, tags, keepLinks, saveMeta, fail);
         },
         [this](const QString &message, int) {
@@ -994,6 +1035,8 @@ void CreationCenterPage::updateSummary()
             downloads += thread.plugin.downloads;
         if (thread.schematic.isValid())
             downloads += thread.schematic.downloads;
+        if (thread.resource.isValid())
+            downloads += thread.resource.downloads;
     }
 
     m_statWorks->setText(QString::number(m_allWorks.size()));

@@ -1,6 +1,8 @@
 #ifndef NOTIFICATIONCARD_H
 #define NOTIFICATIONCARD_H
 
+#include <QEasingCurve>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QPushButton>
 #include <QTimer>
@@ -8,6 +10,8 @@
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QEnterEvent>
 #endif
+
+class QGraphicsOpacityEffect;
 
 class NotificationCard : public QWidget
 {
@@ -22,7 +26,7 @@ public:
 
     Type notificationType() const { return m_type; }
     QString messageText() const { return m_text; }
-    int remainingSeconds() const { return m_remainingSeconds; }
+    int remainingSeconds() const { return (m_remainingMs + 999) / 1000; }
     /// 是否已经进入退场流程（正在滑出、等待销毁）
     bool isDismissing() const { return m_dismissed; }
 
@@ -66,19 +70,29 @@ private:
     void initStyle();
     void resumeCountdownIfNeeded();
     bool pointerOnCard() const;
+    /// 只停位置动画，淡入淡出不受重排影响
+    void stopFadeAnimations();
+    void fadeOpacity(qreal from, qreal to, int duration, QEasingCurve::Type easing,
+                     bool clearWhenDone);
+    /// 淡入结束后摘掉透明度特效，别让卡片整个存活期都走离屏渲染
+    void clearOpacityEffect();
+    void updateCountdownLabel();
 
     QString m_text;
     QString m_actionText;
     Type m_type;
-    int m_remainingSeconds;
-    int m_totalDuration;
+    int m_totalMs;
+    int m_remainingMs;
+    QElapsedTimer m_countdownClock;
     bool m_dismissed;
     bool m_finished;
 
     QLabel *m_textLabel;
+    QLabel *m_detailLabel;
     QPushButton *m_copyButton;
     QPushButton *m_actionButton;
     QLabel *m_countdownLabel;
+    QGraphicsOpacityEffect *m_opacityEffect;
     QTimer *m_countdownTimer;
     QTimer *m_hoverWatchdog;
 };

@@ -1,0 +1,22 @@
+dataDir = "D:/BlockBox/C-BlockBox/.tmp_rust_startup_probe/BlockBox"
+[LowConfigMode] 低配置模式已初始化：
+[LowConfigMode]   - 总内存： 15.7473 GB
+[LowConfigMode]   - CPU 核心数： 20
+[LowConfigMode]   - 是否低配置设备： false
+[LowConfigMode]   - 低配置模式： false
+[PerformanceMonitor] 性能监控已初始化
+[PerformanceMonitor]   - 低配置模式： false
+[PerformanceMonitor]   - 启动总阈值： 3000 ms
+[PerformanceMonitor] 开始测量： "界面初始化"
+[ResourceManager] 缓存清理定时器已停止
+[ResourceManager] 资源管理器已初始化:
+[ResourceManager]   - 低配置模式: false
+[ResourceManager]   - 高优先级图标数: 13
+[ThemeManager] 样式文件已加载： 456025 bytes
+[PerformanceMonitor] 测量完成 - "界面初始化" : 99 ms
+[PerformanceMonitor] 开始测量： "页面初始化"
+[PerformanceMonitor] 开始测量： "主页初始化"
+[PerformanceMonitor] 测量完成 - "主页初始化" : 907 ms
+[PerformanceMonitor] 开始测量： "资源页初始化"
+[PerformanceMonitor] 测量完成 - "资源页初始化" : 424 ms
+[PerformanceMonitor] 测量完成 - "页面初始化" : 1395 ms

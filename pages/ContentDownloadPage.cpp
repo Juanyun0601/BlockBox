@@ -1,7 +1,9 @@
 #include "ContentDownloadPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QSignalBlocker>
 
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonHealth.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
@@ -17,6 +19,7 @@
 #include "components/NotificationManager.h"
 #include "components/SearchSuggestPopup.h"
 #include "components/ShareToFriendDialog.h"
+#include "components/WebPageWindow.h"
 #include "utils/ForumAccountService.h"
 #include "utils/ForumContentService.h"
 #include "utils/SettingsManager.h"
@@ -25,8 +28,11 @@
 #include "utils/FavoritesManager.h"
 #include "utils/CartManager.h"
 #include "utils/content/ContentListCache.h"
+#include "utils/links/LinkRouter.h"
 #include "utils/mod/MCModAPI.h"
 #include "utils/mod/SearchQueryResolver.h"
+#include "utils/RuntimeArchive.h"
+#include "utils/Safety.h"
 #include "utils/SearchSuggestSource.h"
 
 #include <QApplication>
@@ -35,7 +41,9 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -54,8 +62,10 @@
 #include <QSpacerItem>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
+#include <QtConcurrent>
 
 namespace {
 /** 内容类型 → 中文搜索解析用的分类标记（用于识别「光影」这类分类词） */
@@ -71,6 +81,197 @@ QString categoryKeyForContent(ContentType type)
     }
     return QStringLiteral("mod");
 }
+
+// ── MinecraftMaps 网页下载后的压缩包处理 ─────────────────────────────────
+// 网页里下载的地图通常是 zip：解压出来找到带 level.dat 的目录，改成可玩的世界
+// 文件夹放进 saves；普通文件保持原样。解压用的 RuntimeArchive 是进程内的，
+// 不依赖机器上装没装 7z / unzip，Windows 和安卓行为一致。
+
+enum class DownloadedArchiveKind { None, Supported, Unsupported };
+
+DownloadedArchiveKind downloadedArchiveKind(const QString &filePath)
+{
+    const QString name = QFileInfo(filePath).fileName().toLower();
+    if (name.endsWith(QLatin1String(".zip"))
+        || name.endsWith(QLatin1String(".mcworld"))
+        || name.endsWith(QLatin1String(".mcpack"))
+        || name.endsWith(QLatin1String(".mctemplate"))
+        || name.endsWith(QLatin1String(".tar.gz"))
+        || name.endsWith(QLatin1String(".tgz"))) {
+        return DownloadedArchiveKind::Supported;
+    }
+    if (name.endsWith(QLatin1String(".rar"))
+        || name.endsWith(QLatin1String(".7z"))
+        || name.endsWith(QLatin1String(".tar"))
+        || name.endsWith(QLatin1String(".gz"))) {
+        return DownloadedArchiveKind::Unsupported;
+    }
+    // 链接没带后缀时按文件头认一下；带后缀的 .jar 等文件不在这里猜
+    if (QFileInfo(name).suffix().isEmpty()
+        && RuntimeArchive::isSupportedArchive(filePath)) {
+        return DownloadedArchiveKind::Supported;
+    }
+    return DownloadedArchiveKind::None;
+}
+
+QString archiveDisplayBase(const QString &filePath)
+{
+    QString name = QFileInfo(filePath).fileName();
+    if (name.toLower().endsWith(QLatin1String(".tar.gz")))
+        name.chop(7);
+    else
+        name = QFileInfo(name).completeBaseName();
+    return Safety::safeFileName(name, QStringLiteral("world"));
+}
+
+bool isGenericWorldFolderName(const QString &name)
+{
+    static const QStringList generic = {
+        QStringLiteral("world"), QStringLiteral("minecraft"),
+        QStringLiteral("new world"), QStringLiteral("存档"), QStringLiteral("世界")
+    };
+    return generic.contains(name.trimmed(), Qt::CaseInsensitive);
+}
+
+QString uniqueWorldTarget(const QString &savesFolder, const QString &preferredName)
+{
+    const QString safeBase = Safety::safeFileName(preferredName, QStringLiteral("world"));
+    QString name = safeBase;
+    QString target = QDir(savesFolder).absoluteFilePath(name);
+    int duplicate = 1;
+    while (QFileInfo::exists(target)) {
+        name = QStringLiteral("%1 (%2)").arg(safeBase).arg(++duplicate);
+        target = QDir(savesFolder).absoluteFilePath(name);
+    }
+    if (!Safety::isPathInside(savesFolder, target)
+        || QDir::cleanPath(target) == QDir::cleanPath(savesFolder)) {
+        return QString();
+    }
+    return target;
+}
+
+struct ArchiveInstallResult
+{
+    bool isArchive = false;
+    bool ok = false;
+    QStringList worlds;
+    QString error;
+};
+
+ArchiveInstallResult installDownloadedArchive(const QString &archivePath,
+                                              const QString &savesFolder)
+{
+    const auto translate = [](const char *text) {
+        return QCoreApplication::translate("ContentDownloadPage", text);
+    };
+
+    ArchiveInstallResult result;
+    result.isArchive = true;
+
+    const QString savesDir = QDir(savesFolder).absolutePath();
+    if (!QDir().mkpath(savesDir)) {
+        result.error = translate("无法创建存档文件夹");
+        return result;
+    }
+
+    // 临时解压目录建在 saves 下面：和最终世界目录同一磁盘，后面移动是秒完成的改名
+    QTemporaryDir tempDir(QDir(savesDir).filePath(QStringLiteral(".blockbox_map_XXXXXX")));
+    if (!tempDir.isValid()) {
+        result.error = translate("无法创建临时解压目录");
+        return result;
+    }
+
+    QString extractError;
+    if (!RuntimeArchive::extract(archivePath, tempDir.path(), &extractError)) {
+        result.error = extractError.isEmpty() ? translate("解压压缩包失败") : extractError;
+        return result;
+    }
+
+    const QString levelDatName = QStringLiteral("level.dat");
+    const bool rootIsWorld =
+        QFileInfo::exists(QDir(tempDir.path()).filePath(levelDatName));
+
+    QStringList worldSources;
+    if (rootIsWorld) {
+        // 压缩包根目录本身就是世界（level.dat 在最外层）
+        worldSources << tempDir.path();
+    } else {
+        // 常见结构：地图名/level.dat 或 地图名/世界名/level.dat；取最外层的世界目录
+        QDirIterator it(tempDir.path(), QDir::Dirs | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString dir = it.next();
+            bool insideKnownWorld = false;
+            for (const QString &known : worldSources) {
+                if (Safety::isPathInside(known, dir)) {
+                    insideKnownWorld = true;
+                    break;
+                }
+            }
+            if (!insideKnownWorld
+                && QFileInfo::exists(QDir(dir).filePath(levelDatName))) {
+                worldSources << dir;
+            }
+        }
+    }
+
+    if (worldSources.isEmpty()) {
+        result.error = translate("压缩包里没有找到 Minecraft 存档（level.dat）");
+        return result;
+    }
+
+    const QString archiveBase = archiveDisplayBase(archivePath);
+    for (int i = 0; i < worldSources.size(); ++i) {
+        const QString &source = worldSources.at(i);
+        const bool rootWorld = rootIsWorld && i == 0;
+
+        QString preferredName;
+        if (rootWorld) {
+            preferredName = archiveBase;
+        } else if (worldSources.size() == 1) {
+            // 只有一层包装目录时用包装目录名；常见的 "world" 这类泛名改用压缩包文件名
+            const QString relative = QDir(tempDir.path()).relativeFilePath(source);
+            const QString top = relative.section(QLatin1Char('/'), 0, 0);
+            preferredName = (top.isEmpty() || top == QLatin1String("."))
+                                ? QFileInfo(source).fileName()
+                                : top;
+            if (isGenericWorldFolderName(preferredName))
+                preferredName = archiveBase;
+        } else {
+            preferredName = QFileInfo(source).fileName();
+            if (isGenericWorldFolderName(preferredName))
+                preferredName = archiveBase;
+        }
+
+        const QString target = uniqueWorldTarget(savesDir, preferredName);
+        if (target.isEmpty()) {
+            result.error = translate("无法在存档文件夹里创建世界目录");
+            return result;
+        }
+
+        bool moved = false;
+        if (rootWorld) {
+            // 整个临时目录就是世界：把它整体改名成目标目录，不再逐个搬文件
+            tempDir.setAutoRemove(false);
+            moved = QDir().rename(tempDir.path(), target);
+            if (!moved)
+                tempDir.setAutoRemove(true);
+        } else {
+            moved = QDir().rename(source, target);
+        }
+        if (!moved) {
+            result.error = translate("无法把解压出的世界移动到存档文件夹");
+            return result;
+        }
+        result.worlds << QFileInfo(target).fileName();
+    }
+
+    // 世界已经安好，原压缩包留着只会占地方（与在线资源下载世界后删除临时包一致）
+    QFile::remove(archivePath);
+    result.ok = true;
+    return result;
+}
+
 } // namespace
 
 ContentDownloadPage::ContentDownloadPage(ContentType contentType, QWidget *parent)
@@ -233,6 +434,19 @@ void ContentDownloadPage::initUI()
     populateSortCombo(AllSources);
     filterLayout->addWidget(sortLabel);
     filterLayout->addWidget(m_sortCombo);
+
+    // Java 版地图页：MinecraftMaps 入口（用方块盒子内置窗口浏览，下载直接进存档文件夹）
+    m_minecraftMapsBtn = new QPushButton(tr("MinecraftMaps 地图站"));
+    m_minecraftMapsBtn->setObjectName("minecraftMapsEntryBtn");
+    m_minecraftMapsBtn->setFixedHeight(32);
+    m_minecraftMapsBtn->setCursor(Qt::PointingHandCursor);
+    m_minecraftMapsBtn->setToolTip(
+        tr("在方块盒子内置窗口中打开 https://www.minecraftmaps.com/，"
+           "网页里下载的地图会自动保存到当前存档文件夹，压缩包会自动解压成存档"));
+    m_minecraftMapsBtn->setVisible(m_contentType == ContentType::World);
+    filterLayout->addWidget(m_minecraftMapsBtn);
+    connect(m_minecraftMapsBtn, &QPushButton::clicked,
+            this, &ContentDownloadPage::openMinecraftMapsWindow);
 
     // 分类筛选按钮（居中弹窗，Modrinth / CurseForge 两栏）
     m_filterBtn = new QPushButton(tr("筛选"));
@@ -405,10 +619,14 @@ void ContentDownloadPage::setRustMode(bool rust)
     m_rustMode = rust;
     if (!rust)
         return;
+    if (m_minecraftMapsBtn)
+        m_minecraftMapsBtn->hide();
 
     // Rust 版：来源以 Horizon 官方注册表为主；资源包另外还能查 Modrinth，
-    // 部分类型可以切到方块盒子论坛的资源分享
-    const bool modrinthAvailable = (m_contentType == ContentType::ResourcePack);
+    // 部分类型可以切到方块盒子论坛的资源分享。
+    // 手机端没有官方启动器，Modrinth 源先不提供，Horizon 注册表则直接读官方索引
+    const bool modrinthAvailable = !HorizonAndroidApp::isAndroidRuntime()
+                                   && (m_contentType == ContentType::ResourcePack);
     // 论坛只有 模组 / 资源包 / 光影包 / 数据包，整合包没有对应资源帖
     const bool forumAvailable = (m_contentType != ContentType::Modpack
                                  && m_contentType != ContentType::World);
@@ -447,7 +665,11 @@ void ContentDownloadPage::setRustMode(bool rust)
         if (forumAvailable)
             where << tr("方块盒子");
         m_searchEdit->setPlaceholderText(
-            tr("搜索%1（由 Horizon 或方块盒子负责下载）").arg(where.join(QStringLiteral(" / "))));
+            HorizonAndroidApp::isAndroidRuntime()
+                ? tr("搜索%1（Horizon 资源点开后在内置窗口里查看）")
+                      .arg(where.join(QStringLiteral(" / ")))
+                : tr("搜索%1（由 Horizon 或方块盒子负责下载）")
+                      .arg(where.join(QStringLiteral(" / "))));
     }
 }
 
@@ -468,6 +690,121 @@ void ContentDownloadPage::setRustInstanceId(const QString &id)
 void ContentDownloadPage::setCurrentInstancePath(const QString &path)
 {
     m_currentInstancePath = path;
+}
+
+QString ContentDownloadPage::currentSavesFolder() const
+{
+    QString instancePath;
+    if (m_instanceCombo) {
+        const QVariant data = m_instanceCombo->currentData();
+        if (data.toInt() >= 0 && !data.toString().isEmpty())
+            instancePath = data.toString();
+    }
+    if (instancePath.isEmpty())
+        instancePath = m_currentInstancePath;
+    if (instancePath.isEmpty())
+        return QString();
+    return QDir(instancePath).filePath(QStringLiteral("saves"));
+}
+
+void ContentDownloadPage::openMinecraftMapsWindow()
+{
+    const QUrl siteUrl(QStringLiteral("https://www.minecraftmaps.com/"));
+    const QString savesFolder = currentSavesFolder();
+    if (savesFolder.isEmpty()) {
+        NotificationManager::showInfo(
+            this, tr("请先选择下载实例，地图会自动保存到该实例的存档文件夹"));
+        return;
+    }
+    if (!WebPageWindow::isSupported()) {
+        NotificationManager::showInfo(this, tr("当前平台暂不支持内置窗口，已用默认浏览器打开"));
+        QDesktopServices::openUrl(siteUrl);
+        return;
+    }
+    if (!QDir().mkpath(savesFolder)) {
+        NotificationManager::showError(this, tr("无法创建存档文件夹：%1").arg(savesFolder));
+        return;
+    }
+
+    if (!m_minecraftMapsWindow) {
+        m_minecraftMapsWindow = new WebPageWindow(this);
+        connect(m_minecraftMapsWindow, &WebPageWindow::failed, this, [this](const QString &) {
+            QUrl fallback = QUrl(QStringLiteral("https://www.minecraftmaps.com/"));
+            if (m_minecraftMapsWindow && m_minecraftMapsWindow->currentUrl().isValid())
+                fallback = m_minecraftMapsWindow->currentUrl();
+            NotificationManager::showInfo(this, tr("内置窗口打不开，已用默认浏览器打开"));
+            QDesktopServices::openUrl(fallback);
+        });
+        connect(m_minecraftMapsWindow, &WebPageWindow::fileDownloadFinished, this,
+                &ContentDownloadPage::handleMinecraftMapsDownload);
+    }
+
+    const QStringList siteHosts = QStringList() << QStringLiteral("minecraftmaps.com");
+    m_minecraftMapsWindow->setDownloadDirectory(savesFolder, siteHosts);
+    if (!m_minecraftMapsWindow->open(siteUrl, tr("MinecraftMaps 地图站"), this, siteHosts)) {
+        NotificationManager::showInfo(this, tr("内置窗口打不开，已用默认浏览器打开"));
+        QDesktopServices::openUrl(siteUrl);
+        return;
+    }
+    m_minecraftMapsWindow->setDownloadStatus(
+        tr("网页里的下载会自动保存到当前存档文件夹：%1；压缩包会自动解压成存档")
+            .arg(QDir::toNativeSeparators(savesFolder)),
+        false);
+}
+
+void ContentDownloadPage::handleMinecraftMapsDownload(const QUrl &, const QString &,
+                                                      const QString &filePath, bool success)
+{
+    if (!success || filePath.isEmpty())
+        return;
+
+    const DownloadedArchiveKind kind = downloadedArchiveKind(filePath);
+    if (kind == DownloadedArchiveKind::None)
+        return;
+
+    const QString archivePath = QFileInfo(filePath).absoluteFilePath();
+    const auto showStatus = [this](const QString &text, bool busy) {
+        if (m_minecraftMapsWindow && m_minecraftMapsWindow->isOpen()) {
+            m_minecraftMapsWindow->setDownloadStatus(text, busy);
+            return false;
+        }
+        return true;
+    };
+
+    if (kind == DownloadedArchiveKind::Unsupported) {
+        const QString text =
+            tr("压缩包已保存在存档文件夹，这种格式暂不支持自动解压，请手动处理：%1")
+                .arg(QFileInfo(archivePath).fileName());
+        if (showStatus(text, false))
+            NotificationManager::showInfo(this, text);
+        return;
+    }
+
+    showStatus(tr("正在解压压缩包：%1").arg(QFileInfo(archivePath).fileName()), true);
+    auto *watcher = new QFutureWatcher<ArchiveInstallResult>(this);
+    connect(watcher, &QFutureWatcher<ArchiveInstallResult>::finished, this,
+            [this, watcher]() {
+        const ArchiveInstallResult result = watcher->result();
+        watcher->deleteLater();
+        const QString text =
+            result.ok
+                ? tr("已解压到存档文件夹：%1").arg(result.worlds.join(QStringLiteral("、")))
+                : (result.error.isEmpty()
+                       ? tr("解压失败，压缩包已保留在存档文件夹")
+                       : tr("解压失败，压缩包已保留：%1").arg(result.error));
+        const bool windowOpen = m_minecraftMapsWindow && m_minecraftMapsWindow->isOpen();
+        if (windowOpen) {
+            m_minecraftMapsWindow->setDownloadStatus(text, false);
+        } else if (result.ok) {
+            NotificationManager::showSuccess(this, text);
+        } else {
+            NotificationManager::showError(this, text);
+        }
+    });
+    const QString savesFolder = QFileInfo(archivePath).absolutePath();
+    watcher->setFuture(QtConcurrent::run([archivePath, savesFolder]() {
+        return installDownloadedArchive(archivePath, savesFolder);
+    }));
 }
 
 void ContentDownloadPage::loadInstances()
@@ -814,6 +1151,8 @@ void ContentDownloadPage::onSourceChanged(int index)
         m_allMods.clear();
         m_cardInfos.clear();
         clearCards();
+        if (m_searchHint)
+            m_searchHint->hide();
         if (m_currentSource == BlockBox) {
             m_isLoading = true;
             showLoading(true);
@@ -1043,6 +1382,8 @@ void ContentDownloadPage::performSearch(bool append)
             m_totalHits = 0;
             m_hasMore = false;
         }
+        if (m_searchHint)
+            m_searchHint->hide();
         if (m_currentSource == BlockBox) {
             m_isLoading = true;
             showLoading(true);
@@ -1254,6 +1595,9 @@ void ContentDownloadPage::onRustSearchFinished(bool ok, const QVector<HorizonMod
 {
     if (!m_rustMode)
         return;
+    // 已经切到方块盒子论坛源时，旧的 Horizon 搜索结果不要再覆盖列表
+    if (m_currentSource == BlockBox)
+        return;
 
     m_isLoading = false;
     showLoading(false);
@@ -1324,6 +1668,9 @@ void ContentDownloadPage::onRustSearchFinished(bool ok, const QVector<HorizonMod
 
 void ContentDownloadPage::onSearchCompleted(const ModSearchResult &result)
 {
+    // Rust 版里走 Horizon 官方启动器/注册表的搜索不走这里；迟到的论坛结果别盖上来
+    if (m_rustMode && m_currentSource != BlockBox)
+        return;
     if (m_currentSource == AllSources) {
         // 全部来源模式：双源结果先缓冲，两源都返回后按名称合并同名资源再刷出卡片
         if (sender() == m_modrinthAPI)
@@ -1403,6 +1750,8 @@ void ContentDownloadPage::flushAllSourceResults()
 
 void ContentDownloadPage::onSearchFailed(const QString &error)
 {
+    if (m_rustMode && m_currentSource != BlockBox)
+        return;
     // 这类内容只有 CurseForge 提供（如世界存档），失败时把来源说清楚，
     // 免得用户以为加载出来的是别的东西
     const QString message = m_config.mrProjectType.isEmpty()
@@ -1766,6 +2115,8 @@ void ContentDownloadPage::addListCard(const ModInfo &info)
 
     mainLayout->addLayout(btnLayout);
 
+    CardHoverReveal::attach(card);
+
     card->installEventFilter(this);
     m_cardWidgets.append(card);
 
@@ -2109,7 +2460,12 @@ void ContentDownloadPage::onCardContextMenu(const QPoint &pos)
     }
     else if (chosen == openPageAction)
     {
-        QDesktopServices::openUrl(QUrl(info.pageUrl));
+        // Rust 版的 Horizon 项目页放进方块盒子内置窗口，页面里点下载会装进当前实例
+        if (m_rustMode && info.source == QStringLiteral("horizon"))
+            LinkRouter::instance()->openInAppWindow(QUrl(info.pageUrl), info.name, this,
+                                                    m_config.mrProjectType);
+        else
+            QDesktopServices::openUrl(QUrl(info.pageUrl));
     }
 }
 

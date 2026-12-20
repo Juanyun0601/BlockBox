@@ -28,11 +28,14 @@
 
 #include "components/ForumKit.h"
 #include "components/NotificationManager.h"
+#include "components/ProjectionMaterialDialog.h"
+#include "components/ProjectionPreviewDialog.h"
 #include "components/SchematicDetailShell.h"
 #include "components/ScreenshotViewer.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/ForumImageStore.h"
 #include "utils/IconHelper.h"
+#include "utils/Schematic/ProjectionPreviewCache.h"
 #include "utils/Schematic/SchematicDownloadTarget.h"
 #include "utils/ThemeManager.h"
 
@@ -62,6 +65,29 @@ QString versionLine(const QStringList &versions, int limit = 8)
 QString countText(int value)
 {
     return QLocale(QLocale::English).toString(value);
+}
+
+/** 弹窗标题用的投影名：优先文件名，缺了就退回站点给的标题 */
+QString projectionDisplayName(const QString &fileName, const QString &fallback)
+{
+    QString name = QFileInfo(fileName).completeBaseName().trimmed();
+    if (name.isEmpty())
+        name = fallback.trimmed();
+    return name.isEmpty() ? QObject::tr("未命名投影") : name;
+}
+
+/** 下载卡里的次操作按钮（投影预览 / 材料列表），与论坛投影帖同款 */
+QPushButton *makeRailActionButton(QWidget *parent, const QString &text, const QString &iconPath,
+                                  const QString &objectName)
+{
+    auto *button = new QPushButton(text, parent);
+    button->setObjectName(objectName);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setMinimumHeight(36);
+    button->setIcon(IconHelper::loadColoredIcon(
+        iconPath, QColor(ThemeManager::instance()->currentThemeColor()), 16));
+    button->setIconSize(QSize(16, 16));
+    return button;
 }
 
 /**
@@ -156,6 +182,9 @@ void ExternalSchematicDetailPage::clearContent()
     m_detailLoaded = false;
     m_loading = false;
     m_busy = false;
+    m_previewBusy = false;
+    m_previewButton = nullptr;
+    m_materialButton = nullptr;
     m_railStatus = nullptr;
     m_imageCache.clear();
     m_imageLabels.clear();
@@ -196,6 +225,9 @@ void ExternalSchematicDetailPage::loadDetail()
         return;
 
     const int generation = ++m_loadGeneration;
+    // 重新拉详情意味着上一轮预览取回不算数了，按钮恢复可用
+    m_previewBusy = false;
+    setPreviewButtonsEnabled(true);
     m_loading = true;
     m_shell->setStatus(m_source == Source::Reden ? tr("正在加载 Reden 的投影详情…")
                                                  : tr("正在加载 BuildSchematics 的详情…"));
@@ -388,6 +420,8 @@ QPushButton *ExternalSchematicDetailPage::makeSecondaryButton(QWidget *parent, c
 void ExternalSchematicDetailPage::renderRail()
 {
     const bool reden = (m_source == Source::Reden);
+    m_previewButton = nullptr;
+    m_materialButton = nullptr;
 
     // ── 「下载」小节：和论坛投影帖详情页同一个位置、同一个主按钮 ──
     QFrame *downloadSection = m_shell->addRailSection(tr("下载"));
@@ -443,6 +477,31 @@ void ExternalSchematicDetailPage::renderRail()
                 downloadRedenAttachment(m_reden.attachments.at(index));
             });
             downloadLayout->addWidget(downloadButton);
+
+            // 不想先下载也能看看长什么样：点一下就三维预览（文件会先悄悄取回本机缓存）
+            auto *previewButton = makeRailActionButton(
+                downloadSection, tr("投影预览"),
+                QStringLiteral(":/Images/Icons/nav_projection.svg"),
+                QStringLiteral("forumSchematicPreviewBtn"));
+            previewButton->setToolTip(tr("不用先保存文件：直接在这里用三维视图看这份投影"));
+            connect(previewButton, &QPushButton::clicked, this, [this, versionCombo]() {
+                const int index = versionCombo ? versionCombo->currentData().toInt() : 0;
+                previewRedenAttachment(index);
+            });
+            downloadLayout->addWidget(previewButton);
+            m_previewButton = previewButton;
+
+            // 备料前先看一眼要准备什么：同样不用先下载，点一下把整份投影的材料数出来
+            auto *materialButton = makeRailActionButton(
+                downloadSection, tr("材料列表"), QStringLiteral(":/Images/Icons/list.svg"),
+                QStringLiteral("forumSchematicMaterialBtn"));
+            materialButton->setToolTip(tr("不用先保存文件：看看这份投影要用哪些方块、各要多少个"));
+            connect(materialButton, &QPushButton::clicked, this, [this, versionCombo]() {
+                const int index = versionCombo ? versionCombo->currentData().toInt() : 0;
+                showRedenMaterials(index);
+            });
+            downloadLayout->addWidget(materialButton);
+            m_materialButton = materialButton;
         }
         else
         {
@@ -467,11 +526,33 @@ void ExternalSchematicDetailPage::renderRail()
                 &ExternalSchematicDetailPage::downloadBuildSchematic);
         downloadLayout->addWidget(downloadButton);
 
+        // 和论坛投影帖同款：不用先保存文件，直接三维预览 / 数材料
+        auto *previewButton = makeRailActionButton(
+            downloadSection, tr("投影预览"), QStringLiteral(":/Images/Icons/nav_projection.svg"),
+            QStringLiteral("forumSchematicPreviewBtn"));
+        previewButton->setToolTip(tr("不用先保存文件：直接在这里用三维视图看这份投影"));
+        connect(previewButton, &QPushButton::clicked, this,
+                &ExternalSchematicDetailPage::previewBuildSchematic);
+        downloadLayout->addWidget(previewButton);
+        m_previewButton = previewButton;
+
+        auto *materialButton = makeRailActionButton(
+            downloadSection, tr("材料列表"), QStringLiteral(":/Images/Icons/list.svg"),
+            QStringLiteral("forumSchematicMaterialBtn"));
+        materialButton->setToolTip(tr("不用先保存文件：看看这份投影要用哪些方块、各要多少个"));
+        connect(materialButton, &QPushButton::clicked, this,
+                &ExternalSchematicDetailPage::showBuildMaterials);
+        downloadLayout->addWidget(materialButton);
+        m_materialButton = materialButton;
+
         auto *openButton = makeSecondaryButton(downloadSection, tr("在浏览器打开官网详情"));
         connect(openButton, &QPushButton::clicked, this,
                 &ExternalSchematicDetailPage::openWebPage);
         downloadLayout->addWidget(openButton);
     }
+
+    // 详情没到 / 正在下载 / 正在取回预览时，这两个按钮先禁用
+    setPreviewButtonsEnabled(!m_previewBusy);
 
     auto *hint = new QLabel(
         reden ? tr("下载会直接存进当前实例的 schematics 文件夹，Litematica 就能加载；"
@@ -876,6 +957,169 @@ void ExternalSchematicDetailPage::downloadBuildSchematic()
                 return false;
             BuildSchematicsApi::instance()->cancelDownload(downloadId);
             return true;
+        });
+}
+
+void ExternalSchematicDetailPage::setPreviewButtonsEnabled(bool enabled)
+{
+    bool on = enabled;
+    // BuildSchematics 要等详情拿到下载地址，才能取回文件做预览 / 材料清单
+    if (m_source == Source::BuildSchematics)
+        on = on && m_detailLoaded && !m_busy && !m_build.downloadUrl.trimmed().isEmpty();
+
+    if (m_previewButton)
+        m_previewButton->setEnabled(on);
+    if (m_materialButton)
+        m_materialButton->setEnabled(on);
+}
+
+void ExternalSchematicDetailPage::ensureCachedForPreview(
+    const QString &sourceKey, const QString &fileName, const QString &purpose,
+    const ProjectionPreviewCache::StartFn &start,
+    const std::function<void(const QString &)> &onReady)
+{
+    if (m_previewBusy || !start || !onReady)
+        return;
+
+    const Source source = m_source;
+    const int generation = m_loadGeneration;
+
+    m_previewBusy = true;
+    setPreviewButtonsEnabled(false);
+    setRailStatus(tr("正在取回投影，用于%1…").arg(purpose));
+
+    QPointer<ExternalSchematicDetailPage> guard(this);
+    const auto isCurrent = [guard, source, generation]() {
+        return guard && guard->m_source == source && guard->m_loadGeneration == generation;
+    };
+    const auto restore = [guard, isCurrent]() {
+        if (!isCurrent())
+            return;
+        guard->m_previewBusy = false;
+        guard->setPreviewButtonsEnabled(true);
+    };
+
+    ProjectionPreviewCache::fetch(
+        sourceKey, fileName, start,
+        [guard, isCurrent](qint64 received, qint64 total) {
+            if (!isCurrent() || total <= 0 || !guard->m_railStatus)
+                return;
+            guard->m_railStatus->setText(
+                tr("正在取回投影 %1%").arg(int(received * 100 / total)));
+        },
+        [guard, isCurrent, restore, onReady](const QString &cachePath) {
+            restore();
+            if (!isCurrent())
+                return;
+            if (guard->m_railStatus)
+                guard->m_railStatus->hide();
+            onReady(cachePath);
+        },
+        [guard, isCurrent, restore](const QString &message, int httpStatus) {
+            restore();
+            if (!isCurrent())
+                return;
+            guard->setRailStatus(tr("投影取回失败，%1").arg(message), true);
+            // 文件在网盘里 / 下载流程改版：和下载失败一样把用户送去网页
+            if (httpStatus == RedenSchematicApi::kNeedsBrowserStatus
+                || httpStatus == BuildSchematicsApi::kNeedsBrowserStatus)
+                guard->openWebPage();
+        });
+}
+
+void ExternalSchematicDetailPage::previewRedenAttachment(int index)
+{
+    if (m_source != Source::Reden || index < 0 || index >= m_reden.attachments.size())
+        return;
+
+    const RedenSchematicInfo info = m_reden;
+    const RedenAttachmentInfo attachment = m_reden.attachments.at(index);
+    const QString displayName = projectionDisplayName(attachment.name, info.name);
+
+    ensureCachedForPreview(
+        QStringLiteral("reden_%1_%2").arg(info.key).arg(index), attachment.name, tr("预览"),
+        [info, attachment](const QString &targetPath, ProjectionPreviewCache::ProgressFn progress,
+                           ProjectionPreviewCache::DoneFn done,
+                           ProjectionPreviewCache::FailFn fail,
+                           ProjectionPreviewCache::CancelFn cancelled) -> QString {
+            return RedenSchematicApi::instance()->downloadAttachment(
+                info, attachment.index, targetPath, progress, done, fail, cancelled);
+        },
+        [this, displayName](const QString &cachePath) {
+            ProjectionPreviewDialog::preview(this, cachePath, m_instancePath, displayName);
+        });
+}
+
+void ExternalSchematicDetailPage::showRedenMaterials(int index)
+{
+    if (m_source != Source::Reden || index < 0 || index >= m_reden.attachments.size())
+        return;
+
+    const RedenSchematicInfo info = m_reden;
+    const RedenAttachmentInfo attachment = m_reden.attachments.at(index);
+    const QString displayName = projectionDisplayName(attachment.name, info.name);
+
+    ensureCachedForPreview(
+        QStringLiteral("reden_%1_%2").arg(info.key).arg(index), attachment.name, tr("统计材料"),
+        [info, attachment](const QString &targetPath, ProjectionPreviewCache::ProgressFn progress,
+                           ProjectionPreviewCache::DoneFn done,
+                           ProjectionPreviewCache::FailFn fail,
+                           ProjectionPreviewCache::CancelFn cancelled) -> QString {
+            return RedenSchematicApi::instance()->downloadAttachment(
+                info, attachment.index, targetPath, progress, done, fail, cancelled);
+        },
+        [this, displayName](const QString &cachePath) {
+            ProjectionMaterialDialog::open(this, cachePath, m_instancePath, displayName);
+        });
+}
+
+void ExternalSchematicDetailPage::previewBuildSchematic()
+{
+    if (m_source != Source::BuildSchematics || !m_detailLoaded
+        || m_build.downloadUrl.trimmed().isEmpty())
+        return;
+
+    const BuildSchematicDetail detail = m_build;
+    const QString fileName = QFileInfo(detail.downloadFile).fileName().trimmed().isEmpty()
+                                 ? QStringLiteral("projection.litematic")
+                                 : QFileInfo(detail.downloadFile).fileName().trimmed();
+    const QString displayName = projectionDisplayName(fileName, detail.title);
+
+    ensureCachedForPreview(
+        QStringLiteral("build_%1").arg(detail.slug), fileName, tr("预览"),
+        [detail](const QString &targetPath, ProjectionPreviewCache::ProgressFn progress,
+                 ProjectionPreviewCache::DoneFn done, ProjectionPreviewCache::FailFn fail,
+                 ProjectionPreviewCache::CancelFn cancelled) -> QString {
+            return BuildSchematicsApi::instance()->downloadFile(detail, targetPath, progress, done,
+                                                                fail, cancelled);
+        },
+        [this, displayName](const QString &cachePath) {
+            ProjectionPreviewDialog::preview(this, cachePath, m_instancePath, displayName);
+        });
+}
+
+void ExternalSchematicDetailPage::showBuildMaterials()
+{
+    if (m_source != Source::BuildSchematics || !m_detailLoaded
+        || m_build.downloadUrl.trimmed().isEmpty())
+        return;
+
+    const BuildSchematicDetail detail = m_build;
+    const QString fileName = QFileInfo(detail.downloadFile).fileName().trimmed().isEmpty()
+                                 ? QStringLiteral("projection.litematic")
+                                 : QFileInfo(detail.downloadFile).fileName().trimmed();
+    const QString displayName = projectionDisplayName(fileName, detail.title);
+
+    ensureCachedForPreview(
+        QStringLiteral("build_%1").arg(detail.slug), fileName, tr("统计材料"),
+        [detail](const QString &targetPath, ProjectionPreviewCache::ProgressFn progress,
+                 ProjectionPreviewCache::DoneFn done, ProjectionPreviewCache::FailFn fail,
+                 ProjectionPreviewCache::CancelFn cancelled) -> QString {
+            return BuildSchematicsApi::instance()->downloadFile(detail, targetPath, progress, done,
+                                                                fail, cancelled);
+        },
+        [this, displayName](const QString &cachePath) {
+            ProjectionMaterialDialog::open(this, cachePath, m_instancePath, displayName);
         });
 }
 

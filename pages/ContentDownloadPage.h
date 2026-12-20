@@ -29,6 +29,8 @@ class SearchQueryResolver;
 class SearchSuggestPopup;
 class FlowLayout;
 class QTimer;
+class QUrl;
+class WebPageWindow;
 
 struct ContentInstanceFilterData
 {
@@ -150,6 +152,13 @@ private:
     void updateCategoryFilterButton();
     /** 第一页磁盘缓存的附加键：把当前分类筛选计入（未筛选时为空） */
     QString categoryFilterCacheKey() const;
+    /** Java 版地图页：用内置窗口打开 MinecraftMaps，下载直接落到当前存档文件夹 */
+    void openMinecraftMapsWindow();
+    /** 当前地图页选中的实例存档目录（saves） */
+    QString currentSavesFolder() const;
+    /** 网页下载结束：压缩包解压成存档放进 saves，普通文件保持原样 */
+    void handleMinecraftMapsDownload(const QUrl &url, const QString &fileName,
+                                     const QString &filePath, bool success);
 
     // ── 搜索联想词 ──
     /** 把联想词弹窗挂到搜索框上（initUI 里调用一次） */
@@ -185,6 +194,8 @@ private:
     QGridLayout *m_cardGridLayout;
     FlowLayout *m_cardFlowLayout;
     QPushButton *m_filterBtn = nullptr;   // 顶栏「筛选」按钮（视图切换左侧）
+    QPushButton *m_minecraftMapsBtn = nullptr;   // Java 版地图页的 MinecraftMaps 入口
+    WebPageWindow *m_minecraftMapsWindow = nullptr;
     ContentViewSwitch *m_viewSwitch;
     int m_viewMode;              // 0=列表式, 1=瀑布流
     QList<ModInfo> m_cardInfos;  // 当前页卡片数据缓存

@@ -1061,6 +1061,9 @@ void MainWindow::buildForumAccountManagePage()
         connect(m_addAccountPage, &AddAccountPage::accountAdded, this,
                 [this](const QString &accountName) {
                     Q_UNUSED(accountName);
+                    // Rust 版：新加的账户就是这次要用的启动身份，正版角色让出来
+                    if (m_edition == GameEdition::Rust)
+                        HorizonIdentity::setAuthenticRoleSelected(false);
                     // 新账户加完就是默认账户：顶栏跟着换
                     restoreDefaultAccount();
                     // 添加成功回到角色页，让用户立刻看到新账户卡片
@@ -3455,7 +3458,7 @@ void MainWindow::showPluginManagePage(int settingsChildIndex)
 {
     ensurePageInitialized(PageIndex::PluginPage);
 
-    // 「插件管理」在设置子导航里排最后：序号等于设置内容页数量
+    // 「插件」在设置子导航「启动器」分组里：序号为设置内容页数量
     int pluginChildIndex = settingsChildIndex;
     if (pluginChildIndex < 0)
     {
@@ -3471,7 +3474,7 @@ void MainWindow::showPluginManagePage(int settingsChildIndex)
         m_sideBar->setSelectedIndex(2);
         m_sideBar->setExpandButtonVisible(false);
     }
-    // 插件页挂在「设置」下：设置子导航保持展开并高亮「插件管理」
+    // 插件页挂在「设置」下：设置子导航保持展开并高亮「插件」
     if (m_subNavPanel)
     {
         if (m_subNavPanel->currentParentIndex() != 2)

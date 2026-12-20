@@ -26,11 +26,14 @@
 
 #include "components/ForumKit.h"
 #include "components/NotificationManager.h"
+#include "components/ProjectionMaterialDialog.h"
+#include "components/ProjectionPreviewDialog.h"
 #include "components/SchematicDetailShell.h"
 #include "components/ScreenshotViewer.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/ForumImageStore.h"
 #include "utils/IconHelper.h"
+#include "utils/Schematic/ProjectionPreviewCache.h"
 #include "utils/Schematic/SchematicDownloadTarget.h"
 #include "utils/Shimu/ShimuAuth.h"
 #include "utils/ThemeManager.h"
@@ -71,6 +74,20 @@ QString heroStatsText(const ShimuPostInfo &post)
     if (post.purchaseCount > 0)
         bits << QObject::tr("%1 人购买").arg(post.purchaseCount);
     return bits.join(QStringLiteral(" · "));
+}
+
+/** 下载卡里的次操作按钮（投影预览 / 材料列表），与论坛投影帖同款 */
+QPushButton *makeRailActionButton(QWidget *parent, const QString &text, const QString &iconPath,
+                                  const QString &objectName)
+{
+    auto *button = new QPushButton(text, parent);
+    button->setObjectName(objectName);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setMinimumHeight(36);
+    button->setIcon(IconHelper::loadColoredIcon(
+        iconPath, QColor(ThemeManager::instance()->currentThemeColor()), 16));
+    button->setIconSize(QSize(16, 16));
+    return button;
 }
 
 /**
@@ -155,6 +172,9 @@ void ShimuPostDetailPage::clearContent()
     m_post = ShimuPostInfo();
     m_postLoaded = false;
     m_loading = false;
+    m_previewBusy = false;
+    m_previewButton = nullptr;
+    m_materialButton = nullptr;
     m_railStatus = nullptr;
     m_imageCache.clear();
     m_imageLabels.clear();
@@ -166,6 +186,10 @@ void ShimuPostDetailPage::openPost(const ShimuPostInfo &post)
 {
     m_post = post;
     m_postLoaded = false;
+    // 上一帖的预览取回还在路上：换帖后回调直接作废
+    m_previewBusy = false;
+    m_previewButton = nullptr;
+    m_materialButton = nullptr;
     m_railStatus = nullptr;
     m_imageCache.clear();
     m_imageLabels.clear();
@@ -182,6 +206,9 @@ void ShimuPostDetailPage::loadDetail()
 
     // 换帖时旧请求回来直接丢掉，避免把上一帖的文件清单混进来
     const int generation = ++m_loadGeneration;
+    // 重新拉详情意味着上一轮预览取回不算数了，按钮恢复可用
+    m_previewBusy = false;
+    setPreviewButtonsEnabled(true);
     m_loading = true;
     m_shell->setStatus(tr("正在加载帖子详情…"));
 
@@ -279,6 +306,9 @@ void ShimuPostDetailPage::renderHero()
 
 void ShimuPostDetailPage::renderRail()
 {
+    m_previewButton = nullptr;
+    m_materialButton = nullptr;
+
     // ── 「下载」小节：和方块盒子投影帖详情页同一个位置、同一个主按钮 ──
     QFrame *downloadSection = m_shell->addRailSection(tr("下载"));
     auto *downloadLayout = qobject_cast<QVBoxLayout *>(downloadSection->layout());
@@ -330,6 +360,30 @@ void ShimuPostDetailPage::renderRail()
             downloadFile(m_post.files.at(index));
         });
         downloadLayout->addWidget(downloadButton);
+
+        // 不想先下载也能看看长什么样：点一下就三维预览（文件会先悄悄取回本机缓存）
+        auto *previewButton = makeRailActionButton(
+            downloadSection, tr("投影预览"), QStringLiteral(":/Images/Icons/nav_projection.svg"),
+            QStringLiteral("forumSchematicPreviewBtn"));
+        previewButton->setToolTip(tr("不用先保存文件：直接在这里用三维视图看这份投影"));
+        connect(previewButton, &QPushButton::clicked, this, [this, versionCombo]() {
+            previewFile(versionCombo ? versionCombo->currentData().toInt() : 0);
+        });
+        downloadLayout->addWidget(previewButton);
+        m_previewButton = previewButton;
+
+        // 备料前先看一眼要准备什么：同样不用先下载，点一下把整份投影的材料数出来
+        auto *materialButton = makeRailActionButton(
+            downloadSection, tr("材料列表"), QStringLiteral(":/Images/Icons/list.svg"),
+            QStringLiteral("forumSchematicMaterialBtn"));
+        materialButton->setToolTip(tr("不用先保存文件：看看这份投影要用哪些方块、各要多少个"));
+        connect(materialButton, &QPushButton::clicked, this, [this, versionCombo]() {
+            showFileMaterials(versionCombo ? versionCombo->currentData().toInt() : 0);
+        });
+        downloadLayout->addWidget(materialButton);
+        m_materialButton = materialButton;
+
+        setPreviewButtonsEnabled(!m_previewBusy);
     }
 
     auto *openButton = new QPushButton(tr("在浏览器打开原帖"), downloadSection);
@@ -550,6 +604,119 @@ void ShimuPostDetailPage::downloadFile(const ShimuFileInfo &file)
                 return false;
             ShimuProjectionApi::instance()->cancelDownload(downloadId);
             return true;
+        });
+}
+
+QString ShimuPostDetailPage::fileCacheKey(int index) const
+{
+    return QStringLiteral("shimu_%1_%2").arg(m_post.postId).arg(index);
+}
+
+QString ShimuPostDetailPage::fileDisplayName(int index) const
+{
+    if (index >= 0 && index < m_post.files.size())
+    {
+        const QString name = QFileInfo(m_post.files.at(index).name).completeBaseName().trimmed();
+        if (!name.isEmpty())
+            return name;
+    }
+    const QString title = m_post.title.trimmed();
+    return title.isEmpty() ? tr("未命名投影") : title;
+}
+
+void ShimuPostDetailPage::setPreviewButtonsEnabled(bool enabled)
+{
+    if (m_previewButton)
+        m_previewButton->setEnabled(enabled);
+    if (m_materialButton)
+        m_materialButton->setEnabled(enabled);
+}
+
+void ShimuPostDetailPage::previewFile(int index)
+{
+    if (index < 0 || index >= m_post.files.size())
+        return;
+
+    const QString displayName = fileDisplayName(index);
+    ensureFileCached(index, tr("预览"), [this, displayName](const QString &cachePath) {
+        ProjectionPreviewDialog::preview(this, cachePath, m_instancePath, displayName);
+    });
+}
+
+void ShimuPostDetailPage::showFileMaterials(int index)
+{
+    if (index < 0 || index >= m_post.files.size())
+        return;
+
+    const QString displayName = fileDisplayName(index);
+    ensureFileCached(index, tr("统计材料"), [this, displayName](const QString &cachePath) {
+        ProjectionMaterialDialog::open(this, cachePath, m_instancePath, displayName);
+    });
+}
+
+void ShimuPostDetailPage::ensureFileCached(int index, const QString &purpose,
+                                           const std::function<void(const QString &)> &onReady)
+{
+    if (m_previewBusy || index < 0 || index >= m_post.files.size() || !onReady)
+        return;
+
+    // 付费没买过：和下载一样先引导去原帖购买，不在启动器里偷偷取
+    if (m_post.isPaid && !m_post.purchased)
+    {
+        const QString message = tr("这份投影是付费内容（¥%1），要先去拾木空间买过才能%2。")
+                                    .arg(QString::number(m_post.payAmount, 'f', 2), purpose);
+        setRailStatus(message);
+        NotificationManager::showInfo(this, message);
+        QDesktopServices::openUrl(QUrl(ShimuProjectionApi::webUrlFor(m_post)));
+        return;
+    }
+
+    const ShimuFileInfo file = m_post.files.at(index);
+    const int generation = m_loadGeneration;
+    const int postId = m_post.postId;
+
+    m_previewBusy = true;
+    setPreviewButtonsEnabled(false);
+    setRailStatus(tr("正在取回投影，用于%1…").arg(purpose));
+
+    QPointer<ShimuPostDetailPage> guard(this);
+    const auto restore = [guard, generation, postId]() {
+        if (!guard || generation != guard->m_loadGeneration || postId != guard->m_post.postId)
+            return;
+        guard->m_previewBusy = false;
+        guard->setPreviewButtonsEnabled(true);
+    };
+
+    ProjectionPreviewCache::fetch(
+        fileCacheKey(index), file.name,
+        [this, file](const QString &targetPath, ProjectionPreviewCache::ProgressFn progress,
+                     ProjectionPreviewCache::DoneFn done, ProjectionPreviewCache::FailFn fail,
+                     ProjectionPreviewCache::CancelFn cancelled) -> QString {
+            return ShimuProjectionApi::instance()->downloadFile(m_post, file, targetPath, progress,
+                                                                done, fail, cancelled);
+        },
+        [guard, generation, postId](qint64 received, qint64 total) {
+            if (!guard || generation != guard->m_loadGeneration || postId != guard->m_post.postId)
+                return;
+            if (total > 0 && guard->m_railStatus)
+                guard->m_railStatus->setText(
+                    tr("正在取回投影 %1%").arg(int(received * 100 / total)));
+        },
+        [guard, generation, postId, restore, onReady](const QString &cachePath) {
+            restore();
+            if (!guard || generation != guard->m_loadGeneration || postId != guard->m_post.postId)
+                return;
+            if (guard->m_railStatus)
+                guard->m_railStatus->hide();
+            onReady(cachePath);
+        },
+        [guard, generation, postId, restore](const QString &message, int httpStatus) {
+            restore();
+            if (!guard || generation != guard->m_loadGeneration || postId != guard->m_post.postId)
+                return;
+            guard->setRailStatus(tr("投影取回失败，%1").arg(message), true);
+            if (httpStatus == 401)
+                emit guard->loginRequested();
         });
 }
 

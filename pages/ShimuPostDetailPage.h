@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include <functional>
+
 #include <QImage>
 #include <QVector>
 #include <QWidget>
@@ -70,6 +72,15 @@ private:
      */
     void downloadFile(const ShimuFileInfo &file);
 
+    /** 把某一份投影取回临时缓存，用于预览 / 材料清单（不用先保存文件） */
+    void ensureFileCached(int index, const QString &purpose,
+                          const std::function<void(const QString &)> &onReady);
+    void previewFile(int index);
+    void showFileMaterials(int index);
+    void setPreviewButtonsEnabled(bool enabled);
+    QString fileCacheKey(int index) const;
+    QString fileDisplayName(int index) const;
+
     bool eventFilter(QObject *watched, QEvent *event) override;
 
     ShimuPostInfo m_post;
@@ -81,6 +92,9 @@ private:
     SchematicDetailShell *m_shell = nullptr;
     QLabel *m_railStatus = nullptr;
     QPushButton *m_retryButton = nullptr;
+    QPushButton *m_previewButton = nullptr;   ///< 「投影预览」按钮（下载卡里）
+    QPushButton *m_materialButton = nullptr;  ///< 「材料列表」按钮（下载卡里）
+    bool m_previewBusy = false;               ///< 正在取回投影用于预览 / 材料清单
 
     QVector<QImage> m_imageCache;       ///< 已加载的预览图（与正文图片一一对应）
     QVector<QWidget *> m_imageLabels;   ///< 可点击放大的图片标签（eventFilter 按它识别）

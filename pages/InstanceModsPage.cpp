@@ -5,6 +5,7 @@
  * @date   2026-06-19
  */
 #include "InstanceModsPage.h"
+#include "components/CardHoverReveal.h"
 #include "ResourcesPage.h"
 #include "components/AppInputDialog.h"
 #include "components/BlurLoadingOverlay.h"
@@ -918,6 +919,8 @@ void InstanceModsPage::addListCard(const ModInfo &info)
 
     actionBar->finish();
     mainLayout->addWidget(actionBar);
+
+    CardHoverReveal::attach(card);
 
     createSelectionOverlay(card);
 

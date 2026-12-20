@@ -214,6 +214,11 @@ QString datapacksDir(const QString &instanceId)
     return instanceDir(instanceId) + QStringLiteral("/datapacks");
 }
 
+QString screenshotsDir(const QString &instanceId)
+{
+    return instanceDir(instanceId) + QStringLiteral("/screenshots");
+}
+
 QString modsDir(const QString &instanceId)
 {
     return instanceDir(instanceId) + QStringLiteral("/mods");

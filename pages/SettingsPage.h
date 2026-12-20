@@ -35,6 +35,37 @@ class FlowLayout;
 class QProgressBar;
 class SettingsRustPage;
 
+/**
+ * @brief 承载设置内容堆栈的容器：尺寸只按「当前显示的那一页」算
+ *
+ * QStackedWidget 的尺寸提示 / 按宽度算高度都取所有子页里最高的那张，外层滚动区
+ * 照这个高度摆放整张设置页，于是切到矮一些的子页、滚到底以后还能多滚出一大段空白。
+ * 这里在堆栈外面再包一层，量尺寸时只问当前子页：切页后高度立刻跟着变，
+ * 矮页不会再留一截可滚的空白；页内内容变化（折叠卡片、过滤等）也会跟着重算。
+ */
+class SettingsContentHost : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit SettingsContentHost(QStackedWidget *stack, QWidget *parent = nullptr);
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+    int heightForWidth(int width) const override;
+    bool hasHeightForWidth() const override;
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    bool event(QEvent *event) override;
+
+private:
+    /** 当前显示的子页（没有子页时返回 nullptr） */
+    const QWidget *currentPage() const;
+
+    QStackedWidget *m_stack = nullptr;
+};
+
 class SettingsPage : public QWidget
 {
     Q_OBJECT
@@ -90,20 +121,22 @@ protected:
 public:
     /** 设置子页标识：主窗口按页面定位页签，避免硬编码索引随版本模式错位 */
     enum SettingsTabId {
-        GeneralTab = 0,
-        InterfaceTab,
-        GameTab,
-        InstanceTab,
-        JavaTab,
-        RustTab,      ///< Rust 版专属设置页（Rust 模式下占据「游戏设置」位置）
-        AdvancedTab,
-        KeyBindTab,
-        SystemInfoTab,
-        AiAssistantTab,
-        AboutTab,
-        ProjectionEditorTab,
-        ControlTab,
-        GraphicsTab   ///< 安卓专属：图形层（渲染层 / 画面优化 / 图形层包）
+        GeneralTab = 0,   ///< 启动器 > 常规
+        InterfaceTab,     ///< 启动器 > 样式（界面设置）
+        ControlTab,       ///< 启动器 > 操作设置（仅手机 / 平板）
+        KeyBindTab,       ///< 启动器 > 按键绑定
+        AdvancedTab,      ///< 启动器 > 高级（仅 Java 版）
+        GameTab,          ///< 游戏 > 全局游戏（基岩版为基岩游戏设置）
+        RustTab,          ///< 游戏 > Rust 版（Rust 模式下占据全局游戏位置）
+        InstanceTab,      ///< 游戏 > 实例（仅 Java 版）
+        JavaTab,          ///< 游戏 > Java（仅 Java 版）
+        GraphicsTab,      ///< 游戏 > 图形层（仅安卓 Java 版）
+        AiAssistantTab,   ///< AI > 常规
+        AiProviderTab,    ///< AI > 服务商
+        AiMcpTab,         ///< AI > MCP
+        ProjectionEditorTab, ///< 更多 > 投影编辑器（仅 Java 版）
+        SystemInfoTab,    ///< 更多 > 系统信息
+        AboutTab          ///< 更多 > 关于
     };
 
     void retranslateUi();
@@ -113,13 +146,14 @@ public:
     /** 页签对应的顶栏标题（随 Java / 基岩版模式自动取对应页面） */
     QString tabTitle(int index) const;
     /**
-     * @brief 设置子导航里「插件管理」的序号
+     * @brief 设置子导航里「插件」的序号
      *
-     * 插件管理是独立整页（插件页），不放进本页内容堆栈；在侧边栏里排在所有
-     * 设置子项之后，所以序号正好等于设置内容页数量。
+     * 插件页是独立整页，不放进本页内容堆栈；子导航里的插件入口虽然排在
+     * 「启动器」分组里，但它的序号仍取设置内容页数量，主窗口按这个序号
+     * 转到插件整页。
      */
     int pluginManageTabIndex() const;
-    /** 该设置子导航序号是否就是「插件管理」 */
+    /** 该设置子导航序号是否就是「插件」整页 */
     bool isPluginManageTab(int index) const;
 
     /**
@@ -176,6 +210,8 @@ private:
     void initRightContent();
     void rebuildEditionStack();
     void updateGameSettingsForEdition();
+    /** 按当前子页的高度重排整张设置页（外层滚动区据此更新可滚范围，矮页不再留空白） */
+    void refreshContentHeight();
     // 切换设置子页时重置外层滚动区域到顶部
     void resetSettingsScroll();
     
@@ -191,6 +227,10 @@ private:
     void initKeyBindSettings();
     void initSystemInfoSettings();
     void initAiAssistantSettings();
+    /** AI > 服务商：只放服务商配置面板 */
+    void initAiProviderSettings();
+    /** AI > MCP：本地 MCP 服务器、浏览器扩展与各 AI 客户端插件 */
+    void initAiMcpSettings();
     /** 重新扫描本机 DSH 配置，刷新「DSH 插件」卡片的下拉和状态 */
     void refreshDshPluginCard();
     /** 按当前选中的 DSH 配置更新「DSH 插件」卡片的状态文字与按钮 */
@@ -278,6 +318,8 @@ private:
     QFrame *m_rightFrame;
     
     QStackedWidget *m_contentStack;
+    /** 内容堆栈外面的那层容器：尺寸只跟当前子页走（见 SettingsContentHost） */
+    SettingsContentHost *m_contentHost = nullptr;
     QWidget *m_generalSettings;
     QWidget *m_interfaceSettings;
     QWidget *m_globalGameSettings;
@@ -289,6 +331,10 @@ private:
     QWidget *m_keyBindSettings;
     QWidget *m_systemInfoSettings;
     QWidget *m_aiAssistantSettings;
+    /** AI > 服务商（服务商配置面板） */
+    QWidget *m_aiProviderSettings = nullptr;
+    /** AI > MCP（MCP 服务器、浏览器扩展、DSH / ZCode 插件） */
+    QWidget *m_aiMcpSettings = nullptr;
     QWidget *m_aboutSettings;
     QWidget *m_projectionEditorSettings = nullptr;
     QWidget *m_controlSettings = nullptr;

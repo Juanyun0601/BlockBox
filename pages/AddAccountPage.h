@@ -22,6 +22,7 @@ class QResizeEvent;
 class QScrollArea;
 class QShowEvent;
 class QTabWidget;
+class WebLoginWindow;
 
 class AddAccountPage : public QWidget
 {
@@ -97,6 +98,7 @@ private:
     QWidget *m_featureChipBar = nullptr;
     // 微软正版 - Rust 版（Horizon 设备码）
     QLabel *m_rustCodeLabel = nullptr;
+    WebLoginWindow *m_rustLoginWindow = nullptr;
     bool m_rustMode = false;
     // 第三方
     QComboBox *m_serverCombo = nullptr;

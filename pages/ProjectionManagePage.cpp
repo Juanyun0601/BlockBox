@@ -1,4 +1,5 @@
 #include "ProjectionManagePage.h"
+#include "components/CardHoverReveal.h"
 #include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
 #include "utils/LocalCategoryManager.h"
@@ -808,6 +809,7 @@ QWidget *ProjectionManagePage::createListCard(const QFileInfo &fi, int row)
 
     if (m_cardGridLayout)
         m_cardGridLayout->addWidget(card, row, 0, 1, 1);
+    CardHoverReveal::attach(card);
     createSelectionOverlay(card);
     return card;
 }

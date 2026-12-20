@@ -93,6 +93,7 @@ SOURCES += \
     components/EditionSwitchDialog.cpp \
     components/UpdateProgressButton.cpp \
     components/CardActionBar.cpp \
+    components/CardHoverReveal.cpp \
     components/TaskBar.cpp \
     components/SideBar.cpp \
     components/SystemTray.cpp \
@@ -105,13 +106,19 @@ components/CustomCheckBox.cpp \
     components/ShareToFriendDialog.cpp \
     components/ForumClaimDialog.cpp \
     components/ForumProfileEditDialog.cpp \
+    components/ForumResourceVersionDialog.cpp \
     components/ThreadTipDialog.cpp \
     components/CreateGroupDialog.cpp \
     components/ChatForwardDialog.cpp \
     components/MedalShareDialog.cpp \
     components/ChatBookmarkDialog.cpp \
     components/ChatSettingsDialog.cpp \
+    components/GroupAnnouncementDialog.cpp \
      components/DownloadTaskCard.cpp \
+     components/EmbeddedBrowserWidget.cpp \
+     components/WebLoginWindow.cpp \
+     components/WebPageWindow.cpp \
+     components/HorizonWebTranslate.cpp \
      components/TaskProgressWidgets.cpp \
 components/ProgressWidget.cpp \
 components/ProgressDialog.cpp \
@@ -136,6 +143,7 @@ components/ProgressDialog.cpp \
       components/ScreenshotViewer.cpp \
       components/NotificationCard.cpp \
      components/NotificationManager.cpp \
+     components/SurveyPopup.cpp \
     components/ServerDownloadDialog.cpp \
      components/NotificationHistoryDialog.cpp \
      components/FileOpStepsDialog.cpp \
@@ -199,6 +207,9 @@ components/ProjectionBuildGuideDialog.cpp \
      components/InstanceSelectDialog.cpp \
      pages/RustEditionPage.cpp \
      pages/RustInstanceSelectPage.cpp \
+     pages/RustInstanceWorkspacePage.cpp \
+     pages/RustInstanceContentPage.cpp \
+     pages/RustInstanceLogPage.cpp \
      pages/RustResourcesPage.cpp \
      utils/GameEdition.cpp \
      utils/horizon/HorizonPaths.cpp \
@@ -296,6 +307,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/trust/LogSanitizer.cpp \
     utils/news/NewsFeed.cpp \
     utils/news/AnnouncementFeed.cpp \
+    utils/SurveyService.cpp \
     utils/RuntimeArchive.cpp \
     utils/RuntimeDependencyManager.cpp \
     utils/HarmonyBridge.cpp \
@@ -478,6 +490,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/Schematic/ChestModel.cpp \
     utils/Schematic/RedenSchematicApi.cpp \
     utils/Schematic/BuildSchematicsApi.cpp \
+    utils/Schematic/ProjectionPreviewCache.cpp \
     utils/CommandAssistant/CommandDatabase.cpp \
     utils/CommandAssistant/CommandTranslator.cpp \
     utils/CommandAssistant/CommandCompleter.cpp \
@@ -582,6 +595,7 @@ HEADERS += \
     components/EditionSwitchDialog.h \
     components/UpdateProgressButton.h \
     components/CardActionBar.h \
+    components/CardHoverReveal.h \
     components/TaskBar.h \
     components/SideBar.h \
     components/SystemTray.h \
@@ -594,13 +608,19 @@ components/CustomCheckBox.h \
     components/ShareToFriendDialog.h \
     components/ForumClaimDialog.h \
     components/ForumProfileEditDialog.h \
+    components/ForumResourceVersionDialog.h \
     components/ThreadTipDialog.h \
     components/CreateGroupDialog.h \
     components/ChatForwardDialog.h \
     components/ChatBookmarkDialog.h \
     components/ChatSettingsDialog.h \
+    components/GroupAnnouncementDialog.h \
     components/MedalShareDialog.h \
      components/DownloadTaskCard.h \
+     components/EmbeddedBrowserWidget.h \
+     components/WebLoginWindow.h \
+     components/WebPageWindow.h \
+     components/HorizonWebTranslate.h \
      components/TaskProgressWidgets.h \
 components/ProgressWidget.h \
 components/ProgressDialog.h \
@@ -625,6 +645,7 @@ components/ProgressDialog.h \
       components/ScreenshotViewer.h \
        components/NotificationCard.h \
      components/NotificationManager.h \
+     components/SurveyPopup.h \
     components/ServerDownloadDialog.h \
      components/NotificationHistoryDialog.h \
      components/FileOpStepsDialog.h \
@@ -688,6 +709,9 @@ components/ProjectionBuildGuideDialog.h \
          components/InstanceSelectDialog.h \
          pages/RustEditionPage.h \
          pages/RustInstanceSelectPage.h \
+         pages/RustInstanceWorkspacePage.h \
+         pages/RustInstanceContentPage.h \
+         pages/RustInstanceLogPage.h \
          pages/RustResourcesPage.h \
          utils/GameEdition.h \
          utils/horizon/HorizonPaths.h \
@@ -754,6 +778,7 @@ components/ProjectionBuildGuideDialog.h \
     utils/trust/BuildChannel.h \
     utils/news/NewsFeed.h \
     utils/news/AnnouncementFeed.h \
+    utils/SurveyService.h \
     utils/RuntimeArchive.h \
     utils/RuntimeDependencyManager.h \
     utils/HarmonyBridge.h \
@@ -959,6 +984,7 @@ pages/ProjectionManagePage.h \
     utils/Schematic/ChestModel.h \
     utils/Schematic/RedenSchematicApi.h \
     utils/Schematic/BuildSchematicsApi.h \
+    utils/Schematic/ProjectionPreviewCache.h \
     utils/Saves/LevelDatEditor.h \
     utils/ServersDatIO.h \
     utils/McServerPinger.h \
@@ -1093,6 +1119,20 @@ win32: target.path = $$(APPDATA)/$${TARGET}/bin
 # Include styles directory
 INCLUDEPATH += $$PWD/styles
 
+# 内嵌登录页：Windows 走系统自带的 WebView2（头文件与 WebView2Loader.dll 见 third_party/webview2）
+win32: INCLUDEPATH += $$PWD/third_party/webview2/include
+win32 {
+    # 把对应架构的 WebView2Loader.dll 放到编译产物旁边；打包脚本也会再拷一次进绿色版
+    contains(QT_ARCH, arm64)|contains(QT_ARCH, aarch64) {
+        WEBVIEW2_LOADER = $$PWD/third_party/webview2/arm64/WebView2Loader.dll
+    } else {
+        WEBVIEW2_LOADER = $$PWD/third_party/webview2/x64/WebView2Loader.dll
+    }
+    CONFIG(debug, debug|release): WEBVIEW2_TARGET_DIR = $$OUT_PWD/debug
+    else: WEBVIEW2_TARGET_DIR = $$OUT_PWD/release
+    QMAKE_POST_LINK += $$QMAKE_COPY $$shell_path($$WEBVIEW2_LOADER) $$shell_path($$WEBVIEW2_TARGET_DIR/WebView2Loader.dll) $$escape_expand(\n\t)
+}
+
 # Translation files
 TRANSLATIONS += \
     translations/BlockBox_en.ts \
@@ -1224,7 +1264,19 @@ android: {
         libng_gl4es.so \
         libgl4es_114.so \
         libshaderconv.so \
-        libopenal.so
+        libopenal.so \
+        libSDL3.so \
+        libc++_shared.so \
+        libfreetype.so \
+        libshaderc.so \
+        libjnidispatch.so \
+        liblwjgl.so \
+        liblwjgl_opengl.so \
+        liblwjgl_stb.so \
+        liblwjgl_tinyfd.so \
+        liblwjgl_vma.so \
+        liblwjgl_nanovg.so \
+        liblwjgl_spng.so
     # 注意：libSDL3.so 和 liblwjgl*.so 不能放进 ANDROID_EXTRA_LIBS。
     # androiddeployqt 会把它们写进 libs.xml，Qt 启动时立刻 System.loadLibrary 一遍，
     # 而 libSDL3.so 的 JNI_OnLoad 会去查 org.libsdl.app.SDLActivity（我们没有这个类），
@@ -1452,6 +1504,8 @@ SOURCES += \
 HEADERS += \
     utils/Saves/DataPackManager.h \
     components/DataPackManagerDialog.h
+
+
 
 
 

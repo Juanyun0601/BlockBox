@@ -16,6 +16,7 @@
 #include <QJsonParseError>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSettings>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -89,6 +90,7 @@ ForumGroupInfo ForumChatService::parseGroup(const QJsonObject &object)
     group.avatar = object.value(QStringLiteral("avatar")).toString();
     group.ownerId = object.value(QStringLiteral("owner_id")).toInt();
     group.official = object.value(QStringLiteral("official")).toBool();
+    group.announcement = object.value(QStringLiteral("announcement")).toString();
     group.memberCount = object.value(QStringLiteral("member_count")).toInt();
     group.unread = object.value(QStringLiteral("unread")).toInt();
     const QJsonObject last = object.value(QStringLiteral("last_message")).toObject();
@@ -326,6 +328,23 @@ void ForumChatService::uploadGroupIcon(const QString &filePath,
         return;
     }
     uploadImage(data, mime, std::move(onOk), std::move(onFail));
+}
+
+void ForumChatService::updateGroupAnnouncement(int groupId, const QString &announcement,
+                                               std::function<void(const ForumGroupInfo &)> onOk,
+                                               FailHandler onFail)
+{
+    QJsonObject body;
+    // 空串也要传：服务端据此把公告清掉
+    body.insert(QStringLiteral("announcement"), announcement);
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("PATCH"), QStringLiteral("/api/groups/%1").arg(groupId), body,
+        [this, onOk](const QJsonObject &root) {
+            const ForumGroupInfo group = parseGroup(root.value(QStringLiteral("group")).toObject());
+            if (onOk)
+                onOk(group);
+        },
+        std::move(onFail));
 }
 
 void ForumChatService::inviteGroupMembers(int groupId, const QVector<int> &memberIds,
@@ -941,4 +960,186 @@ void ForumChatService::poll(int peerId, int groupId, int afterId, int groupAfter
                 onOk(result);
         },
         std::move(onFail));
+}
+
+// ────────────────────────────────────────────────────────────── 免登录客服
+
+namespace {
+constexpr auto kGuestSupportTokenKey = "forum/guestSupportToken";
+constexpr auto kGuestSupportBaseUrlKey = "forum/guestSupportBaseUrl";
+} // namespace
+
+QString ForumChatService::guestSupportToken()
+{
+    const QString base = ForumAccountService::instance()->baseUrl();
+    if (m_guestSupportBaseUrl != base)
+    {
+        // 换了论坛地址就当没存过：旧口令是上一个站点发的，不能拿去开新站点的会话
+        m_guestSupportBaseUrl = base;
+        QSettings settings(QStringLiteral("BlockBox"), QStringLiteral("BlockBox"));
+        const QString savedBase =
+            settings.value(QString::fromLatin1(kGuestSupportBaseUrlKey)).toString();
+        m_guestSupportToken = savedBase == base
+                                  ? settings.value(QString::fromLatin1(kGuestSupportTokenKey)).toString()
+                                  : QString();
+    }
+    return m_guestSupportToken;
+}
+
+void ForumChatService::setGuestSupportToken(const QString &token)
+{
+    const QString base = ForumAccountService::instance()->baseUrl();
+    m_guestSupportToken = token;
+    m_guestSupportBaseUrl = base;
+    QSettings settings(QStringLiteral("BlockBox"), QStringLiteral("BlockBox"));
+    if (token.isEmpty())
+    {
+        settings.remove(QString::fromLatin1(kGuestSupportTokenKey));
+        settings.remove(QString::fromLatin1(kGuestSupportBaseUrlKey));
+    }
+    else
+    {
+        settings.setValue(QString::fromLatin1(kGuestSupportTokenKey), token);
+        settings.setValue(QString::fromLatin1(kGuestSupportBaseUrlKey), base);
+    }
+    settings.sync();
+}
+
+void ForumChatService::ensureGuestSupportSession(std::function<void()> onOk, FailHandler onFail)
+{
+    const auto settle = [onOk, onFail](bool success, const QString &message, int status) {
+        if (success)
+        {
+            if (onOk)
+                onOk();
+        }
+        else if (onFail)
+        {
+            onFail(message, status);
+        }
+    };
+    // 已经有一次「开会话」在路上了：一起等它，避免并发拿着空口令各开一段会话
+    if (m_guestSessionBusy)
+    {
+        m_guestSessionWaiters.append(settle);
+        return;
+    }
+    m_guestSessionBusy = true;
+    m_guestSessionWaiters.append(settle);
+
+    QJsonObject body;
+    const QString token = guestSupportToken();
+    if (!token.isEmpty())
+        body.insert(QStringLiteral("token"), token);
+    ForumAccountService::instance()->sendJson(
+        QByteArrayLiteral("POST"), QStringLiteral("/api/support/guest/session"), body,
+        [this](const QJsonObject &root) {
+            const QString fresh = root.value(QStringLiteral("token")).toString();
+            m_guestSessionBusy = false;
+            const auto waiters = m_guestSessionWaiters;
+            m_guestSessionWaiters.clear();
+            if (fresh.isEmpty())
+            {
+                for (const auto &waiter : waiters)
+                    waiter(false, tr("客服会话建立失败，请稍后再试"), 0);
+                return;
+            }
+            setGuestSupportToken(fresh);
+            for (const auto &waiter : waiters)
+                waiter(true, QString(), 200);
+        },
+        [this](const QString &message, int status) {
+            m_guestSessionBusy = false;
+            const auto waiters = m_guestSessionWaiters;
+            m_guestSessionWaiters.clear();
+            for (const auto &waiter : waiters)
+                waiter(false, message, status);
+        });
+}
+
+void ForumChatService::fetchGuestSupportInternal(
+    int afterId, int beforeId, std::function<void(const ForumGuestSupportHistory &)> onOk,
+    FailHandler onFail, bool retried)
+{
+    const auto runFetch = [this, afterId, beforeId, onOk, onFail, retried]() {
+        QJsonObject body;
+        body.insert(QStringLiteral("token"), guestSupportToken());
+        if (afterId > 0)
+            body.insert(QStringLiteral("after_id"), afterId);
+        if (beforeId > 0)
+            body.insert(QStringLiteral("before_id"), beforeId);
+        ForumAccountService::instance()->sendJson(
+            QByteArrayLiteral("POST"), QStringLiteral("/api/support/guest/poll"), body,
+            [this, onOk](const QJsonObject &root) {
+                ForumGuestSupportHistory history;
+                history.support = parsePeer(root.value(QStringLiteral("support")).toObject());
+                const QJsonArray messages = root.value(QStringLiteral("messages")).toArray();
+                for (const QJsonValue &value : messages)
+                    history.messages.append(parseMessage(value.toObject()));
+                history.hasMore = root.value(QStringLiteral("has_more")).toBool();
+                if (onOk)
+                    onOk(history);
+            },
+            [this, afterId, beforeId, onOk, onFail, retried](const QString &message, int status) {
+                // 口令失效（例如论坛数据被清过 / 换了站点）：重开一段免登录会话再拉一次
+                if (!retried && (status == 401 || status == 404))
+                {
+                    setGuestSupportToken(QString());
+                    fetchGuestSupportInternal(afterId, beforeId, onOk, onFail, true);
+                    return;
+                }
+                if (onFail)
+                    onFail(message, status);
+            });
+    };
+    if (guestSupportToken().isEmpty())
+        ensureGuestSupportSession(runFetch, onFail);
+    else
+        runFetch();
+}
+
+void ForumChatService::fetchGuestSupport(
+    int afterId, int beforeId, std::function<void(const ForumGuestSupportHistory &)> onOk,
+    FailHandler onFail)
+{
+    fetchGuestSupportInternal(afterId, beforeId, std::move(onOk), std::move(onFail), false);
+}
+
+void ForumChatService::sendGuestSupportInternal(
+    const QString &body, std::function<void(const ForumChatMessage &)> onOk, FailHandler onFail,
+    bool retried)
+{
+    const auto runSend = [this, body, onOk, onFail, retried]() {
+        QJsonObject payload;
+        payload.insert(QStringLiteral("token"), guestSupportToken());
+        payload.insert(QStringLiteral("body"), body);
+        ForumAccountService::instance()->sendJson(
+            QByteArrayLiteral("POST"), QStringLiteral("/api/support/guest/messages"), payload,
+            [this, onOk](const QJsonObject &root) {
+                const ForumChatMessage message =
+                    parseMessage(root.value(QStringLiteral("message")).toObject());
+                if (onOk)
+                    onOk(message);
+            },
+            [this, body, onOk, onFail, retried](const QString &message, int status) {
+                if (!retried && (status == 401 || status == 404))
+                {
+                    setGuestSupportToken(QString());
+                    sendGuestSupportInternal(body, onOk, onFail, true);
+                    return;
+                }
+                if (onFail)
+                    onFail(message, status);
+            });
+    };
+    if (guestSupportToken().isEmpty())
+        ensureGuestSupportSession(runSend, onFail);
+    else
+        runSend();
+}
+
+void ForumChatService::sendGuestSupportMessage(
+    const QString &body, std::function<void(const ForumChatMessage &)> onOk, FailHandler onFail)
+{
+    sendGuestSupportInternal(body, std::move(onOk), std::move(onFail), false);
 }

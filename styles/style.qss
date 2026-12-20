@@ -262,14 +262,14 @@ QWidget#editionCard[edition="bedrock"]:hover {
 }
 
 QWidget#editionCard[edition="rust"] {
-    border-color: rgba(234, 88, 12, 0.42);
+    border-color: rgba(168, 85, 247, 0.42);
 }
 
 QWidget#editionCard[edition="rust"]:hover {
-    border-color: rgba(234, 88, 12, 0.6);
+    border-color: rgba(168, 85, 247, 0.6);
 }
 
-/* 版本入口光晕层（Java 翠绿 / 基岩青 / Rust 锈橙） */
+/* 版本入口光晕层（Java 翠绿 / 基岩青 / Rust 紫） */
 QLabel#editionGlowJava {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 rgba(16, 185, 129, 0.16),
@@ -286,8 +286,8 @@ QLabel#editionGlowBedrock {
 
 QLabel#editionGlowRust {
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 rgba(234, 88, 12, 0.16),
-        stop:1 rgba(234, 88, 12, 0.02));
+        stop:0 rgba(168, 85, 247, 0.16),
+        stop:1 rgba(168, 85, 247, 0.02));
     border-radius: 12px;
 }
 
@@ -309,7 +309,7 @@ QLabel#editionRustText {
     background-color: transparent;
     font-size: 13px;
     font-weight: 600;
-    color: #C2410C;
+    color: #7E22CE;
 }
 
 QWidget#editionTextWrap {
@@ -329,8 +329,8 @@ QLabel#editionDot[edition="bedrock"] {
 }
 
 QLabel#editionDot[edition="rust"] {
-    background-color: #EA580C;
-    border: 2px solid rgba(234, 88, 12, 0.24);
+    background-color: #A855F7;
+    border: 2px solid rgba(168, 85, 247, 0.24);
 }
 
 /* 顶栏游戏卡片 �?玻璃态近�?*/
@@ -4317,6 +4317,26 @@ QPushButton#contentFilterBtn[active="true"]:hover {
     background-color: @PRIMARY_RGBA_20@;
 }
 
+/* Java 版地图页的 MinecraftMaps 入口 */
+QPushButton#minecraftMapsEntryBtn {
+    background-color: @PRIMARY_RGBA_12@;
+    border: 1px solid @PRIMARY@;
+    border-radius: 10px;
+    padding: 0 14px;
+    color: @ACCENT_TEXT@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QPushButton#minecraftMapsEntryBtn:hover {
+    background-color: @PRIMARY_RGBA_20@;
+}
+
+QPushButton#minecraftMapsEntryBtn:pressed {
+    background-color: @PRIMARY_PRESSED@;
+    color: @TEXT_ON_PRIMARY@;
+}
+
 /* 分类筛选弹窗（在线资源下载页） */
 QLabel#categoryFilterColumnTitle {
     background-color: transparent;
@@ -4357,6 +4377,51 @@ QPushButton#modCardActionBtn:hover {
 
 QPushButton#modCardActionBtn:pressed {
     background-color: @BG_PRESSED@;
+}
+
+/* ── 在线投影列表卡片：更大预览图、来源徽标与一行信息 ── */
+QLabel#modCardIcon[projectionIcon="true"] {
+    border-radius: 14px;
+    font-size: 22px;
+}
+
+QLabel#modCardName[projectionTitle="true"] {
+    font-size: 14px;
+}
+
+QLabel#projectionCardMeta {
+    background-color: transparent;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+    border: none;
+    padding: 0;
+}
+
+QLabel#modChip[chipTone="warning"] {
+    background-color: @WARNING_BG@;
+    color: @WARNING_TEXT@;
+}
+
+QLabel#modChip[chipTone="info"] {
+    background-color: @INFO_BG@;
+    color: @INFO@;
+}
+
+QLabel#modChip[chipTone="neutral"] {
+    background-color: @BG_TRACK@;
+    color: @TEXT_SECONDARY@;
+}
+
+QPushButton#modCardActionBtn[primaryAction="true"] {
+    background-color: @PRIMARY_BG@;
+}
+
+QPushButton#modCardActionBtn[primaryAction="true"]:hover {
+    background-color: @PRIMARY_RGBA_20@;
+}
+
+QPushButton#modCardActionBtn[primaryAction="true"]:pressed {
+    background-color: @PRIMARY_RGBA_38@;
 }
 
 /* ============================================================
@@ -8122,6 +8187,13 @@ QListWidget#instanceListWidget::item:selected {
     color: @TEXT_ACCENT@;
 }
 
+/* 批量管理：选中态用卡片边框表示，列表项本身不再铺色 */
+QListWidget#instanceListWidget[batchMode="true"]::item:selected,
+QListWidget#instanceListWidget[batchMode="true"]::item:hover {
+    background-color: transparent;
+    color: @TEXT_PRIMARY@;
+}
+
 /* 实例文件夹导航按�?*/
 QPushButton#instanceFolderNavBtn {
     background-color: transparent;
@@ -8143,6 +8215,146 @@ QPushButton#instanceFolderNavBtn:checked {
     color: @ACCENT_TEXT@;
     font-weight: 600;
 }
+
+/* 实例管理页：升级 / 复制 / 备份时的顶部任务条 */
+QWidget#instanceTaskBanner {
+    background-color: @PRIMARY_BG@;
+    border: 1px solid @PRIMARY_RGBA_38@;
+    border-radius: 8px;
+}
+
+QLabel#instanceTaskLabel {
+    background-color: transparent;
+    border: none;
+    color: @ACCENT_TEXT@;
+    font-size: 12px;
+}
+
+/* 实例管理页：批量操作条 */
+QWidget#instanceBatchBar {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 10px;
+}
+
+QLabel#instanceBatchLabel {
+    background-color: transparent;
+    border: none;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QPushButton#instanceBatchBtn {
+    background-color: @BG_HOVER@;
+    border: 1px solid @BORDER@;
+    border-radius: 8px;
+    padding: 6px 12px;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+}
+
+QPushButton#instanceBatchBtn:hover {
+    background-color: @BG_HOVER@;
+    border: 1px solid @PRIMARY_RGBA_38@;
+    color: @TEXT_PRIMARY@;
+}
+
+QPushButton#instanceBatchBtn:pressed {
+    background-color: @PRIMARY_RGBA_12@;
+    color: @ACCENT_TEXT@;
+}
+
+QPushButton#instanceBatchBtn:disabled {
+    color: @TEXT_TERTIARY@;
+    border: 1px solid @BORDER_LIGHT@;
+}
+
+/* ===== Rust 版实例工作区（子导航 + 概览 + 资源管理）===== */
+QLabel#rustSideInstanceName {
+    background-color: transparent;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 600;
+    border: none;
+    padding: 0px 10px 8px 10px;
+}
+
+QLabel#rustHeaderState {
+    background-color: transparent;
+    font-size: 12px;
+    border: none;
+}
+
+QWidget#rustOverviewCard {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+
+QLabel#rustStatTitle {
+    background-color: transparent;
+    color: @TEXT_TERTIARY@;
+    font-size: 11px;
+    border: none;
+}
+
+QLabel#rustStatValue {
+    background-color: transparent;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 500;
+    border: none;
+}
+
+QWidget#rustContentRow {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid @BORDER_LIGHT@;
+}
+
+QLabel#rustContentName {
+    background-color: transparent;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 600;
+    border: none;
+}
+
+QLabel#rustContentMeta {
+    background-color: transparent;
+    color: @TEXT_TERTIARY@;
+    font-size: 11px;
+    border: none;
+}
+
+QLabel#rustEmptyHint {
+    background-color: transparent;
+    color: @TEXT_TERTIARY@;
+    font-size: 12px;
+    border: none;
+    padding: 24px;
+}
+
+QPushButton#rustRowBtn {
+    background-color: transparent;
+    border: 1px solid @BORDER@;
+    border-radius: 6px;
+    padding: 4px 10px;
+    color: @TEXT_SECONDARY@;
+    font-size: 11px;
+}
+
+QPushButton#rustRowBtn:hover {
+    border: 1px solid @PRIMARY_RGBA_38@;
+    color: @TEXT_PRIMARY@;
+}
+
+QPushButton#rustRowBtn:pressed {
+    background-color: @PRIMARY_RGBA_12@;
+    color: @ACCENT_TEXT@;
+}
+
 
 /* 主页信息容器 */
 QWidget#homeInfoContainer {
@@ -12005,7 +12217,10 @@ QWidget#settingsGameContent,
 QWidget#settingsInstanceContent,
 QWidget#settingsJavaContent,
 QWidget#settingsAdvancedContent,
-QWidget#settingsKeyBindContent {
+QWidget#settingsKeyBindContent,
+QWidget#settingsAiAssistantContent,
+QWidget#settingsAiProviderContent,
+QWidget#settingsAiMcpContent {
     background-color: transparent;
     border: none;
 }
@@ -12609,13 +12824,6 @@ QListWidget#loaderListWidget::item:selected {
     color: @TEXT_PRIMARY@;
 }
 
-QLabel#loaderMessageLabel {
-    font-size: 13px;
-    color: @TEXT_TERTIARY@;
-    background-color: transparent;
-    padding: 4px 0;
-}
-
 QWidget#selectedLoaderCard {
     background-color: @BG_CARD@;
     border: 2px solid @PRIMARY@;
@@ -13058,7 +13266,22 @@ QPushButton#refreshBtn:hover {
 }
 
 /* ===== Section 46: MicrosoftLoginDialog 微软登录对话�?===== */
-QLabel#loginStatusLabel {
+/* 顶部：微软图标 + 标题 + 状态 */
+QLabel#loginHeaderIconTile {
+    background-color: rgba(0, 164, 239, 0.12);
+    border: 1px solid rgba(0, 164, 239, 0.28);
+    border-radius: 12px;
+}
+
+QLabel#loginHeaderTitle {
+    font-size: 17px;
+    font-weight: 700;
+    color: @TEXT_PRIMARY@;
+    background: transparent;
+}
+
+QLabel#loginStatusLabel,
+QLabel#loginHeaderSubtitle {
     font-size: 12px;
     color: @TEXT_SECONDARY@;
     background: transparent;
@@ -13076,19 +13299,126 @@ QProgressBar#loginProgressBar::chunk {
     border-radius: 999px;
 }
 
-QPushButton#openBrowserButton {
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 @PRIMARY@, stop:1 @PRIMARY_RGBA_102@);
-    color: @TEXT_ON_PRIMARY@;
-    border: none;
+/* 验证码卡片：小标题 + 大号验证码 + 复制按钮同一行 */
+QWidget#loginCodeCard {
+    background-color: @BG_MUTED@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+
+QLabel#loginCodeCaption {
+    font-size: 12px;
+    color: @TEXT_TERTIARY@;
+    background: transparent;
+}
+
+QLabel#loginCodeValue {
+    font-family: Consolas, Monaco, "Courier New", monospace;
+    font-size: 24px;
+    font-weight: 700;
+    color: @TEXT_PRIMARY@;
+    letter-spacing: 2px;
+    background: transparent;
+}
+
+QPushButton#loginCopyBtn {
+    background-color: @PRIMARY_BG_SOFT@;
+    color: @ACCENT_TEXT@;
+    border: 1px solid @PRIMARY_RGBA_38@;
     border-radius: 8px;
+    padding: 7px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    min-width: 0px;
+}
+QPushButton#loginCopyBtn:hover {
+    background-color: @PRIMARY_RGBA_20@;
+    border-color: @PRIMARY@;
+}
+QPushButton#loginCopyBtn:pressed {
+    background-color: @PRIMARY_BG_SOFT@;
+}
+
+/* 内嵌登录页容器：微软白底页面外留一圈卡片边框，深色主题也不突兀 */
+QFrame#loginBrowserCard {
+    background-color: @BG_BASE@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+
+QLabel#loginFooterHint {
+    font-size: 12px;
+    color: @TEXT_TERTIARY@;
+    background: transparent;
+}
+
+QPushButton#loginSecondaryBtn {
+    background-color: @BG_CARD@;
+    color: @TEXT_PRIMARY@;
+    border: 1px solid @BORDER@;
+    border-radius: 10px;
     padding: 8px 16px;
+    font-size: 13px;
     font-weight: 500;
+    min-width: 0px;
 }
-QPushButton#openBrowserButton:hover {
-    margin-top: -1px;
+QPushButton#loginSecondaryBtn:hover {
+    background-color: @BG_HOVER@;
+    border-color: @BORDER_STRONG@;
 }
-QPushButton#openBrowserButton:pressed {
-    margin-top: 0px;
+QPushButton#loginSecondaryBtn:pressed {
+    background-color: @BG_PRESSED@;
+}
+
+/* ===== Section 46b: WebPageWindow 内置网页窗口 ===== */
+QLabel#webPageHeaderIconTile {
+    background-color: @PRIMARY_RGBA_12@;
+    border: 1px solid @PRIMARY_RGBA_30@;
+    border-radius: 12px;
+}
+
+QLabel#webPageHeaderTitle {
+    font-size: 17px;
+    font-weight: 700;
+    color: @TEXT_PRIMARY@;
+    background: transparent;
+}
+
+QLabel#webPageHeaderSubtitle,
+QLabel#webPageFooterHint {
+    font-size: 12px;
+    color: @TEXT_SECONDARY@;
+    background: transparent;
+}
+
+/* 网页里点下载后，底部提示变成醒目的「正在下载…」 */
+QLabel#webPageFooterHint[busy="true"] {
+    color: @PRIMARY@;
+    font-weight: 600;
+}
+
+QFrame#webPageBrowserCard {
+    background-color: @BG_BASE@;
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+
+QPushButton#webPageSecondaryBtn {
+    background-color: @BG_CARD@;
+    color: @TEXT_PRIMARY@;
+    border: 1px solid @BORDER@;
+    border-radius: 10px;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    min-width: 0px;
+}
+QPushButton#webPageSecondaryBtn:hover {
+    background-color: @BG_HOVER@;
+    border-color: @BORDER_STRONG@;
+}
+QPushButton#webPageSecondaryBtn:pressed {
+    background-color: @BG_PRESSED@;
 }
 
 /* ===== Section 47: ShaderPackSettingsPage 光影包设置页 =====
@@ -17993,6 +18323,40 @@ QWidget#forumChatHead QPushButton#forumGhostButton:hover {
 
 QWidget#forumChatHead QPushButton#forumGhostButton:pressed {
     background-color: @PRIMARY_RGBA_26@;
+}
+
+/* 群公告横条：贴在会话头下面的一条浅色提示，点开看全文（群主点开就能改） */
+QFrame#forumChatAnnouncement {
+    background-color: @PRIMARY_RGBA_8@;
+    border: 1px solid @PRIMARY_RGBA_20@;
+    border-radius: 10px;
+}
+
+QFrame#forumChatAnnouncement:hover {
+    background-color: @PRIMARY_RGBA_16@;
+    border-color: @PRIMARY_RGBA_38@;
+}
+
+QLabel#forumChatAnnouncementTag {
+    background-color: @PRIMARY_RGBA_20@;
+    border-radius: 6px;
+    color: @ACCENT_TEXT@;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 7px;
+}
+
+QLabel#forumChatAnnouncementText {
+    background: transparent;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+}
+
+QLabel#forumChatAnnouncementHint {
+    background: transparent;
+    color: @ACCENT_TEXT_LIGHT@;
+    font-size: 11px;
+    font-weight: 600;
 }
 
 /* 消息滚动区：跟随页面，滚动条收细 */

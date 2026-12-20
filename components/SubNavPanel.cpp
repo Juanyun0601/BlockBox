@@ -366,6 +366,9 @@ void SubNavPanel::showForParent(int parentIndex, bool selectFirst)
 
     m_currentParentIndex = parentIndex;
     int childGlobalIndex = 0;
+    // 独立整页（插件页）不占设置内容堆栈的序号，等普通子项数完后统一给它们
+    // 分配「设置内容页总数」这个序号，主窗口据此转到对应整页。
+    QList<QPushButton *> separatePageButtons;
 
     for (const NavItem &section : parent.children)
     {
@@ -385,7 +388,8 @@ void SubNavPanel::showForParent(int parentIndex, bool selectFirst)
                 button->setFixedHeight(40);
                 button->setCheckable(true);
                 button->setProperty("parentIndex", parentIndex);
-                button->setProperty("childIndex", childGlobalIndex);
+                button->setProperty("childIndex",
+                                    child.opensSeparatePage ? -1 : childGlobalIndex);
                 button->setProperty("iconPath", child.iconPath);
                 button->setProperty("iconIsSvg", child.iconIsSvg);
                 button->setIconSize(QSize(18, 18));
@@ -406,7 +410,10 @@ void SubNavPanel::showForParent(int parentIndex, bool selectFirst)
 
                 m_buttons.append(button);
                 m_contentLayout->addWidget(button);
-                childGlobalIndex++;
+                if (child.opensSeparatePage)
+                    separatePageButtons.append(button);
+                else
+                    childGlobalIndex++;
             }
         }
         else
@@ -417,7 +424,8 @@ void SubNavPanel::showForParent(int parentIndex, bool selectFirst)
             button->setFixedHeight(40);
             button->setCheckable(true);
             button->setProperty("parentIndex", parentIndex);
-            button->setProperty("childIndex", childGlobalIndex);
+            button->setProperty("childIndex",
+                                section.opensSeparatePage ? -1 : childGlobalIndex);
             button->setProperty("iconPath", section.iconPath);
             button->setProperty("iconIsSvg", section.iconIsSvg);
             button->setIconSize(QSize(18, 18));
@@ -438,9 +446,16 @@ void SubNavPanel::showForParent(int parentIndex, bool selectFirst)
 
             m_buttons.append(button);
             m_contentLayout->addWidget(button);
-            childGlobalIndex++;
+            if (section.opensSeparatePage)
+                separatePageButtons.append(button);
+            else
+                childGlobalIndex++;
         }
     }
+
+    // 独立整页入口：序号等于设置内容页数量（例如插件页）
+    for (QPushButton *button : separatePageButtons)
+        button->setProperty("childIndex", childGlobalIndex);
 
     // Add spacer at bottom
     m_contentLayout->addStretch();

@@ -1,0 +1,13 @@
+{
+    "activeInstanceId": "inst_1797601523335_4682",
+    "instances": [
+        {
+            "createdAt": "2026-12-18T21:45:23",
+            "dataDir": "D:/BlockBox/C-BlockBox/.tmp_rust_startup_probe/BedrockData/instances/inst_1797601523335_4682",
+            "id": "inst_1797601523335_4682",
+            "lastPlayed": "",
+            "name": "默认实例",
+            "version": ""
+        }
+    ]
+}

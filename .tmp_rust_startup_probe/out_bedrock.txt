@@ -1,0 +1,4 @@
+edition(property)=bedrock
+topbar label text=基岩版 tooltip=基岩版
+home label text=默认实例 tooltip=默认实例
+expected rust instance name=RustProbeA java instance name=JAVA-PROBE-INSTANCE

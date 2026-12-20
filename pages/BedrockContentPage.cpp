@@ -1,4 +1,5 @@
 #include "BedrockContentPage.h"
+#include "components/CardHoverReveal.h"
 
 #include "../layouts/FlowLayout.h"
 #include "../layouts/MasonryLayout.h"
@@ -687,6 +688,8 @@ void BedrockContentPage::addListCard(const ModInfo &info)
         emit contentDetailRequested(info, m_currentCategory);
     });
     mainLayout->addWidget(dlBtn);
+
+    CardHoverReveal::attach(card);
 
     card->installEventFilter(this);
     m_cardWidgets.append(card);

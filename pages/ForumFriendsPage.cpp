@@ -48,6 +48,7 @@
 #include "components/ChatForwardDialog.h"
 #include "components/ChatSettingsDialog.h"
 #include "components/ForumKit.h"
+#include "components/GroupAnnouncementDialog.h"
 #include "components/NotificationManager.h"
 #include "components/CreateGroupDialog.h"
 #include "utils/ChatBookmarkStore.h"
@@ -110,6 +111,16 @@ ForumFriendsPage::ForumFriendsPage(QWidget *parent)
 {
     buildUi();
 
+    // 页面模式跟着登录态走：没登录时整页就是官方客服的免登录会话
+    m_guestMode = !ForumAccountService::instance()->isLoggedIn();
+    // 登录 / 退出账号时马上切换模式（例如在账号页退出后回到这里，或登录完直接切回来）
+    connect(ForumAccountService::instance(), &ForumAccountService::userChanged, this,
+            [this](const ForumUser &) {
+                const bool shouldGuest = !ForumAccountService::instance()->isLoggedIn();
+                if (m_guestMode != shouldGuest)
+                    open();
+            });
+
     m_pollTimer.setInterval(4000);
     connect(&m_pollTimer, &QTimer::timeout, this, &ForumFriendsPage::pollOnce);
 
@@ -136,7 +147,7 @@ ForumFriendsPage::ForumFriendsPage(QWidget *parent)
                     button->setText(tr("%1%").arg(qRound(percent)));
             });
 
-    // 令牌失效（在别处退出登录 / 被踢）：回到未登录的空状态
+    // 令牌失效（在别处退出登录 / 被踢）：回到未登录状态，免登录客服还能继续用
     connect(ForumAccountService::instance(), &ForumAccountService::sessionExpired, this, [this]() {
         m_snapshot = {};
         m_peer = {};
@@ -147,9 +158,12 @@ ForumFriendsPage::ForumFriendsPage(QWidget *parent)
         m_groupLastMessageId = 0;
         m_activeKey.clear();
         m_unreadAnchorId = 0;
+        m_pollBusy = false;
         m_pollTimer.stop();
-        renderSide();
-        closeConversation();
+        // 不用重新登录也能找客服：直接切到官方客服的免登录会话
+        open();
+        if (isVisible())
+            m_pollTimer.start();
         setStatus(tr("登录已失效，请重新登录"), true);
     });
 
@@ -344,7 +358,15 @@ void ForumFriendsPage::buildUi()
     m_chatRemoveButton->setCursor(Qt::PointingHandCursor);
     m_chatRemoveButton->setFixedHeight(26);
     headLayout->addWidget(m_chatRemoveButton);
-    // 群聊专用：看成员 / 邀请好友 / 退出（私聊会话时隐藏）
+    // 群聊专用：群公告 / 看成员 / 邀请好友 / 退出（私聊会话时隐藏）
+    m_chatAnnouncementButton = new QPushButton(tr("群公告"), head);
+    m_chatAnnouncementButton->setObjectName(QStringLiteral("forumGhostButton"));
+    m_chatAnnouncementButton->setCursor(Qt::PointingHandCursor);
+    m_chatAnnouncementButton->setFixedHeight(26);
+    m_chatAnnouncementButton->hide();
+    connect(m_chatAnnouncementButton, &QPushButton::clicked, this,
+            &ForumFriendsPage::openGroupAnnouncement);
+    headLayout->addWidget(m_chatAnnouncementButton);
     m_chatMembersButton = new QPushButton(tr("成员"), head);
     m_chatMembersButton->setObjectName(QStringLiteral("forumGhostButton"));
     m_chatMembersButton->setCursor(Qt::PointingHandCursor);
@@ -364,6 +386,34 @@ void ForumFriendsPage::buildUi()
     m_chatLeaveButton->hide();
     headLayout->addWidget(m_chatLeaveButton);
     chatMainLayout->addWidget(head);
+
+    // 群公告横条：群主写的公告贴在消息区顶上，一行省略，点一下看全文（群主点开就是编辑）
+    m_announcementBar = new QWidget(m_chatMain);
+    auto *announcementBarLayout = new QVBoxLayout(m_announcementBar);
+    announcementBarLayout->setContentsMargins(18, 8, 18, 0);
+    announcementBarLayout->setSpacing(0);
+    m_announcementBar->hide();
+    m_announcementCard = new ForumKit::ClickableCard(m_announcementBar);
+    m_announcementCard->setObjectName(QStringLiteral("forumChatAnnouncement"));
+    m_announcementCard->setCursor(Qt::PointingHandCursor);
+    m_announcementCard->onClick = [this]() { openGroupAnnouncement(); };
+    auto *announcementLayout = new QHBoxLayout(m_announcementCard);
+    announcementLayout->setContentsMargins(14, 7, 14, 7);
+    announcementLayout->setSpacing(8);
+    auto *announcementIcon = new QLabel(QStringLiteral("📢"), m_announcementCard);
+    announcementIcon->setStyleSheet(QStringLiteral("background: transparent; font-size: 13px;"));
+    announcementLayout->addWidget(announcementIcon);
+    auto *announcementTag = new QLabel(tr("群公告"), m_announcementCard);
+    announcementTag->setObjectName(QStringLiteral("forumChatAnnouncementTag"));
+    announcementLayout->addWidget(announcementTag);
+    m_announcementText = new ForumKit::ElidedLabel(m_announcementCard);
+    m_announcementText->setObjectName(QStringLiteral("forumChatAnnouncementText"));
+    announcementLayout->addWidget(m_announcementText, 1);
+    auto *announcementHint = new QLabel(tr("查看"), m_announcementCard);
+    announcementHint->setObjectName(QStringLiteral("forumChatAnnouncementHint"));
+    announcementLayout->addWidget(announcementHint);
+    announcementBarLayout->addWidget(m_announcementCard);
+    chatMainLayout->addWidget(m_announcementBar);
 
     // 加载更早
     auto *moreRow = new QHBoxLayout();
@@ -617,33 +667,46 @@ void ForumFriendsPage::open()
 {
     if (!ForumAccountService::instance()->isLoggedIn())
     {
+        // 没登录也能直接找官方客服：左栏只留客服入口和登录提示，右栏直接开聊天
+        // 从正常会话切过来（比如登录失效）：先把输入框里的草稿存回原会话
+        if (!m_guestMode && !m_activeKey.isEmpty())
+            saveActiveDraft();
         ChatUiStore::instance()->setAccount(0);
         ChatBookmarkStore::instance()->setAccount(0);
         m_snapshot = {};
-        closeConversation();
-        ForumKit::clearLayout(m_sideListLayout);
-        auto *hint = ForumKit::makeMuted(this, tr("登录后才能查看好友和私信"));
-        hint->setAlignment(Qt::AlignCenter);
-        auto *loginButton = new QPushButton(tr("去登录"), this);
-        loginButton->setObjectName(QStringLiteral("forumPrimaryButton"));
-        loginButton->setCursor(Qt::PointingHandCursor);
-        loginButton->setFixedHeight(32);
-        connect(loginButton, &QPushButton::clicked, this, &ForumFriendsPage::loginRequested);
-        auto *row = new QWidget(this);
-        auto *rowLayout = new QVBoxLayout(row);
-        rowLayout->setContentsMargins(0, 20, 0, 20);
-        rowLayout->setSpacing(10);
-        rowLayout->addWidget(hint);
-        rowLayout->addWidget(loginButton, 0, Qt::AlignHCenter);
-        m_sideListLayout->insertWidget(0, row);
-        if (m_sideGroupTitle)
-            m_sideGroupTitle->setText(tr("会话"));
+        m_group = {};
+        m_groupMembers.clear();
+        m_guestMode = true;
+        m_guestLoading = false;
+        m_guestLoadFailed = false;
+        m_guestBlocked = false;
+        if (m_menuButton)
+            m_menuButton->hide();
+        if (m_convSearchRow)
+            m_convSearchRow->hide();
         setStatus(QString());
+        openGuestSupport();
         return;
     }
+    // 登录了：从免登录客服切回正常的好友 / 群聊页面
+    const bool wasGuest = m_guestMode;
+    if (wasGuest)
+        closeConversation();
+    m_guestMode = false;
+    m_guestLoading = false;
+    m_guestLoadFailed = false;
+    m_guestBlocked = false;
     // 置顶 / 免打扰 / 草稿是按账号分开存的：换了账号就换一份
     ChatUiStore::instance()->setAccount(ForumAccountService::instance()->user().id);
     ChatBookmarkStore::instance()->setAccount(ForumAccountService::instance()->user().id);
+    if (m_menuButton)
+        m_menuButton->show();
+    if (m_convSearchRow)
+        m_convSearchRow->show();
+    if (m_imageButton)
+        m_imageButton->show();
+    if (m_fileButton)
+        m_fileButton->show();
     reload();
 }
 
@@ -700,6 +763,53 @@ void ForumFriendsPage::startGroupFromPeer()
             reload();
         },
         m_peer.id);
+}
+
+void ForumFriendsPage::openGroupAnnouncement()
+{
+    if (!m_group.isValid())
+        return;
+    const int groupId = m_group.id;
+    // 弹窗里保存成功后把最新群信息写回来，横条立刻跟着变（会话列表也刷一下）
+    GroupAnnouncementDialog::edit(this, m_group, [this, groupId](const ForumGroupInfo &group) {
+        if (!m_group.isValid() || m_group.id != groupId)
+            return;
+        m_group = group;
+        renderGroupAnnouncement();
+        renderSide();
+        NotificationManager::showSuccess(
+            this, group.announcement.trimmed().isEmpty() ? tr("群公告已清空") : tr("群公告已更新"));
+    });
+}
+
+void ForumFriendsPage::renderGroupAnnouncement()
+{
+    if (!m_announcementBar || !m_announcementCard || !m_announcementText)
+        return;
+    if (!m_group.isValid())
+    {
+        m_announcementBar->hide();
+        return;
+    }
+
+    const int myId = ForumAccountService::instance()->user().id;
+    const bool owner = !m_group.official && m_group.ownerId > 0 && m_group.ownerId == myId;
+    // 公告里自己换的行在横条上要压成一行，否则会把消息区顶下去
+    QString text = m_group.announcement.trimmed();
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+
+    // 没公告时只有群主能看到「去写一条」的入口，普通成员眼不见为净
+    if (text.isEmpty() && !owner)
+    {
+        m_announcementBar->hide();
+        return;
+    }
+    if (text.isEmpty())
+        text = tr("还没有群公告，点这里写一条");
+    m_announcementText->setFullText(text);
+    m_announcementCard->setToolTip(owner ? tr("点这里查看或修改群公告")
+                                         : tr("点这里查看完整群公告"));
+    m_announcementBar->show();
 }
 
 void ForumFriendsPage::inviteToCurrentGroup()
@@ -841,10 +951,18 @@ void ForumFriendsPage::showEvent(QShowEvent *event)
     // 再延后一拍量一次，避免样式还没刷完时量到旧字号。
     refreshInputSize();
     QTimer::singleShot(0, this, [this]() { refreshInputSize(); });
-    if (ForumAccountService::instance()->isLoggedIn() && m_snapshot.friends.isEmpty() &&
-        m_snapshot.incoming.isEmpty() && m_snapshot.outgoing.isEmpty())
-        open();
     if (ForumAccountService::instance()->isLoggedIn())
+    {
+        if (m_guestMode || (m_snapshot.friends.isEmpty() && m_snapshot.incoming.isEmpty() &&
+                            m_snapshot.outgoing.isEmpty()))
+            open();
+        m_pollTimer.start();
+        return;
+    }
+    // 没登录：直接进官方客服的免登录会话，并继续轮询客服回复
+    if (!m_guestMode || !m_chatMain || !m_chatMain->isVisible())
+        open();
+    if (m_guestMode)
         m_pollTimer.start();
 }
 
@@ -902,7 +1020,8 @@ bool ForumFriendsPage::eventFilter(QObject *watched, QEvent *event)
             return QWidget::eventFilter(watched, event);
         }
         // 截图 Ctrl+V：剪贴板里有图片就直接当图片消息发出去
-        if (keyEvent->matches(QKeySequence::Paste) && (m_peer.id > 0 || m_group.isValid()))
+        if (keyEvent->matches(QKeySequence::Paste) && !m_guestMode
+            && (m_peer.id > 0 || m_group.isValid()))
         {
             const QImage clip = QApplication::clipboard()->image();
             if (!clip.isNull())
@@ -946,8 +1065,48 @@ void ForumFriendsPage::reload()
 
 void ForumFriendsPage::pollOnce()
 {
-    if (!isVisible() || m_pollBusy || !ForumAccountService::instance()->isLoggedIn())
+    if (!isVisible() || m_pollBusy)
         return;
+    if (!ForumAccountService::instance()->isLoggedIn())
+    {
+        // 免登录客服：只轮询和官方客服的这段会话，不碰好友列表 / 群聊
+        if (!m_guestMode || m_guestLoading || m_guestBlocked)
+            return;
+        m_pollBusy = true;
+        ForumChatService::instance()->fetchGuestSupport(
+            m_lastMessageId, 0,
+            [this](const ForumGuestSupportHistory &history) {
+                m_pollBusy = false;
+                if (!m_guestMode)
+                    return;
+                if (history.support.isValid())
+                {
+                    m_peer = history.support;
+                    m_peer.official = true;
+                    renderChatHead();
+                    m_chatStatus->setText(tr("免登录也能直接提问"));
+                    m_chatStatus->setStyleSheet(
+                        StyleKit::resolve(QStringLiteral("font-size: 11px; color: @PRIMARY@;")));
+                }
+                if (m_guestLoadFailed)
+                {
+                    // 之前首次拉取失败，现在连上了：把失败提示换成实际消息 / 空状态
+                    m_guestLoadFailed = false;
+                    renderMessages();
+                }
+                if (!history.messages.isEmpty())
+                {
+                    appendMessages(history.messages);
+                    renderSide();
+                }
+            },
+            [this](const QString &, int status) {
+                m_pollBusy = false;
+                if (m_guestMode && status == 403)
+                    m_guestBlocked = true;
+            });
+        return;
+    }
     m_pollBusy = true;
     const int peerId = m_peer.id;
     const int afterId = m_lastMessageId;
@@ -961,6 +1120,22 @@ void ForumFriendsPage::pollOnce()
             m_snapshot.friends = result.friends;
             m_snapshot.groups = result.groups;
             m_snapshot.totalUnread = result.totalUnread;
+            // 群主在别处改了群名 / 群公告：当前会话跟着更新，横条立刻变
+            if (m_group.isValid())
+            {
+                for (const ForumGroupInfo &group : result.groups)
+                {
+                    if (group.id != m_group.id)
+                        continue;
+                    if (group.announcement != m_group.announcement || group.name != m_group.name)
+                    {
+                        m_group.name = group.name;
+                        m_group.announcement = group.announcement;
+                        renderGroupAnnouncement();
+                    }
+                    break;
+                }
+            }
             // 有新的好友申请：站内通知也跟着变，顺手把「系统通知」角标刷一下
             if (result.incomingRequests != beforeIncoming)
                 refreshNoticeBadge();
@@ -1001,6 +1176,8 @@ void ForumFriendsPage::updateConversationFilter()
 
 QString ForumFriendsPage::activeConversationKey() const
 {
+    if (m_guestMode)
+        return QStringLiteral("guestSupport");
     if (m_group.isValid())
         return ChatUiStore::conversationKey(true, m_group.id);
     if (m_peer.id > 0)
@@ -1070,6 +1247,8 @@ void ForumFriendsPage::showConversationMenu(bool group, int id, const QPoint &gl
 
 void ForumFriendsPage::openChatSettings()
 {
+    if (m_guestMode)
+        return; // 免登录客服没有备注 / 置顶这些账号级设置
     const QString key = activeConversationKey();
     if (key.isEmpty())
         return; // 没打开会话时头部不显示设置按钮，这里只做兜底
@@ -1112,6 +1291,11 @@ void ForumFriendsPage::updateSendHint()
 
 void ForumFriendsPage::renderSide()
 {
+    if (m_guestMode)
+    {
+        renderGuestSide();
+        return;
+    }
     ForumKit::clearLayout(m_sideListLayout);
 
     // 系统通知：固定第一条，有没有好友申请都在，未读用角标提示
@@ -1843,6 +2027,11 @@ void ForumFriendsPage::markAllNotificationsRead()
 
 void ForumFriendsPage::openAddFriendDialog()
 {
+    if (!ForumAccountService::instance()->isLoggedIn())
+    {
+        NotificationManager::showInfo(this, tr("添加好友需要先登录论坛账号"));
+        return;
+    }
     QDialog dialog(this);
     dialog.setWindowTitle(tr("添加好友"));
     dialog.setObjectName(QStringLiteral("forumAddFriendDialog"));
@@ -2108,10 +2297,13 @@ void ForumFriendsPage::openConversation(const ForumFriendInfo &peer)
     // 私聊头部的按钮组合：主页 + 拉群 + 删除好友（官方客服没有删除）
     m_chatProfileButton->setVisible(true);
     m_chatGroupButton->setVisible(true);
+    m_chatSettingsButton->setVisible(true);
     m_chatRemoveButton->setVisible(!peer.official);
     m_chatMembersButton->setVisible(false);
     m_chatInviteButton->setVisible(false);
     m_chatLeaveButton->setVisible(false);
+    m_chatAnnouncementButton->setVisible(false);
+    renderGroupAnnouncement();
     renderChatAvatar();
     ForumKit::clearLayout(m_msgsLayout);
     m_msgsLayout->addStretch(1);
@@ -2193,10 +2385,16 @@ void ForumFriendsPage::openGroupConversation(const ForumGroupInfo &group)
     // （官方全用户群是默认群聊：人已经在群里了，不显示退出和邀请）
     m_chatProfileButton->setVisible(false);
     m_chatGroupButton->setVisible(false);
+    m_chatSettingsButton->setVisible(true);
     m_chatRemoveButton->setVisible(false);
     m_chatMembersButton->setVisible(true);
     m_chatInviteButton->setVisible(!group.official);
     m_chatLeaveButton->setVisible(!group.official);
+    // 群公告入口只有群主看得见（其他成员从横条点开看全文）
+    m_chatAnnouncementButton->setVisible(
+        !group.official && group.ownerId > 0
+        && group.ownerId == ForumAccountService::instance()->user().id);
+    renderGroupAnnouncement();
     renderChatAvatar();
     ForumKit::clearLayout(m_msgsLayout);
     m_msgsLayout->addStretch(1);
@@ -2213,6 +2411,7 @@ void ForumFriendsPage::openGroupConversation(const ForumGroupInfo &group)
             m_group = detail.group;
             m_groupMembers = detail.members;
             m_chatStatus->setText(tr("%1 名成员").arg(m_group.memberCount));
+            renderGroupAnnouncement();
             m_messages.clear();
             m_groupLastMessageId = 0;
             for (const ForumChatMessage &message : detail.messages)
@@ -2237,6 +2436,221 @@ void ForumFriendsPage::openGroupConversation(const ForumGroupInfo &group)
             auto *error = ForumKit::makeMuted(this, tr("加载失败：%1").arg(message));
             m_msgsLayout->insertWidget(0, error);
         });
+}
+
+void ForumFriendsPage::openGuestSupport()
+{
+    if (!m_guestMode || m_guestLoading)
+        return;
+    // 重新打开（点一下客服行）就再试一次：之前可能是人机验证没通过才停下的
+    m_guestBlocked = false;
+    // 从「系统通知」面板点回来：先把右栏切回聊天区
+    if (m_noticeCard && m_noticeCard->isVisible())
+        m_noticeCard->hide();
+    m_chatCard->show();
+    // 只保存客服会话自己的草稿，别把别处输入框里的字串到客服这里
+    if (m_activeKey == QStringLiteral("guestSupport"))
+        saveActiveDraft();
+
+    m_group = {};
+    m_groupMembers.clear();
+    m_messages.clear();
+    m_lastMessageId = 0;
+    m_groupLastMessageId = 0;
+    m_unreadAnchorId = 0;
+    m_hasMore = false;
+    m_groupHasMore = false;
+    m_fileDownloads.clear();
+    m_p2pRecvMessageIds.clear();
+    m_chatEmpty->hide();
+    m_chatMain->show();
+    m_moreButton->hide();
+    m_moreButton->setEnabled(true);
+
+    // 先用默认卡片撑住头部和头像，等服务端返回真实的客服账号信息再替换
+    m_peer = {};
+    m_peer.displayName = tr("方块盒子官方客服");
+    m_peer.username = QStringLiteral("blockbox_support");
+    m_peer.official = true;
+
+    m_draftSuppressed = true;
+    m_chatInput->clear();
+    m_activeKey = QStringLiteral("guestSupport");
+    restoreDraft(m_activeKey);
+    m_draftSuppressed = false;
+
+    m_chatName->setText(tr("方块盒子官方客服"));
+    m_chatStatus->setText(tr("免登录也能直接提问"));
+    m_chatStatus->setStyleSheet(
+        StyleKit::resolve(QStringLiteral("font-size: 11px; color: @PRIMARY@;")));
+    // 没有登录态，头像 / 拉群 / 删除 / 设置 / 群聊按钮都用不上，只留输入框
+    m_chatProfileButton->hide();
+    m_chatGroupButton->hide();
+    m_chatRemoveButton->hide();
+    m_chatSettingsButton->hide();
+    m_chatMembersButton->hide();
+    m_chatInviteButton->hide();
+    m_chatLeaveButton->hide();
+    m_chatAnnouncementButton->hide();
+    clearReplyTarget();
+    renderGroupAnnouncement();
+    renderChatAvatar();
+
+    ForumKit::clearLayout(m_msgsLayout);
+    m_msgsLayout->addStretch(1);
+    auto *loading = ForumKit::makeMuted(this, tr("正在连接客服…"));
+    loading->setAlignment(Qt::AlignCenter);
+    m_msgsLayout->insertWidget(0, loading);
+
+    m_guestLoadFailed = false;
+    m_guestLoading = true;
+    renderSide();
+
+    ForumChatService::instance()->fetchGuestSupport(
+        0, 0,
+        [this](const ForumGuestSupportHistory &history) {
+            if (!m_guestMode)
+                return;
+            m_guestLoading = false;
+            m_guestLoadFailed = false;
+            if (history.support.isValid())
+            {
+                m_peer = history.support;
+                m_peer.official = true;
+                renderChatHead();
+                m_chatStatus->setText(tr("免登录也能直接提问"));
+                m_chatStatus->setStyleSheet(
+                    StyleKit::resolve(QStringLiteral("font-size: 11px; color: @PRIMARY@;")));
+            }
+            // 首次拉取期间可能已经发出了一条：合并去重，别把刚发的消息冲掉
+            QVector<ForumChatMessage> merged = history.messages;
+            for (const ForumChatMessage &existing : m_messages)
+            {
+                bool found = false;
+                for (const ForumChatMessage &message : merged)
+                    if (message.id == existing.id)
+                    {
+                        found = true;
+                        break;
+                    }
+                if (!found)
+                    merged.append(existing);
+            }
+            std::sort(merged.begin(), merged.end(),
+                      [](const ForumChatMessage &a, const ForumChatMessage &b) {
+                          return a.id < b.id;
+                      });
+            m_messages = merged;
+            m_lastMessageId = 0;
+            for (const ForumChatMessage &message : m_messages)
+                m_lastMessageId = qMax(m_lastMessageId, message.id);
+            m_unreadAnchorId = 0;
+            m_hasMore = history.hasMore;
+            renderMessages();
+            scrollToBottom();
+            renderSide();
+        },
+        [this](const QString &message, int status) {
+            if (!m_guestMode)
+                return;
+            m_guestLoading = false;
+            m_guestLoadFailed = true;
+            // 人机验证被取消：先别每 4 秒弹一次滑块，等用户点一下客服行再试
+            if (status == 403)
+                m_guestBlocked = true;
+            ForumKit::clearLayout(m_msgsLayout);
+            m_msgsLayout->addStretch(1);
+            auto *error = ForumKit::makeMuted(
+                this, status == 403 ? tr("需要先完成人机验证，验证后再点一下左侧的官方客服重试")
+                                    : tr("连接客服失败：%1").arg(message));
+            error->setAlignment(Qt::AlignCenter);
+            error->setWordWrap(true);
+            m_msgsLayout->insertWidget(0, error);
+        });
+}
+
+void ForumFriendsPage::renderGuestSide()
+{
+    if (!m_sideListLayout)
+        return;
+    const int scrollValue = m_sideScroll->verticalScrollBar()->value();
+    ForumKit::clearLayout(m_sideListLayout);
+
+    // 未登录时用不到这些：菜单操作都要登录，搜索也只对好友/群聊有意义
+    if (m_menuButton)
+        m_menuButton->hide();
+    if (m_convSearchRow)
+        m_convSearchRow->hide();
+    if (m_sideGroupTitle)
+        m_sideGroupTitle->setText(tr("客服"));
+
+    // 和登录后的会话行同款：头像 + 名称 +「官方」徽章 + 最后一条摘要
+    auto *row = new ForumKit::ClickableCard(this);
+    row->setObjectName(QStringLiteral("forumSideRow"));
+    row->setProperty("selected", m_guestMode && m_chatMain && m_chatMain->isVisible());
+    row->onClick = [this]() { openGuestSupport(); };
+    row->setContextMenuPolicy(Qt::NoContextMenu);
+
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(12, 10, 12, 10);
+    rowLayout->setSpacing(10);
+    rowLayout->addWidget(ForumKit::makeOfficialAvatar(row, 36));
+
+    auto *textColumn = new QVBoxLayout();
+    textColumn->setSpacing(3);
+    auto *nameRow = new QHBoxLayout();
+    nameRow->setSpacing(6);
+    auto *name = new ForumKit::ElidedLabel(row);
+    name->setObjectName(QStringLiteral("forumRowTitle"));
+    name->setFullText(m_peer.displayName.isEmpty() ? tr("方块盒子官方客服") : m_peer.displayName);
+    nameRow->addWidget(name, 1);
+    auto *official = new QLabel(tr("官方"), row);
+    official->setObjectName(QStringLiteral("forumOfficialBadge"));
+    official->setToolTip(tr("方块盒子官方客服，不用登录也能提问"));
+    nameRow->addWidget(official);
+    textColumn->addLayout(nameRow);
+
+    QString preview = tr("免登录也能直接提问");
+    qint64 lastAt = 0;
+    if (!m_messages.isEmpty())
+    {
+        const ForumChatMessage &last = m_messages.constLast();
+        preview = messagePreview(last);
+        if (last.mine)
+            preview = tr("我：%1").arg(preview);
+        lastAt = last.createdAt;
+    }
+    auto *previewLabel = new ForumKit::ElidedLabel(row);
+    previewLabel->setObjectName(QStringLiteral("forumMuted"));
+    previewLabel->setFullText(preview);
+    textColumn->addWidget(previewLabel);
+    rowLayout->addLayout(textColumn, 1);
+
+    auto *time = new QLabel(messageTime(lastAt), row);
+    time->setObjectName(QStringLiteral("forumMuted"));
+    time->setStyleSheet(StyleKit::resolve(QStringLiteral("color: @TEXT_TERTIARY@; font-size: 11px;")));
+    rowLayout->addWidget(time, 0, Qt::AlignTop);
+    m_sideListLayout->addWidget(row);
+
+    // 登录引导：不登录也能找客服，但好友 / 群聊还是要登录后才能用
+    auto *hint = ForumKit::makeMuted(this, tr("登录后可以查看好友和群聊，互发图片和文件"));
+    hint->setAlignment(Qt::AlignCenter);
+    hint->setWordWrap(true);
+    auto *loginButton = new QPushButton(tr("去登录"), this);
+    loginButton->setObjectName(QStringLiteral("forumPrimaryButton"));
+    loginButton->setCursor(Qt::PointingHandCursor);
+    loginButton->setFixedHeight(32);
+    connect(loginButton, &QPushButton::clicked, this, &ForumFriendsPage::loginRequested);
+    auto *wrap = new QWidget(this);
+    auto *wrapLayout = new QVBoxLayout(wrap);
+    wrapLayout->setContentsMargins(14, 18, 14, 18);
+    wrapLayout->setSpacing(10);
+    wrapLayout->addWidget(hint);
+    wrapLayout->addWidget(loginButton, 0, Qt::AlignHCenter);
+    m_sideListLayout->addWidget(wrap);
+
+    m_sideListLayout->addStretch(1);
+    m_sideScroll->verticalScrollBar()->setValue(scrollValue);
 }
 
 void ForumFriendsPage::renderChatAvatar()
@@ -2282,7 +2696,11 @@ void ForumFriendsPage::renderChatHead()
         m_peer.official ? QStringLiteral("font-size: 11px; color: @PRIMARY@;")
                         : m_peer.online ? QStringLiteral("font-size: 11px; color: @SUCCESS@;")
                                         : QStringLiteral("font-size: 11px; color: @TEXT_TERTIARY@;")));
-    m_chatRemoveButton->setVisible(!m_peer.official);
+    // 免登录客服只能发文字：没有主页 / 拉群 / 删除 / 聊天设置这些入口
+    m_chatProfileButton->setVisible(!m_guestMode);
+    m_chatGroupButton->setVisible(!m_guestMode);
+    m_chatSettingsButton->setVisible(!m_guestMode);
+    m_chatRemoveButton->setVisible(!m_guestMode && !m_peer.official);
     renderChatAvatar();
 }
 
@@ -2823,6 +3241,7 @@ void ForumFriendsPage::closeConversation()
     m_groupHasMore = false;
     m_fileDownloads.clear();
     m_p2pRecvMessageIds.clear();
+    renderGroupAnnouncement();
     // 还没人接收的直传邀约随会话关闭一起取消
     if (!m_p2pOffer.tid.isEmpty())
     {
@@ -2845,7 +3264,8 @@ void ForumFriendsPage::sendCurrentMessage()
 {
     const QString body = m_chatInput->toPlainText().trimmed();
     const bool groupOpen = m_group.isValid();
-    if (body.isEmpty() || m_sending || (m_peer.id <= 0 && !groupOpen))
+    const bool guestOpen = m_guestMode;
+    if (body.isEmpty() || m_sending || ((m_peer.id <= 0 && !groupOpen) && !guestOpen))
         return;
     m_sending = true;
     m_sendButton->setEnabled(false);
@@ -2874,12 +3294,19 @@ void ForumFriendsPage::sendCurrentMessage()
         NotificationManager::showError(this, message);
         if (httpStatus == 403)
         {
-            // 好友关系没了 / 被移出群聊或群已解散：关掉会话并刷新列表
-            closeConversation();
-            reload();
+            if (m_guestMode)
+                m_guestBlocked = true; // 人机验证没通过：先停轮询，点客服行再试
+            else
+            {
+                // 好友关系没了 / 被移出群聊或群已解散：关掉会话并刷新列表
+                closeConversation();
+                reload();
+            }
         }
     };
-    if (groupOpen)
+    if (guestOpen)
+        ForumChatService::instance()->sendGuestSupportMessage(body, onSent, onSendFailed);
+    else if (groupOpen)
         ForumChatService::instance()->sendGroupMessage(groupId, body, replyTo, onSent, onSendFailed);
     else
         ForumChatService::instance()->sendMessage(peerId, body, replyTo, onSent, onSendFailed);
@@ -2888,7 +3315,7 @@ void ForumFriendsPage::sendCurrentMessage()
 void ForumFriendsPage::loadOlderMessages()
 {
     const bool groupOpen = m_group.isValid();
-    if ((m_peer.id <= 0 && !groupOpen) || m_messages.isEmpty())
+    if (((m_peer.id <= 0 && !groupOpen) && !m_guestMode) || m_messages.isEmpty())
         return;
     if (groupOpen ? !m_groupHasMore : !m_hasMore)
         return;
@@ -2896,6 +3323,41 @@ void ForumFriendsPage::loadOlderMessages()
     for (const ForumChatMessage &message : m_messages)
         oldestId = qMin(oldestId, message.id);
     m_moreButton->setEnabled(false);
+    if (m_guestMode)
+    {
+        ForumChatService::instance()->fetchGuestSupport(
+            0, oldestId,
+            [this](const ForumGuestSupportHistory &history) {
+                m_moreButton->setEnabled(true);
+                if (!m_guestMode)
+                    return;
+                QVector<ForumChatMessage> merged = m_messages;
+                for (const ForumChatMessage &message : history.messages)
+                {
+                    bool exists = false;
+                    for (const ForumChatMessage &item : merged)
+                        if (item.id == message.id)
+                        {
+                            exists = true;
+                            break;
+                        }
+                    if (!exists)
+                        merged.append(message);
+                }
+                m_messages = merged;
+                std::sort(m_messages.begin(), m_messages.end(),
+                          [](const ForumChatMessage &a, const ForumChatMessage &b) {
+                              return a.id < b.id;
+                          });
+                m_hasMore = history.hasMore;
+                renderMessages();
+            },
+            [this](const QString &message, int) {
+                m_moreButton->setEnabled(true);
+                NotificationManager::showError(this, message);
+            });
+        return;
+    }
     if (groupOpen)
     {
         const int groupId = m_group.id;
@@ -3058,9 +3520,20 @@ void ForumFriendsPage::showMessageMenu(int messageId, const QPoint &globalPos)
             break;
         }
     }
-    if (!found || (m_peer.id <= 0 && !m_group.isValid()))
+    if (!found || ((m_peer.id <= 0 && !m_group.isValid()) && !m_guestMode))
         return;
     const ForumChatMessage message = *found;
+    if (m_guestMode)
+    {
+        // 免登录客服只能发文字：这里只留复制，回复 / 转发 / 收藏 / 撤回都要登录
+        if (message.isWithdrawn() || message.body.isEmpty())
+            return;
+        QMenu guestMenu(this);
+        QAction *copy = guestMenu.addAction(tr("复制文字"));
+        if (guestMenu.exec(globalPos) == copy)
+            QApplication::clipboard()->setText(message.body);
+        return;
+    }
     const bool groupOpen = m_group.isValid();
 
     QMenu menu(this);
@@ -3451,6 +3924,11 @@ void ForumFriendsPage::pickAndSendImage()
 
 void ForumFriendsPage::sendImageFromPath(const QString &filePath)
 {
+    if (m_guestMode)
+    {
+        NotificationManager::showInfo(this, tr("免登录客服对话暂时只能发送文字"));
+        return;
+    }
     const bool groupOpen = m_group.isValid();
     if ((m_peer.id <= 0 && !groupOpen) || m_sending)
         return;
@@ -3507,6 +3985,11 @@ void ForumFriendsPage::pickAndSendFile()
 
 void ForumFriendsPage::sendFileFromPath(const QString &filePath)
 {
+    if (m_guestMode)
+    {
+        NotificationManager::showInfo(this, tr("免登录客服对话暂时只能发送文字"));
+        return;
+    }
     const bool groupOpen = m_group.isValid();
     if ((m_peer.id <= 0 && !groupOpen) || m_sending)
         return;

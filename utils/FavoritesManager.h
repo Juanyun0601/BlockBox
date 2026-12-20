@@ -78,10 +78,24 @@ class FavoritesManager : public QObject
 public:
     static FavoritesManager *instance();
 
-    /** 设置当前版本模式（true=基岩版），收藏夹与 Java 版各自独立存储 */
+    /** 收藏夹按游戏版本独立存储：Java / 基岩版 / Rust 版各用一份文件 */
+    enum class EditionMode
+    {
+        Java = 0,
+        Bedrock = 1,
+        Rust = 2
+    };
+
+    /** 切换当前版本模式（会重新载入对应版本的收藏夹列表） */
+    void setEditionMode(EditionMode mode);
+    /** 当前版本模式 */
+    EditionMode editionMode() const { return m_editionMode; }
+    /** 兼容旧调用：设置基岩版模式（true=基岩版，false=Java 版） */
     void setBedrockMode(bool bedrock);
     /** 当前是否为基岩版模式 */
-    bool isBedrockMode() const { return m_bedrockMode; }
+    bool isBedrockMode() const { return m_editionMode == EditionMode::Bedrock; }
+    /** 当前是否为 Rust 版模式 */
+    bool isRustMode() const { return m_editionMode == EditionMode::Rust; }
 
     /** 基岩版 CurseForge classId → ContentType 映射 */
     static ContentType bedrockClassIdToContentType(int classId);
@@ -121,7 +135,7 @@ private:
 
     QList<FavoriteFolder> m_folders;
     mutable QMutex m_mutex;
-    bool m_bedrockMode = false;   // 当前版本模式（true=基岩版）
+    EditionMode m_editionMode = EditionMode::Java;   // 当前版本模式
 
     static FavoritesManager *s_instance;
     static QMutex s_instanceMutex;

@@ -85,6 +85,9 @@ QString shaderPacksDir(const QString &instanceId);
 /** 数据包目录：<实例>/datapacks */
 QString datapacksDir(const QString &instanceId);
 
+/** 截图目录：<实例>/screenshots */
+QString screenshotsDir(const QString &instanceId);
+
 /** 模组目录：<实例>/mods（Horizon 模组与 Java mod 不通用） */
 QString modsDir(const QString &instanceId);
 

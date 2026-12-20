@@ -14388,7 +14388,22 @@
         <source>请先在邮箱那栏填一个正确的地址</source>
         <translation>Сначала укажите корректный адрес в поле эл. почты</translation>
     </message>
+        <message>
+        <source>正在打开%1…</source>
+        <translation>Открытие %1…</translation>
+    </message>
     <message>
+        <source>正在%1里等你确认授权；完成后这里会自动登录，没跳过去就点「重新打开%1」。</source>
+        <translation>Ожидаем подтверждения в %1; после него вход здесь выполнится автоматически. Если приложение не открылось, нажмите «Открыть %1 снова».</translation>
+    </message>
+    <message>
+        <source>重新打开%1</source>
+        <translation>Открыть %1 снова</translation>
+    </message>
+    <message>
+        <source>没能打开%1，请点「重新打开%1」完成授权。</source>
+        <translation>Не удалось открыть %1. Нажмите «Открыть %1 снова», чтобы завершить авторизацию.</translation>
+    </message><message>
         <location filename="../pages/ForumAccountPage.cpp" line="2435"/>
         <location filename="../pages/ForumAccountPage.cpp" line="4386"/>
         <source>正在打开浏览器…</source>
@@ -16601,6 +16616,31 @@
         <location filename="../pages/ForumAccountPage.cpp" line="10942"/>
         <source>选择封面图</source>
         <translation>Выбрать обложку</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>内容</source>
+        <translation>Контент</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>消息</source>
+        <translation>Сообщения</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1985"/>
+        <source>钱包</source>
+        <translation>Кошелёк</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5870"/>
+        <source>反馈</source>
+        <translation>Отзывы</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5877"/>
+        <source>时长统计</source>
+        <translation>Статистика игры</translation>
     </message>
 </context>
 <context>
@@ -61507,34 +61547,14 @@ ID правила: %2</translation>
         <translation>Экспериментальные функции</translation>
     </message>
     <message>
+        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="332"/>
+        <source>基岩版 / Rust 版</source>
+        <translation>Bedrock / Rust</translation>
+    </message>
+    <message>
         <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="333"/>
-        <source>基岩版</source>
-        <translation>Bedrock Edition</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="334"/>
-        <source>开启后顶栏版本入口里可以切到基岩版。</source>
-        <translation>После включения в верхней панели можно переключаться на Bedrock.</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="335"/>
-        <source>基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后会立即回到 Java 版。</source>
-        <translation>Функции Bedrock ещё в разработке, часть страниц может быть неполной; после выключения сразу вернётесь к Java.</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="347"/>
-        <source>Rust 版</source>
-        <translation>Rust</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="348"/>
-        <source>开启后顶栏版本入口里可以切到 Rust 版（Horizon）。</source>
-        <translation>После включения в верхней панели можно переключаться на Rust (Horizon).</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="349"/>
-        <source>切过去能装运行时、装版本、准备资源并启动；需要你自己的正版 26.3 与一次微软账号登录。关闭后会立即回到 Java 版。</source>
-        <translation>Там можно установить среду выполнения и версию, подготовить ресурсы и запустить игру; понадобятся ваша лицензионная 26.3 и вход в аккаунт Microsoft. После выключения сразу вернётесь к Java.</translation>
+        <source>两者仍属于实验性功能，可以直接在顶栏的版本入口里切换，无需在这里开启。</source>
+        <translation>Обе версии пока экспериментальные. Переключаться на них можно прямо через выбор версии в верхней панели — включать их здесь не нужно.</translation>
     </message>
     <message>
         <source>开启后顶栏会显示 Java 版 / 基岩版 切换入口。</source>

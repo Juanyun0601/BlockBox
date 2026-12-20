@@ -147,6 +147,14 @@ public:
     /** 放弃正在等待的第三方登录（离开登录页 / 点取消） */
     void cancelOAuthLogin();
 
+    // ── 第三方账号还没有对应方块盒子账号：新页面上的两个选择 ──
+
+    /** 用这次授权的第三方账号注册一个新的方块盒子账号（username 留空则按昵称自动起名；密码必须设置并确认） */
+    void submitOAuthPendingRegister(const QString &username, const QString &password,
+                                    const QString &confirmPassword);
+    /** 把这个第三方账号绑到已有的方块盒子账号上（用用户名 + 密码确认是本人） */
+    void submitOAuthPendingBind(const QString &username, const QString &password);
+
     /** 是否正在等待浏览器完成授权 */
     bool oauthLoginBusy() const { return m_oauthBusy; }
 
@@ -371,6 +379,19 @@ signals:
     /** 第三方登录失败 / 超时 / 取消，message 可直接展示 */
     void oauthLoginFailed(const QString &message);
 
+    /**
+     * @brief 第三方账号授权成功、但还没有对应的方块盒子账号
+     *
+     * 这时界面要进入新页面，让用户选「注册新账号」或「绑定现有账号」；
+     * pendingToken 是服务端给这次授权的一次性凭据，提交时原样带回。
+     */
+    void oauthAccountRequired(const QString &provider, const QString &displayName,
+                              const QString &avatar, const QString &username,
+                              const QString &pendingToken);
+
+    /** 注册新账号 / 绑定现有账号没成功，message 可直接展示在选账号的新页面上 */
+    void oauthAccountActionFailed(const QString &message);
+
     // ── 微信专用码 ──
 
     /** 二维码到手：image 是 data URI，qid 用来轮询 */
@@ -534,6 +555,15 @@ private:
     /** 设备码流程失败收尾：按这次是登录还是绑定，把失败发到对应的信号上 */
     void failOAuth(const QString &message);
 
+    /** 这次第三方授权没有对应账号：记下待办令牌和资料，通知界面进入新页面 */
+    void beginOAuthAccountChoice(const QJsonObject &root, bool fromWechatQr);
+
+    /** 新页面上注册 / 绑定成功：落地会话，并按来源发对应的登录成功信号 */
+    void finishOAuthAccountChoice(const QJsonObject &root);
+
+    /** 新页面上的注册 / 绑定请求失败 */
+    void failOAuthAccountChoice(const QString &message, const QString &fallback);
+
     /** 轮询一次设备码状态；授权完成时在这里落地会话 */
     void pollOAuthStatus();
 
@@ -571,6 +601,11 @@ private:
     bool m_oauthBindMode = false;   ///< true = 这次设备码流程是「绑定」而不是登录
     bool m_oauthResumed = false;    ///< 这次等待是从上次进程里接过来的
     int m_oauthNetworkRetries = 0;
+    // 第三方没有对应账号、停在「注册新账号 / 绑定现有账号」新页面时的状态
+    QString m_oauthPendingToken;       ///< 这次授权的一次性待办令牌
+    QString m_oauthPendingProvider;    ///< 第三方方式 id
+    bool m_oauthPendingFromWechatQr = false; ///< true = 来自微信专用码换会话接口
+    int m_oauthChoiceGeneration = 0;   ///< 连点 / 取消后作废旧的回调
 
     // 手机扫码登录（电脑端等手机扫 / 手机端扫完确认）
     QTimer *m_qrTimer = nullptr;

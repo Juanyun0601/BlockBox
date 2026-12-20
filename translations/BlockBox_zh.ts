@@ -14388,7 +14388,22 @@
         <source>请先在邮箱那栏填一个正确的地址</source>
         <translation>请先在邮箱那栏填一个正确的地址</translation>
     </message>
+        <message>
+        <source>正在打开%1…</source>
+        <translation>正在打开%1…</translation>
+    </message>
     <message>
+        <source>正在%1里等你确认授权；完成后这里会自动登录，没跳过去就点「重新打开%1」。</source>
+        <translation>正在%1里等你确认授权；完成后这里会自动登录，没跳过去就点「重新打开%1」。</translation>
+    </message>
+    <message>
+        <source>重新打开%1</source>
+        <translation>重新打开%1</translation>
+    </message>
+    <message>
+        <source>没能打开%1，请点「重新打开%1」完成授权。</source>
+        <translation>没能打开%1，请点「重新打开%1」完成授权。</translation>
+    </message><message>
         <location filename="../pages/ForumAccountPage.cpp" line="2435"/>
         <location filename="../pages/ForumAccountPage.cpp" line="4386"/>
         <source>正在打开浏览器…</source>
@@ -16601,6 +16616,31 @@
         <location filename="../pages/ForumAccountPage.cpp" line="10942"/>
         <source>选择封面图</source>
         <translation>选择封面图</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>内容</source>
+        <translation>内容</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1984"/>
+        <source>消息</source>
+        <translation>消息</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="1985"/>
+        <source>钱包</source>
+        <translation>钱包</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5870"/>
+        <source>反馈</source>
+        <translation>反馈</translation>
+    </message>
+    <message>
+        <location filename="../pages/ForumAccountPage.cpp" line="5877"/>
+        <source>时长统计</source>
+        <translation>时长统计</translation>
     </message>
 </context>
 <context>
@@ -63236,34 +63276,14 @@ https://www.bilibili.com/video/BVxxxxxxxx
         <translation>实验性内容</translation>
     </message>
     <message>
+        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="332"/>
+        <source>基岩版 / Rust 版</source>
+        <translation>基岩版 / Rust 版</translation>
+    </message>
+    <message>
         <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="333"/>
-        <source>基岩版</source>
-        <translation>基岩版</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="334"/>
-        <source>开启后顶栏版本入口里可以切到基岩版。</source>
-        <translation>开启后顶栏版本入口里可以切到基岩版。</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="335"/>
-        <source>基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后会立即回到 Java 版。</source>
-        <translation>基岩版相关功能仍在开发中，部分页面可能还不完整；关闭后会立即回到 Java 版。</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="347"/>
-        <source>Rust 版</source>
-        <translation>Rust 版</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="348"/>
-        <source>开启后顶栏版本入口里可以切到 Rust 版（Horizon）。</source>
-        <translation>开启后顶栏版本入口里可以切到 Rust 版（Horizon）。</translation>
-    </message>
-    <message>
-        <location filename="../pages/settings/SettingsAdvancedPage.cpp" line="349"/>
-        <source>切过去能装运行时、装版本、准备资源并启动；需要你自己的正版 26.3 与一次微软账号登录。关闭后会立即回到 Java 版。</source>
-        <translation>切过去能装运行时、装版本、准备资源并启动；需要你自己的正版 26.3 与一次微软账号登录。关闭后会立即回到 Java 版。</translation>
+        <source>两者仍属于实验性功能，可以直接在顶栏的版本入口里切换，无需在这里开启。</source>
+        <translation>两者仍属于实验性功能，可以直接在顶栏的版本入口里切换，无需在这里开启。</translation>
     </message>
     <message>
         <source>开启后顶栏会显示 Java 版 / 基岩版 切换入口。</source>

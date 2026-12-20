@@ -1,4 +1,5 @@
 #include "ModListPage.h"
+#include "components/CardHoverReveal.h"
 #include "components/BlurLoadingOverlay.h"
 #include "utils/IconHelper.h"
 #include "utils/SettingsManager.h"
@@ -261,6 +262,8 @@ void ModListPage::onScanCompleted(const LocalModList &result)
         btnLayout->addWidget(deleteBtn);
 
         mainLayout->addLayout(btnLayout);
+
+        CardHoverReveal::attach(card);
 
         // 存储 ModInfo 并设置右键菜单
         card->setProperty("modFilePath", info.filePath);

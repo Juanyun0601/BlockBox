@@ -56,9 +56,26 @@ QString currentAccountName();
 QString currentAccountType();
 
 /**
+ * @brief 角色页上的「正版角色」（Horizon 登录的微软账号）是不是当前选中的启动身份
+ *
+ * 正版角色不在游戏账户列表里，没法靠「默认账户」记下来：角色页选中它时单独存一个开关，
+ * 选中之后 Rust 版启动一律按微软正版走，跟列表里的离线 / 第三方账户互不影响。
+ */
+bool authenticRoleSelected();
+
+/**
+ * @brief 选中 / 取消「正版角色」
+ *
+ * 取消后启动身份回落到账户列表里的默认游戏账户；选中时哪怕列表里还有离线 / 第三方账户，
+ * Rust 版也只用 Horizon 里登录的那个微软账号做正版校验。
+ */
+void setAuthenticRoleSelected(bool selected);
+
+/**
  * @brief 本次启动用哪种身份
  *
- * 一个游戏账户都没有时仍然按微软正版走（保持老行为：用 Horizon 的微软登录）。
+ * 角色页选中「正版角色」时按微软正版走（用 Horizon 的微软登录）；
+ * 一个游戏账户都没有时也按微软正版走（保持老行为）。
  */
 HorizonLaunchRole currentRole();
 
@@ -119,8 +136,12 @@ public:
      * 选中微软正版角色时走官方 `play`（官方自己校验正版）；
      * 选中离线 / 第三方角色时绕开官方校验，直接拉起游戏客户端并递一份
      * 方块盒子自己写的会话文件，所以单人游戏和离线模式服务器都能进。
+     *
+     * @param quickSaveName    快捷启动指定的存档名（直接进入该世界；空 = 不指定）
+     * @param quickServer      快捷启动指定的服务器地址（临时覆盖实例设置；空 = 不覆盖）
      */
-    void startPlay(const QString &instanceId);
+    void startPlay(const QString &instanceId, const QString &quickSaveName = QString(),
+                   const QString &quickServer = QString());
     void stopGame();
 
     // ── 日志辅助 ──

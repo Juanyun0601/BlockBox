@@ -1,4 +1,5 @@
 #include "LoaderDetailPage.h"
+#include "components/CardHoverReveal.h"
 #include "utils/IconHelper.h"
 #include "utils/LoaderCompatibility.h"
 #include "utils/ThemeManager.h"
@@ -38,7 +39,6 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStorageInfo>
-#include <QTimer>
 #include <QVersionNumber>
 
 namespace {
@@ -135,10 +135,6 @@ LoaderDetailPage::LoaderDetailPage(QWidget *parent)
     , m_selectedCardsContainer(nullptr)
     , m_selectedCardsLayout(nullptr)
     , m_loaderListWidget(nullptr)
-    , m_messageBar(nullptr)
-    , m_messageBarLayout(nullptr)
-    , m_messageLabel(nullptr)
-    , m_messageTimer(nullptr)
     , m_currentVersion("")
     , m_versionType("")
     , m_instancePath("")
@@ -220,14 +216,22 @@ void LoaderDetailPage::initUI()
 
     m_sourceComboBox = new QComboBox(m_pathWidget);
     m_sourceComboBox->setObjectName("loaderSourceCombo");
-    m_sourceComboBox->addItem(tr("官方源"), "official");
-    m_sourceComboBox->addItem(tr("BMCL源"), "bmcl");
+    m_sourceComboBox->addItem(tr("自动（多源聚合）"), downloadSourceKey(DownloadSource::Auto));
+    m_sourceComboBox->addItem(tr("仅官方"), downloadSourceKey(DownloadSource::Official));
+    m_sourceComboBox->addItem(tr("FastMinecraftMirror"), downloadSourceKey(DownloadSource::Fastmirror));
+    m_sourceComboBox->addItem(tr("上海交大镜像"), downloadSourceKey(DownloadSource::Sjtu));
+    m_sourceComboBox->addItem(tr("Starcloud 加速"), downloadSourceKey(DownloadSource::Starcloud));
+    m_sourceComboBox->addItem(tr("自定义镜像"), downloadSourceKey(DownloadSource::Custom));
+    m_sourceComboBox->addItem(tr("BMCLAPI"), downloadSourceKey(DownloadSource::BMCL));
+    m_sourceComboBox->addItem(tr("RainYun"), downloadSourceKey(DownloadSource::Rainyun));
     // 默认跟随设置里的「原版下载源」，切换后写回设置，下次安装仍生效
-    m_sourceComboBox->setCurrentIndex(
-        SettingsManager::instance()->getDownloadSource() == DownloadSource::BMCL ? 1 : 0);
-    connect(m_sourceComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [](int index) {
+    const int savedSourceIndex = m_sourceComboBox->findData(
+        downloadSourceKey(SettingsManager::instance()->getDownloadSource()));
+    m_sourceComboBox->setCurrentIndex(savedSourceIndex >= 0 ? savedSourceIndex : 0);
+    connect(m_sourceComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) {
         SettingsManager::instance()->setDownloadSource(
-            index == 1 ? DownloadSource::BMCL : DownloadSource::Official);
+            downloadSourceFromKey(m_sourceComboBox->itemData(index).toString()));
     });
     m_pathLayout->addWidget(m_sourceComboBox);
 
@@ -285,25 +289,6 @@ void LoaderDetailPage::initUI()
     m_modifyInfoWidget->setVisible(false);
     m_mainLayout->addWidget(m_modifyInfoWidget);
 
-    m_messageBar = new QWidget(this);
-    m_messageBar->setObjectName("messageBar");
-    m_messageBar->setFixedHeight(40);
-    m_messageBar->setVisible(false);
-    m_messageBarLayout = new QHBoxLayout(m_messageBar);
-    m_messageBarLayout->setContentsMargins(15, 0, 15, 0);
-    m_messageBarLayout->setSpacing(10);
-    m_messageLabel = new QLabel(m_messageBar);
-    m_messageLabel->setObjectName("loaderMessageLabel");
-    m_messageBarLayout->addWidget(m_messageLabel);
-    m_messageBarLayout->addStretch();
-    m_mainLayout->addWidget(m_messageBar);
-
-    m_messageTimer = new QTimer(this);
-    m_messageTimer->setSingleShot(true);
-    connect(m_messageTimer, &QTimer::timeout, this, [this]() {
-        m_messageBar->setVisible(false);
-    });
-
     connect(m_addFolderButton, &QPushButton::clicked, this, [this]() {
         QString dir = QFileDialog::getExistingDirectory(this, tr("选择实例文件夹"),
             QDir::homePath(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
@@ -355,8 +340,8 @@ void LoaderDetailPage::initUI()
             m_isInstalling = true;
             m_installButton->setEnabled(false);
             QString source = m_sourceComboBox->currentData().toString();
-            VersionDownloader::DownloadSource downloadSource =
-                (source == "bmcl") ? VersionDownloader::BMCL : VersionDownloader::Official;
+            VersionDownloader::DownloadSource downloadSource = VersionDownloader::fromSetting(
+                static_cast<int>(downloadSourceFromKey(source)));
             VersionDownloader::instance()->setDownloadSource(downloadSource);
             disconnect(VersionDownloader::instance(), &VersionDownloader::downloadCompleted, this, nullptr);
             disconnect(VersionDownloader::instance(), &VersionDownloader::downloadFailed, this, nullptr);
@@ -394,7 +379,9 @@ void LoaderDetailPage::initUI()
             m_isInstalling = true;
             m_installButton->setEnabled(false);
             // 本次安装统一使用页面所选下载源：原版与 Forge/Fabric/NeoForge/OptiFine 一致
-            const bool useBmcl = m_sourceComboBox->currentData().toString() == QLatin1String("bmcl");
+            // 自动调度和备用线路下，加载器先走 BMCL 主线路（各安装器内部仍有官方回退）
+            const bool useBmcl = m_sourceComboBox->currentData().toString()
+                                 != downloadSourceKey(DownloadSource::Official);
             // 加载器安装器大多以「游戏根目录」为参数（内部自行拼 versions/），
             // 只有 Forge 需要 <游戏根>/versions/<版本> 形式的实例目录；
             // 原版基准版本必须先落到 <游戏根>/versions/<mcVersion>，加载器才能继承它
@@ -785,6 +772,8 @@ void LoaderDetailPage::createLoaderListCard(const QString &name, const QString &
 
     mainLayout->addLayout(btnLayout);
 
+    CardHoverReveal::attach(cardWidget);
+
     m_loaderListWidget->setItemWidget(item, cardWidget);
     item->setSizeHint(QSize(0, 76));
 }
@@ -937,31 +926,6 @@ void LoaderDetailPage::removeSelectedLoader(const QString &loaderName)
     updateSelectedLoadersDisplay();
 }
 
-void LoaderDetailPage::showMessage(const QString &message, bool isError)
-{
-    if (m_messageTimer->isActive()) {
-        m_messageTimer->stop();
-    }
-    m_messageLabel->setText(message);
-    if (isError) {
-        m_messageBar->setProperty("msgType", "error");
-        m_messageBar->style()->unpolish(m_messageBar);
-        m_messageBar->style()->polish(m_messageBar);
-        m_messageLabel->setProperty("msgType", "error");
-        m_messageLabel->style()->unpolish(m_messageLabel);
-        m_messageLabel->style()->polish(m_messageLabel);
-    } else {
-        m_messageBar->setProperty("msgType", "warning");
-        m_messageBar->style()->unpolish(m_messageBar);
-        m_messageBar->style()->polish(m_messageBar);
-        m_messageLabel->setProperty("msgType", "warning");
-        m_messageLabel->style()->unpolish(m_messageLabel);
-        m_messageLabel->style()->polish(m_messageLabel);
-    }
-    m_messageBar->setVisible(true);
-    m_messageTimer->start(5000);
-}
-
 void LoaderDetailPage::enterModifyMode(const QString &instancePath, const QString &instanceName,
                                        const QString &version, const QString &loader)
 {
@@ -1008,7 +972,8 @@ bool LoaderDetailPage::checkLoaderCompatibility(const QString &loaderName)
     QStringList installedLoaders = getInstalledLoaderNames();
     LoaderCompatibilityResult result = LoaderCompatibility::instance()->checkCompatibility(loaderName, installedLoaders);
     if (result.hasConflict) {
-        showMessage(tr("%1 与已安装的 %2 不兼容，无法同时安装").arg(loaderName).arg(result.conflictLoaderName), true);
+        NotificationManager::showError(
+            this, tr("%1 与已安装的 %2 不兼容，无法同时安装").arg(loaderName, result.conflictLoaderName));
         return false;
     }
     return true;
@@ -1020,7 +985,8 @@ void LoaderDetailPage::tryAddLoaderWithCompatibility(const QString &loaderName, 
     QStringList installedLoaders = getInstalledLoaderNames();
     LoaderCompatibilityResult result = LoaderCompatibility::instance()->checkCompatibility(loaderName, installedLoaders);
     if (result.hasConflict) {
-        showMessage(tr("%1 与已安装的 %2 不兼容，无法同时安装").arg(loaderName).arg(result.conflictLoaderName), true);
+        NotificationManager::showError(
+            this, tr("%1 与已安装的 %2 不兼容，无法同时安装").arg(loaderName, result.conflictLoaderName));
         return;
     }
     if (result.needsDependency) {
@@ -1036,7 +1002,8 @@ void LoaderDetailPage::tryAddLoaderWithCompatibility(const QString &loaderName, 
         loader.fileName = fileName;
         m_selectedLoaders[loaderName] = loader;
         updateSelectedLoadersDisplay();
-        showMessage(tr("已自动添加 %1 并添加 %2 %3").arg(depLoaderName).arg(loaderName).arg(loaderVersion), false);
+        NotificationManager::showSuccess(
+            this, tr("已自动添加 %1 并添加 %2 %3").arg(depLoaderName, loaderName, loaderVersion));
     } else {
         SelectedLoader loader;
         loader.name = loaderName;
@@ -1044,7 +1011,8 @@ void LoaderDetailPage::tryAddLoaderWithCompatibility(const QString &loaderName, 
         loader.fileName = fileName;
         m_selectedLoaders[loaderName] = loader;
         updateSelectedLoadersDisplay();
-        showMessage(tr("已添加 %1 %2").arg(loaderName).arg(loaderVersion), false);
+        NotificationManager::showSuccess(
+            this, tr("已添加 %1 %2").arg(loaderName, loaderVersion));
     }
 }
 

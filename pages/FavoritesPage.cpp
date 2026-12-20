@@ -5,6 +5,7 @@
  * @date   2026-07-18
  */
 #include "FavoritesPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <QAction>
 #include <QApplication>
@@ -312,7 +313,9 @@ void FavoritesPage::addListCard(const FavoriteItem &item)
     {
         addChip(item.source == "curseforge"
                     ? QStringLiteral("CurseForge")
-                    : item.source == "blockbox" ? tr("方块盒子") : QStringLiteral("Modrinth"));
+                    : item.source == "blockbox" ? tr("方块盒子")
+                    : item.source == "horizon" ? QStringLiteral("Horizon")
+                                               : QStringLiteral("Modrinth"));
     }
     if (item.downloadCount > 0)
     {
@@ -442,8 +445,8 @@ void FavoritesPage::addListCard(const FavoriteItem &item)
     });
     btnLayout->addWidget(favBtn);
 
-    // 在线资源加入购物车（基岩版资源走自己的下载流程，不放进购物车）
-    if (item.bedrockClassId == 0)
+    // 在线资源加入购物车（基岩版和 Rust 版资源走自己的下载流程，不放进购物车）
+    if (item.bedrockClassId == 0 && !FavoritesManager::instance()->isRustMode())
     {
         QPushButton *cartBtn = createBtn(":/Images/Icons/shopping_cart.svg",
                                          tr("加入购物车（可批量下载）"));
@@ -470,6 +473,8 @@ void FavoritesPage::addListCard(const FavoriteItem &item)
     btnLayout->addWidget(removeBtn);
 
     mainLayout->addLayout(btnLayout);
+
+    CardHoverReveal::attach(card);
 
     card->installEventFilter(this);
     m_cardWidgets.append(card);
@@ -548,8 +553,8 @@ QList<MasonryContentCard::ActionSpec> FavoritesPage::buildMasonryActions(const F
                          }
                      } });
 
-    // 加入购物车（基岩版资源走自己的下载流程，不放进购物车）
-    if (item.bedrockClassId == 0)
+    // 加入购物车（基岩版和 Rust 版资源走自己的下载流程，不放进购物车）
+    if (item.bedrockClassId == 0 && !FavoritesManager::instance()->isRustMode())
     {
         actions.append({ QStringLiteral(":/Images/Icons/shopping_cart.svg"),
                          tr("加入购物车（可批量下载）"), QColor(),

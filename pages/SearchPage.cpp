@@ -1,4 +1,5 @@
 #include "SearchPage.h"
+#include "components/CardHoverReveal.h"
 
 #include <algorithm>
 
@@ -1369,6 +1370,8 @@ QWidget *SearchPage::buildResultCard(const SearchResultItem &item, int index)
     rightColumn->addWidget(openButton, 0, Qt::AlignRight);
 
     row->addLayout(rightColumn);
+
+    CardHoverReveal::attach(card);
 
     card->installEventFilter(this);
 

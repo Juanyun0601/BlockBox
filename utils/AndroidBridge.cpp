@@ -15,6 +15,7 @@
 #include <QMetaObject>
 #include <QPixmap>
 #include <QTimer>
+#include <QUrl>
 #include <QWidget>
 #include <QWindow>
 
@@ -111,6 +112,298 @@ QJniObject windowDecorView(const QJniObject &window)
 namespace AndroidBridge {
 
 bool isAndroidRuntime() { return true; }
+
+bool openAuthInApp(const QString &url, const QString &provider)
+{
+    if (url.isEmpty() || (provider != QLatin1String("wechat") && provider != QLatin1String("qq")))
+        return false;
+    QJniObject activity = activityContext();
+    if (!activity.isValid())
+        return false;
+
+    const QJniObject jUrl = QJniObject::fromString(url);
+    const QJniObject jProvider = QJniObject::fromString(provider);
+    const jboolean started = QJniObject::callStaticMethod<jboolean>(
+        "com/blockbox/launcher/AuthAppBrowser",
+        "open",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+        activity.object<jobject>(),
+        jUrl.object<jstring>(),
+        jProvider.object<jstring>());
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return false;
+    }
+    return started == JNI_TRUE;
+}
+
+// ---- 内嵌登录窗口（微软设备码验证页）----
+
+namespace {
+
+WebLoginCallbacks g_webLoginCallbacks;
+WebPageCallbacks g_webPageCallbacks;
+
+void dispatchWebLoginClosed(JNIEnv *, jclass)
+{
+    if (!QCoreApplication::instance())
+        return;
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        []() {
+            WebLoginCallbacks callbacks = g_webLoginCallbacks;
+            if (callbacks.onClosed)
+                callbacks.onClosed();
+        },
+        Qt::QueuedConnection);
+}
+
+void dispatchWebLoginError(JNIEnv *, jclass, jstring message)
+{
+    const QString error = message ? QJniObject(message).toString() : QString();
+    if (!QCoreApplication::instance())
+        return;
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [error]() {
+            WebLoginCallbacks callbacks = g_webLoginCallbacks;
+            if (callbacks.onError)
+                callbacks.onError(error);
+        },
+        Qt::QueuedConnection);
+}
+
+void registerWebLoginNatives()
+{
+    static bool registered = false;
+    if (registered)
+        return;
+    static const JNINativeMethod methods[] = {
+        {"dispatchWebLoginClosed", "()V", reinterpret_cast<void *>(&dispatchWebLoginClosed)},
+        {"dispatchWebLoginError", "(Ljava/lang/String;)V",
+         reinterpret_cast<void *>(&dispatchWebLoginError)},
+    };
+    QJniEnvironment env;
+    if (!env.isValid())
+        return;
+    if (env.registerNativeMethods("com/blockbox/launcher/BlockBoxBridge", methods, 2))
+        registered = true;
+    else if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+
+void dispatchWebPageClosed(JNIEnv *, jclass)
+{
+    if (!QCoreApplication::instance())
+        return;
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        []() {
+            WebPageCallbacks callbacks = g_webPageCallbacks;
+            if (callbacks.onClosed)
+                callbacks.onClosed();
+        },
+        Qt::QueuedConnection);
+}
+
+void dispatchWebPageError(JNIEnv *, jclass, jstring message)
+{
+    const QString error = message ? QJniObject(message).toString() : QString();
+    if (!QCoreApplication::instance())
+        return;
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [error]() {
+            WebPageCallbacks callbacks = g_webPageCallbacks;
+            if (callbacks.onError)
+                callbacks.onError(error);
+        },
+        Qt::QueuedConnection);
+}
+
+void dispatchWebPageDownload(JNIEnv *, jclass, jstring url, jstring fileName, jstring pageUrl)
+{
+    const QString downloadUrl = url ? QJniObject(url).toString() : QString();
+    const QString name = fileName ? QJniObject(fileName).toString() : QString();
+    const QString page = pageUrl ? QJniObject(pageUrl).toString() : QString();
+    if (!QCoreApplication::instance())
+        return;
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [downloadUrl, name, page]() {
+            WebPageCallbacks callbacks = g_webPageCallbacks;
+            if (callbacks.onDownload)
+                callbacks.onDownload(downloadUrl, name, page);
+        },
+        Qt::QueuedConnection);
+}
+
+void registerWebPageNatives()
+{
+    static bool registered = false;
+    if (registered)
+        return;
+    static const JNINativeMethod methods[] = {
+        {"dispatchWebPageClosed", "()V", reinterpret_cast<void *>(&dispatchWebPageClosed)},
+        {"dispatchWebPageError", "(Ljava/lang/String;)V",
+         reinterpret_cast<void *>(&dispatchWebPageError)},
+        {"dispatchWebPageDownload", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+         reinterpret_cast<void *>(&dispatchWebPageDownload)},
+    };
+    QJniEnvironment env;
+    if (!env.isValid())
+        return;
+    if (env.registerNativeMethods("com/blockbox/launcher/BlockBoxBridge", methods, 3))
+        registered = true;
+    else if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+
+} // namespace
+
+bool openWebLogin(const QString &url, const QString &title, const QString &autoFillCode,
+                  const QString &hint, const QString &accentColor,
+                  WebLoginCallbacks callbacks)
+{
+    if (url.isEmpty())
+        return false;
+    const QString scheme = QUrl(url).scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+        return false;
+
+    g_webLoginCallbacks = std::move(callbacks);
+    registerWebLoginNatives();
+
+    QJniObject activity = activityContext();
+    if (!activity.isValid())
+        return false;
+
+    const QJniObject jUrl = QJniObject::fromString(url);
+    const QJniObject jTitle = QJniObject::fromString(title);
+    const QJniObject jCode = QJniObject::fromString(autoFillCode);
+    const QJniObject jHint = QJniObject::fromString(hint);
+    const QJniObject jAccent = QJniObject::fromString(accentColor);
+    const jboolean started = QJniObject::callStaticMethod<jboolean>(
+        "com/blockbox/launcher/AuthWebWindow",
+        "open",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+        "Ljava/lang/String;Ljava/lang/String;)Z",
+        activity.object<jobject>(),
+        jUrl.object<jstring>(), jTitle.object<jstring>(),
+        jCode.object<jstring>(), jHint.object<jstring>(),
+        jAccent.object<jstring>());
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return false;
+    }
+    return started == JNI_TRUE;
+}
+
+void closeWebLogin()
+{
+    if (g_webLoginCallbacks.onClosed || g_webLoginCallbacks.onError) {
+        // 程序主动关闭后，旧回调不应再触发
+        g_webLoginCallbacks = WebLoginCallbacks();
+    }
+    QJniObject::callStaticMethod<void>(
+        "com/blockbox/launcher/AuthWebWindow", "close", "()V");
+    QJniEnvironment env;
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+
+bool openWebPage(const QString &url, const QString &title, const QString &hint,
+                 const QString &accentColor, WebPageCallbacks callbacks,
+                 const QStringList &stayHosts)
+{
+    if (url.isEmpty())
+        return false;
+    const QString scheme = QUrl(url).scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+        return false;
+    if (!callbacks.onDownload && !callbacks.onClosed && !callbacks.onError)
+        return false;
+
+    QJniObject activity = activityContext();
+    if (!activity.isValid())
+        return false;
+
+    g_webPageCallbacks = std::move(callbacks);
+    registerWebPageNatives();
+
+    const QJniObject jUrl = QJniObject::fromString(url);
+    const QJniObject jTitle = QJniObject::fromString(title);
+    const QJniObject jHint = QJniObject::fromString(hint);
+    const QJniObject jAccent = QJniObject::fromString(accentColor);
+    const QJniObject jStayHosts =
+        QJniObject::fromString(stayHosts.join(QLatin1Char(',')));
+    const jboolean started = QJniObject::callStaticMethod<jboolean>(
+        "com/blockbox/launcher/AuthWebWindow",
+        "openPage",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+        "Ljava/lang/String;Ljava/lang/String;)Z",
+        activity.object<jobject>(),
+        jUrl.object<jstring>(), jTitle.object<jstring>(),
+        jHint.object<jstring>(), jAccent.object<jstring>(),
+        jStayHosts.object<jstring>());
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_webPageCallbacks = WebPageCallbacks();
+        return false;
+    }
+    if (started != JNI_TRUE)
+        g_webPageCallbacks = WebPageCallbacks();
+    return started == JNI_TRUE;
+}
+
+void closeWebPage()
+{
+    g_webPageCallbacks = WebPageCallbacks();
+    QJniObject::callStaticMethod<void>(
+        "com/blockbox/launcher/AuthWebWindow", "closePage", "()V");
+    QJniEnvironment env;
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+
+void setWebPageStatus(const QString &text, bool busy)
+{
+    if (!QCoreApplication::instance())
+        return;
+    const QJniObject jText = QJniObject::fromString(text);
+    QJniObject::callStaticMethod<void>(
+        "com/blockbox/launcher/AuthWebWindow",
+        "setStatus",
+        "(Ljava/lang/String;Z)V",
+        jText.object<jstring>(),
+        jboolean(busy));
+    QJniEnvironment env;
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+
+void setWebPageTranslationScript(const QString &script)
+{
+    if (!QCoreApplication::instance())
+        return;
+    const QJniObject jScript = QJniObject::fromString(script);
+    QJniObject::callStaticMethod<void>(
+        "com/blockbox/launcher/AuthWebWindow",
+        "setPageTranslateScript",
+        "(Ljava/lang/String;)V",
+        jScript.object<jstring>());
+    QJniEnvironment env;
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
 
 bool launchApp(const QString &packageName)
 {
@@ -294,6 +587,55 @@ bool openPathWith(const QString &packageName, const QString &path, const QString
                             uri.object(),
                             QJniObject::fromString(mimeType).object<jstring>());
     // 限定到目标应用；目标未注册该 Intent 时 startActivity 抛异常，由 startActivity 清理并返回 false
+    intent.callObjectMethod("setPackage",
+                            "(Ljava/lang/String;)Landroid/content/Intent;",
+                            QJniObject::fromString(packageName).object<jstring>());
+    intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;",
+                            jint(0x10000000) | jint(0x00000001) /* NEW_TASK | GRANT_READ */);
+    return startActivity(intent);
+}
+
+bool openFileWithApp(const QString &packageName, const QString &filePath, const QString &mimeType)
+{
+    if (packageName.isEmpty() || filePath.isEmpty() || !isAppInstalled(packageName))
+        return false;
+
+    QJniObject activity = activityContext();
+    if (!activity.isValid())
+        return false;
+
+    QJniObject file("java/io/File", "(Ljava/lang/String;)V",
+                    QJniObject::fromString(filePath).object<jstring>());
+    if (!file.isValid())
+        return false;
+
+    QJniEnvironment env;
+    jclass providerClass = env->FindClass("androidx/core/content/FileProvider");
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return false;
+    }
+    env->DeleteLocalRef(providerClass);
+
+    QJniObject uri = QJniObject::callStaticObjectMethod(
+        "androidx/core/content/FileProvider",
+        "getUriForFile",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/io/File;)Landroid/net/Uri;",
+        activity.object(),
+        QJniObject::fromString(kAuthority).object<jstring>(),
+        file.object());
+    if (!uri.isValid())
+        return false;
+
+    QJniObject intent("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
+                      QJniObject::fromString("android.intent.action.VIEW").object<jstring>(),
+                      uri.object());
+    intent.callObjectMethod("setDataAndType",
+                            "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+                            uri.object(),
+                            QJniObject::fromString(mimeType).object<jstring>());
+    // 限定到目标应用；目标未注册这个 Intent 时 startActivity 会抛异常并被兜底清理
     intent.callObjectMethod("setPackage",
                             "(Ljava/lang/String;)Landroid/content/Intent;",
                             QJniObject::fromString(packageName).object<jstring>());
@@ -882,12 +1224,28 @@ bool hasAllFilesAccess() { return true; }
 bool ensureAllFilesAccess() { return true; }
 bool hasLegacyStoragePermission() { return true; }
 bool requestLegacyStoragePermissions() { return false; }
+bool openAuthInApp(const QString &, const QString &) { return false; }
+bool openWebLogin(const QString &, const QString &, const QString &, const QString &,
+                  const QString &, WebLoginCallbacks)
+{
+    return false;
+}
+void closeWebLogin() {}
+bool openWebPage(const QString &, const QString &, const QString &, const QString &,
+                 WebPageCallbacks, const QStringList &)
+{
+    return false;
+}
+void closeWebPage() {}
+void setWebPageStatus(const QString &, bool) {}
+void setWebPageTranslationScript(const QString &) {}
 bool launchApp(const QString &) { return false; }
 bool launchBedrock() { return false; }
 bool installApk(const QString &) { return false; }
 bool shareFile(const QString &, const QString &) { return false; }
 bool isAppInstalled(const QString &) { return false; }
 bool openPathWith(const QString &, const QString &, const QString &) { return false; }
+bool openFileWithApp(const QString &, const QString &, const QString &) { return false; }
 bool requestHomeScreenShortcut(const QString &, const QString &, const QString &,
                                const QPixmap &, QString *errorMessage)
 {

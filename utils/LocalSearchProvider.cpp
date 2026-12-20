@@ -159,18 +159,23 @@ const FeatureEntry kFeatureEntries[] = {
 };
 
 const SettingsFeatureEntry kSettingsEntries[] = {
-    {QT_TR_NOOP("常规设置"), "常规设置 常规 基础设置 语言 检查更新 启动 关闭 cgsz", 0, false},
-    {QT_TR_NOOP("界面设置"), "界面设置 界面 外观 主题 主题色 深色 浅色 壁纸 字体 动画 毛玻璃 jmsz", 1, false},
-    {QT_TR_NOOP("全局游戏设置"), "全局游戏设置 游戏设置 游戏参数 分辨率 全屏 窗口 qjyxsz", 2, true},
-    {QT_TR_NOOP("实例设置"), "实例设置 内存 显存 jvm 参数 slsz", 3, true},
-    {QT_TR_NOOP("Java 管理"), "java java管理 java路径 内存 运行时 jdk jre javagl", 4, true},
-    {QT_TR_NOOP("高级设置"), "高级设置 高级 代理 镜像源 诊断 网络 下载源 缓存 gjsz", 5, true},
-    {QT_TR_NOOP("按键绑定"), "按键绑定 按键 快捷键 热键 组合键 ajbd", 6, false},
-    {QT_TR_NOOP("系统信息"), "系统信息 电脑配置 配置 硬件 显卡 处理器 xtxx", 7, false},
-    {QT_TR_NOOP("AI 助手设置"), "ai助手设置 ai设置 模型 api 密钥 温度 思考 aisz", 8, false},
-    {QT_TR_NOOP("关于"), "关于 版本 更新 about 开源 许可 gy", 9, false},
-    {QT_TR_NOOP("投影编辑器设置"), "投影编辑器设置 投影设置 快捷键 tysz", 10, true},
-    {QT_TR_NOOP("操作设置"), "操作设置 触屏 手柄 摇杆 视角 czsz", 11, false},
+    // 编号 = SettingsPage::SettingsTabId 的枚举值（见 pages/SettingsPage.h），
+    // 顺序与设置子导航的「启动器 / 游戏 / AI / 更多」分组一致
+    {QT_TR_NOOP("常规"), "常规 常规设置 基础设置 语言 检查更新 启动 关闭 cg cgsz", 0, false},
+    {QT_TR_NOOP("样式"), "样式 界面设置 界面 外观 主题 主题色 深色 浅色 壁纸 字体 动画 毛玻璃 ys jmsz", 1, false},
+    {QT_TR_NOOP("操作设置"), "操作设置 触屏 手柄 摇杆 视角 czsz", 2, false},
+    {QT_TR_NOOP("按键绑定"), "按键绑定 按键 快捷键 热键 组合键 ajbd", 3, false},
+    {QT_TR_NOOP("高级"), "高级 高级设置 代理 镜像源 诊断 网络 下载源 缓存 日志 gjsz", 4, true},
+    {QT_TR_NOOP("全局游戏"), "全局游戏 全局游戏设置 游戏设置 游戏参数 分辨率 全屏 窗口 qjyx qjyxsz", 5, false},
+    {QT_TR_NOOP("实例"), "实例 实例设置 内存 显存 jvm 参数 slslsz", 7, true},
+    {QT_TR_NOOP("Java"), "java java管理 java路径 内存 运行时 jdk jre javagl", 8, true},
+    {QT_TR_NOOP("图形层"), "图形层 渲染层 画面优化 图形层包 txtc", 9, true},
+    {QT_TR_NOOP("AI 常规"), "ai助手设置 ai设置 ai常规 模型 api 密钥 温度 思考 aisz aicg", 10, false},
+    {QT_TR_NOOP("AI 服务商"), "ai服务商 服务商 提供商 api 密钥 地址 model provider aifws", 11, false},
+    {QT_TR_NOOP("AI MCP"), "ai mcp mcp服务器 插件 dsh zcode 浏览器扩展 aimcp", 12, false},
+    {QT_TR_NOOP("投影编辑器设置"), "投影编辑器设置 投影设置 快捷键 tysz", 13, true},
+    {QT_TR_NOOP("系统信息"), "系统信息 电脑配置 配置 硬件 显卡 处理器 xtxx", 14, false},
+    {QT_TR_NOOP("关于"), "关于 版本 更新 about 开源 许可 gy", 15, false},
 };
 
 /** 实例管理页子导航索引（与主窗口侧边栏顺序一致） */

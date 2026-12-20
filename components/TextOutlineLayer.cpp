@@ -54,23 +54,100 @@ QImage buildOutlineRing(const QImage &textImage, int width)
     return ring;
 }
 
-QPixmap colorizeRing(const QImage &ringMask, const QColor &color, qreal devicePixelRatio)
+QImage colorizeRingImage(const QImage &ringMask, const QColor &color)
 {
     if (ringMask.isNull() || ringMask.size().isEmpty())
-        return QPixmap();
+        return QImage();
 
-    QImage colored(ringMask.size(), QImage::Format_ARGB32_Premultiplied);
-    colored.fill(color);
+    const QImage src = ringMask.format() == QImage::Format_ARGB32_Premultiplied
+                           ? ringMask
+                           : ringMask.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage colored(src.size(), QImage::Format_ARGB32_Premultiplied);
+
+    // 掩码只有 alpha 参与着色：把颜色按 alpha 预乘后查表写入，省掉一遍
+    // 「整图填色 + DestinationIn 混合」的逐像素合成（大图切片时差异明显）。
+    QRgb lut[256];
+    for (int a = 0; a < 256; ++a)
+        lut[a] = qPremultiply(qRgba(color.red(), color.green(), color.blue(), a));
+
+    for (int y = 0; y < src.height(); ++y)
     {
-        QPainter p(&colored);
-        p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-        p.drawImage(QPoint(0, 0), ringMask);
-        p.end();
+        const QRgb *in = reinterpret_cast<const QRgb *>(src.constScanLine(y));
+        QRgb *out = reinterpret_cast<QRgb *>(colored.scanLine(y));
+        for (int x = 0; x < src.width(); ++x)
+            out[x] = lut[qAlpha(in[x])];
     }
+    return colored;
+}
+
+QPixmap colorizeRing(const QImage &ringMask, const QColor &color, qreal devicePixelRatio)
+{
+    const QImage colored = colorizeRingImage(ringMask, color);
+    if (colored.isNull())
+        return QPixmap();
 
     QPixmap pix = QPixmap::fromImage(colored);
     pix.setDevicePixelRatio(devicePixelRatio);
     return pix;
+}
+
+QTextDocument *buildLabelDocument(const QLabel *label, int textWidth)
+{
+    if (!label)
+        return nullptr;
+
+    // 按 QLabel 相同的规则构建富文本文档（参照 qlabel.cpp：Markdown 走 setMarkdown，
+    // documentMargin 与根帧 margin 均为 0，textWidth 设为标签宽度，默认左对齐 +
+    // 同款换行模式），保证描边层与 QLabel 正文逐字形重合。
+    // 注意：QTextDocument 默认 documentMargin=4，而 QLabel 内部文档为 0，
+    // 不归零会使描边层相对正文整体偏移 (4px, 6px) 出现重影。
+    auto *doc = new QTextDocument;
+    doc->setDocumentMargin(0);
+    doc->setDefaultFont(label->font());
+    QTextFrameFormat frameFmt = doc->rootFrame()->frameFormat();
+    frameFmt.setMargin(0);
+    doc->rootFrame()->setFrameFormat(frameFmt);
+    doc->setTextWidth(double(textWidth));
+    QTextOption textOpt;
+    textOpt.setAlignment(label->alignment());
+    textOpt.setWrapMode(label->wordWrap() ? QTextOption::WordWrap : QTextOption::ManualWrap);
+    doc->setDefaultTextOption(textOpt);
+
+    switch (label->textFormat())
+    {
+    case Qt::MarkdownText:
+        doc->setMarkdown(label->text());
+        break;
+    case Qt::RichText:
+        doc->setHtml(label->text());
+        break;
+    default:
+        doc->setPlainText(label->text());
+        break;
+    }
+    return doc;
+}
+
+QImage renderDocumentDeviceRegion(QTextDocument *doc, const QRect &deviceRegion, qreal dpr)
+{
+    if (!doc || deviceRegion.isEmpty() || dpr <= 0)
+        return QImage();
+
+    QImage textImg(deviceRegion.size(), QImage::Format_ARGB32_Premultiplied);
+    textImg.fill(Qt::transparent);
+    {
+        QPainter p(&textImg);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.scale(dpr, dpr);
+        p.setClipRect(QRectF(QPointF(0, 0), QSizeF(deviceRegion.size()) / dpr));
+        // 用设备像素对齐的偏移平移文档：平移量是整数设备像素，非整数 DPR 下
+        // 文字抗锯齿的亚像素相位与整幅渲染完全相同，切片之间不会出现接缝。
+        p.translate(-QPointF(deviceRegion.topLeft()) / dpr);
+        doc->drawContents(&p, QRectF(QPointF(deviceRegion.topLeft()) / dpr,
+                                     QSizeF(deviceRegion.size()) / dpr));
+        p.end();
+    }
+    return textImg;
 }
 
 QImage renderLabelText(const QLabel *label, const QRect &rect)
@@ -80,49 +157,12 @@ QImage renderLabelText(const QLabel *label, const QRect &rect)
 
     const qreal dpr = label->devicePixelRatioF();
     const QSize pxSize = QSize(rect.size()) * dpr;
-
-    // 按 QLabel 相同的规则构建富文本文档（参照 qlabel.cpp：Markdown 走 setMarkdown，
-    // documentMargin 与根帧 margin 均为 0，textWidth 设为标签宽度，默认左对齐 +
-    // 同款换行模式），保证描边层与 QLabel 正文逐字形重合。
-    // 注意：QTextDocument 默认 documentMargin=4，而 QLabel 内部文档为 0，
-    // 不归零会使描边层相对正文整体偏移 (4px, 6px) 出现重影。
-    QTextDocument doc;
-    doc.setDocumentMargin(0);
-    doc.setDefaultFont(label->font());
-    QTextFrameFormat frameFmt = doc.rootFrame()->frameFormat();
-    frameFmt.setMargin(0);
-    doc.rootFrame()->setFrameFormat(frameFmt);
-    doc.setTextWidth(double(rect.width()));
-    QTextOption textOpt;
-    textOpt.setAlignment(label->alignment());
-    textOpt.setWrapMode(label->wordWrap() ? QTextOption::WordWrap : QTextOption::ManualWrap);
-    doc.setDefaultTextOption(textOpt);
-
-    switch (label->textFormat())
-    {
-    case Qt::MarkdownText:
-        doc.setMarkdown(label->text());
-        break;
-    case Qt::RichText:
-        doc.setHtml(label->text());
-        break;
-    default:
-        doc.setPlainText(label->text());
-        break;
-    }
-
-    // 离屏渲染文字到透明图像（文档以左上角为原点，与 QLabel 顶部对齐绘制一致）
-    QImage textImg(pxSize, QImage::Format_ARGB32_Premultiplied);
-    textImg.fill(Qt::transparent);
-    {
-        QPainter p(&textImg);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.scale(dpr, dpr);
-        p.setClipRect(QRectF(QPointF(0, 0), QSizeF(rect.size())));
-        doc.drawContents(&p, QRectF(QPointF(0, 0), QSizeF(rect.size())));
-        p.end();
-    }
-    return textImg;
+    QTextDocument *doc = buildLabelDocument(label, rect.width());
+    if (!doc)
+        return QImage();
+    const QImage img = renderDocumentDeviceRegion(doc, QRect(QPoint(0, 0), pxSize), dpr);
+    delete doc;
+    return img;
 }
 
 QImage renderTextEdit(const QTextEdit *edit, const QSize &viewportSize)

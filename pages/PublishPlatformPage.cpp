@@ -114,8 +114,8 @@ void PublishPlatformPage::setKind(PublishKit::ResourceKind kind)
             m_rustEdition
                 ? tr("可以直接发布到方块盒子论坛的「资源分享」板块（Rust 版会按 Horizon 的方式读取与安装），"
                      "也可以跳转 Modrinth 发布")
-                : tr("可以直接发布到方块盒子论坛的「资源分享」板块（简介、分类、许可证与版本信息和 Modrinth 一致），"
-                     "也可以跳转 CurseForge / Modrinth 发布"));
+                : tr("可以直接发布到方块盒子论坛的「资源分享」板块（简介、分类、许可证与图标和 Modrinth 一致，"
+                     "版本文件发布后再上传），也可以跳转 CurseForge / Modrinth 发布"));
     }
     else
     {
@@ -132,7 +132,7 @@ void PublishPlatformPage::setKind(PublishKit::ResourceKind kind)
                             ? tr("发到方块盒子会在启动器里直接进「投影分享」板块上传；发到拾木空间会在浏览器里打开发布页，"
                                  "发完把「资源 > 投影」的来源切到拾木空间就能看到。")
                         : forumKind
-                              ? tr("发到方块盒子会进「资源分享」板块，填好信息并上传文件后立刻可见；"
+                              ? tr("发到方块盒子会进「资源分享」板块，填好作品信息发布后，再到创作中心或资源详情页上传版本文件；"
                                    "发完在「资源」页把下载源切到「方块盒子」就能搜索、一键下载。")
                               : tr("平台页面会在浏览器里打开；发布成功后回到方块盒子，资源页就能搜到你的作品。"));
     }
@@ -181,7 +181,7 @@ void PublishPlatformPage::rebuildPlatformCards()
     {
         auto *localCard = PublishKit::makeChoiceCard(
             m_cardsHost, tr("发布到方块盒子"),
-            tr("进社区「资源分享」板块：填简介、分类、许可证与版本信息，上传文件后直接发布"),
+            tr("进社区「资源分享」板块：填简介、分类、许可证与图标即可发布，版本文件发布后再上传"),
             QColor(QStringLiteral("#3B82F6")), QColor(QStringLiteral("#1D4ED8")),
             QStringLiteral(":/Images/Icons/list.svg"), 400, 108);
         localCard->setToolTip(tr("在方块盒子论坛的「资源分享」板块发布"));
@@ -275,7 +275,7 @@ void PublishPlatformPage::rebuildTips()
              || m_kind == PublishKit::ResourceKind::DataPack)
     {
         tips = {
-            tr("1. 方块盒子：填标题、简介、分类与许可证，上传资源和图标，填版本号后直接发布"),
+            tr("1. 方块盒子：填标题、简介、分类、许可证与图标，直接发布，之后到创作中心或资源详情页上传版本文件"),
             tr("2. 论坛账号要先登录并完成人机验证，发布后立刻在「资源分享」板块可见"),
             tr("3. 回到「资源」页把下载源切到「方块盒子」，就能搜到自己的作品并一键下载"),
         };

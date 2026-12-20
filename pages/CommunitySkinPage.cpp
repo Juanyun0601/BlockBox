@@ -7,9 +7,13 @@
 
 #include "CommunitySkinPage.h"
 
+#include <QColor>
 #include <QComboBox>
 #include <QEvent>
+#include <QFont>
 #include <QGridLayout>
+#include <QLinearGradient>
+#include <QRadialGradient>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -19,13 +23,22 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmapCache>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSurfaceFormat>
 #include <QUrlQuery>
 #include <QVBoxLayout>
 
+#include "components/ContentViewSwitch.h"
 #include "components/ForumKit.h"
+#include "components/MasonryContentCard.h"
+#include "components/Skin3DWidget.h"
 #include "../layouts/FlowLayout.h"
+#include "../layouts/MasonryLayout.h"
 #include "utils/ForumAccountService.h"
 #include "utils/IconHelper.h"
 #include "utils/SkinDownloader.h"
@@ -36,10 +49,20 @@ namespace {
 /** 每页作品数（与皮肤站网页版一致） */
 constexpr int kPageSize = 24;
 
-/** 皮肤卡尺寸：头像 + 名字 + 一行小字 */
-constexpr int kCardWidth = 128;
-constexpr int kCardHeight = 186;
-constexpr int kHeadSize = 88;
+/** 列表式卡片：左边一颗皮肤头部图标 + 名字 / 作者和点赞 */
+constexpr int kListCardHeight = 76;
+constexpr int kListIconSize = 48;
+
+/** 瀑布流卡片：卡片宽度与模组等在线资源列表一致，封面区展示 3D 皮肤模型 */
+constexpr int kMasonryCardWidth = 260;
+constexpr int kMasonryCardBorder = 1;
+constexpr int kMasonryBannerHeight = 200;
+constexpr int kModelPreviewSize = 256;
+
+/** 3D 预览视角（正面偏侧一点、略微俯视，能看清整只模型） */
+constexpr float kPreviewTheta = 0.55f;
+constexpr float kPreviewPhi = 1.22f;
+constexpr float kPreviewRadius = 3.2f;
 
 /** 名字太长时截断，避免卡片被撑开 */
 QString displayName(const QString &name)
@@ -50,6 +73,29 @@ QString displayName(const QString &name)
     if (trimmed.length() > 16)
         return trimmed.left(15) + QStringLiteral("…");
     return trimmed;
+}
+
+/** 卡片底部的作者与点赞行（列表式 / 瀑布流共用） */
+QString cardMetaText(const SkinLibraryItem &item)
+{
+    if (item.ownerName.isEmpty())
+        return QObject::tr("♥ %1").arg(item.likes);
+    return QObject::tr("%1 · ♥ %2").arg(item.ownerName).arg(item.likes);
+}
+
+/** 从皮肤纹理裁出头部头像；按设备像素比取图，高分屏保持像素清晰 */
+QPixmap headPixmapFor(const QImage &skin, int logicalSize, qreal dpr)
+{
+    if (skin.isNull())
+        return {};
+    const qreal ratio = qMax<qreal>(1.0, dpr);
+    const int px = qMax(1, qRound(logicalSize * ratio));
+    const QImage head = SkinDownloader::cropHeadPortrait(skin, px);
+    if (head.isNull())
+        return {};
+    QPixmap pixmap = QPixmap::fromImage(head);
+    pixmap.setDevicePixelRatio(ratio);
+    return pixmap;
 }
 
 } // namespace
@@ -138,6 +184,15 @@ void CommunitySkinPage::buildUi()
         loadPage(1);
     });
 
+    // 视图切换（列表式 / 瀑布流），偏好按页面记住
+    m_viewMode = ContentViewSwitch::loadPersisted(QStringLiteral("community_skins"),
+                                                 ContentViewSwitch::Masonry);
+    m_viewSwitch = new ContentViewSwitch(filterCard);
+    m_viewSwitch->setViewMode(m_viewMode);
+    filterLayout->addWidget(m_viewSwitch);
+    connect(m_viewSwitch, &ContentViewSwitch::viewModeChanged,
+            this, &CommunitySkinPage::onViewModeChanged);
+
     cardLayout->addLayout(filterLayout);
     mainLayout->addWidget(filterCard);
 
@@ -159,12 +214,10 @@ void CommunitySkinPage::buildUi()
     m_statusLabel->setWordWrap(true);
     contentLayout->addWidget(m_statusLabel);
 
-    m_gridHost = content;
-    m_gridLayout = new QGridLayout();
-    m_gridLayout->setContentsMargins(0, 0, 0, 0);
-    m_gridLayout->setSpacing(10);
-    m_gridLayout->setAlignment(Qt::AlignTop);
-    contentLayout->addLayout(m_gridLayout);
+    // 卡片容器：列表式 / 瀑布流共用；切换视图时只换布局并重建当前页卡片
+    m_cardHost = new QWidget(content);
+    m_cardHost->setAttribute(Qt::WA_StyledBackground, false);
+    contentLayout->addWidget(m_cardHost);
 
     contentLayout->addStretch(1);
 
@@ -328,83 +381,327 @@ void CommunitySkinPage::loadPage(int page)
 
 void CommunitySkinPage::renderLoaded()
 {
-    // 清空旧卡片
-    QLayoutItem *taken = nullptr;
-    while ((taken = m_gridLayout->takeAt(0)) != nullptr)
-    {
-        if (QWidget *widget = taken->widget())
-            widget->deleteLater();
-        delete taken;
-    }
-
     if (m_skins.isEmpty())
     {
+        clearCards();
         showStatus(m_query.isEmpty() ? tr("皮肤库还是空的，换个条件再试试。")
                                      : tr("没有找到相关作品，换个关键词或筛选条件再试试。"), true);
         updatePager();
         return;
     }
 
-    // 按滚动区宽度估算列数（4~10 列之间自适应）
-    const int columns = qBound(4, qMax(1, (m_scroll->viewport()->width() - 28) / (kCardWidth + 10)), 10);
-    int index = 0;
-    for (const SkinLibraryItem &source : m_skins)
-    {
-        // 复制一份 item，卡片点击时按 id 找回
-        const SkinLibraryItem item = source;
-        auto *card = new QWidget(m_gridHost);
-        card->setObjectName(QStringLiteral("modCardListItem"));
-        card->setFixedSize(kCardWidth, kCardHeight);
-        card->setCursor(Qt::PointingHandCursor);
-        card->setProperty("skinId", item.id);
-        card->installEventFilter(this);
-
-        auto *cardLayout = new QVBoxLayout(card);
-        cardLayout->setContentsMargins(8, 8, 8, 8);
-        cardLayout->setSpacing(4);
-
-        auto *icon = new QLabel(card);
-        icon->setAlignment(Qt::AlignCenter);
-        icon->setFixedSize(kHeadSize, kHeadSize);
-        icon->setText(tr("加载中…"));
-        cardLayout->addWidget(icon, 0, Qt::AlignHCenter);
-
-        auto *name = new QLabel(displayName(item.name), card);
-        name->setObjectName(QStringLiteral("modCardName"));
-        name->setAlignment(Qt::AlignHCenter);
-        cardLayout->addWidget(name);
-
-        auto *meta = new QLabel(item.ownerName.isEmpty()
-                                    ? tr("♥ %1").arg(item.likes)
-                                    : tr("%1 · ♥ %2").arg(item.ownerName).arg(item.likes),
-                                card);
-        meta->setObjectName(QStringLiteral("forumMuted"));
-        meta->setAlignment(Qt::AlignHCenter);
-        meta->setWordWrap(false);
-        cardLayout->addWidget(meta, 0, Qt::AlignHCenter);
-
-        // 头像异步加载（带缓存）
-        const int id = item.id;
-        const QString url = item.url;
-        fetchPng(url, [this, id, icon](bool ok, const QByteArray &data) {
-            if (!ok)
-            {
-                icon->setText(tr("加载失败"));
-                return;
-            }
-            QImage image;
-            image.loadFromData(data);
-            QImage head = SkinDownloader::cropHeadPortrait(image, kHeadSize);
-            if (!head.isNull())
-                icon->setPixmap(QPixmap::fromImage(head));
-        });
-
-        m_gridLayout->addWidget(card, index / columns, index % columns);
-        ++index;
-    }
-
+    rebuildCards();
     showStatus(tr("皮肤库共 %1 件作品").arg(m_total));
     updatePager();
+}
+
+void CommunitySkinPage::onViewModeChanged(ContentViewSwitch::ViewMode mode)
+{
+    if (m_viewMode == mode)
+        return;
+    m_viewMode = mode;
+    ContentViewSwitch::savePersisted(QStringLiteral("community_skins"), mode);
+    if (!m_skins.isEmpty())
+        rebuildCards();
+}
+
+void CommunitySkinPage::clearCards()
+{
+    for (QWidget *card : m_cardWidgets)
+    {
+        if (!card)
+            continue;
+        card->hide();
+        card->deleteLater();
+    }
+    m_cardWidgets.clear();
+
+    // 旧布局在重建时整个换掉；卡片已经隐藏并排队删除，不会再叠在新视图上
+    if (m_gridLayout)
+    {
+        delete m_gridLayout;
+        m_gridLayout = nullptr;
+    }
+    if (m_masonryLayout)
+    {
+        delete m_masonryLayout;
+        m_masonryLayout = nullptr;
+    }
+}
+
+void CommunitySkinPage::rebuildCards()
+{
+    clearCards();
+    if (!m_cardHost)
+        return;
+
+    if (m_viewMode == ContentViewSwitch::List)
+    {
+        // 列表式：一条一行，左侧图标就是皮肤头部
+        m_gridLayout = new QGridLayout(m_cardHost);
+        m_gridLayout->setContentsMargins(0, 0, 0, 0);
+        m_gridLayout->setSpacing(8);
+        m_gridLayout->setAlignment(Qt::AlignTop);
+        int row = 0;
+        for (const SkinLibraryItem &item : m_skins)
+            m_gridLayout->addWidget(createListCard(item), row++, 0);
+    }
+    else
+    {
+        // 瀑布流：卡片封面区显示整只 3D 皮肤模型
+        m_masonryLayout = new MasonryLayout(m_cardHost, 0, 12, 12);
+        m_masonryLayout->setContentsMargins(0, 0, 0, 0);
+        for (const SkinLibraryItem &item : m_skins)
+            m_masonryLayout->addWidget(createMasonryCard(item));
+    }
+}
+
+QWidget *CommunitySkinPage::createListCard(const SkinLibraryItem &item)
+{
+    auto *card = new QWidget(m_cardHost);
+    card->setObjectName(QStringLiteral("modCardListItem"));
+    card->setFixedHeight(kListCardHeight);
+    card->setCursor(Qt::PointingHandCursor);
+    card->setProperty("skinId", item.id);
+    card->installEventFilter(this);
+
+    auto *mainLayout = new QHBoxLayout(card);
+    mainLayout->setContentsMargins(14, 12, 14, 12);
+    mainLayout->setSpacing(14);
+
+    auto *icon = new QLabel(card);
+    icon->setFixedSize(kListIconSize, kListIconSize);
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    {
+        // 头部加载前的占位：同色系字母块，不会一开始就空一块
+        const QString name = item.name.trimmed();
+        const QString letter = name.isEmpty() ? QStringLiteral("?") : name.left(1).toUpper();
+        QColor c1, c2;
+        MasonryContentCard::paletteForSeed(QStringLiteral("skin:%1").arg(item.id), c1, c2);
+        const qreal dpr = qMax<qreal>(1.0, icon->devicePixelRatioF());
+        QPixmap placeholder = MasonryContentCard::makeLogoPixmap(
+            c1, c2, letter, qRound(kListIconSize * dpr));
+        placeholder.setDevicePixelRatio(dpr);
+        icon->setPixmap(placeholder);
+    }
+    mainLayout->addWidget(icon);
+
+    auto *info = new QWidget(card);
+    info->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    auto *infoLayout = new QVBoxLayout(info);
+    infoLayout->setContentsMargins(0, 0, 0, 0);
+    infoLayout->setSpacing(6);
+
+    auto *name = new QLabel(displayName(item.name), info);
+    name->setObjectName(QStringLiteral("modCardName"));
+    infoLayout->addWidget(name);
+
+    auto *meta = new QLabel(cardMetaText(item), info);
+    meta->setObjectName(QStringLiteral("forumMuted"));
+    meta->setWordWrap(false);
+    infoLayout->addWidget(meta);
+    mainLayout->addWidget(info, 1);
+
+    m_cardWidgets.append(card);
+
+    // 列表式图标只取头部，异步回填（字节走页面缓存）
+    const QPointer<QLabel> iconGuard(icon);
+    const QString url = item.url;
+    fetchPng(url, [this, iconGuard, url](bool ok, const QByteArray &data) {
+        if (!iconGuard)
+            return;
+        QImage skin;
+        if (ok)
+            skin.loadFromData(data);
+        const QPixmap head = headPixmapFor(skin, kListIconSize, iconGuard->devicePixelRatioF());
+        if (head.isNull())
+        {
+            iconGuard->clear();
+            iconGuard->setText(tr("失败"));
+            return;
+        }
+        iconGuard->setPixmap(head);
+    });
+
+    return card;
+}
+
+QWidget *CommunitySkinPage::createMasonryCard(const SkinLibraryItem &item)
+{
+    auto *card = new QWidget(m_cardHost);
+    card->setObjectName(QStringLiteral("contentCard"));
+    card->setFixedWidth(kMasonryCardWidth);
+    card->setCursor(Qt::PointingHandCursor);
+    card->setProperty("skinId", item.id);
+    card->installEventFilter(this);
+
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(kMasonryCardBorder, kMasonryCardBorder,
+                                   kMasonryCardBorder, kMasonryCardBorder);
+    cardLayout->setSpacing(0);
+
+    auto *banner = new QLabel(card);
+    banner->setObjectName(QStringLiteral("contentCardBanner"));
+    banner->setFixedSize(kMasonryCardWidth - 2 * kMasonryCardBorder, kMasonryBannerHeight);
+    banner->setAlignment(Qt::AlignCenter);
+    banner->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    banner->setPixmap(composeCardBanner(item, QImage(), QPixmap()));
+    cardLayout->addWidget(banner);
+
+    auto *body = new QWidget(card);
+    body->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    auto *bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(12, 14, 12, 12);
+    bodyLayout->setSpacing(6);
+
+    auto *name = new QLabel(displayName(item.name), body);
+    name->setObjectName(QStringLiteral("modCardName"));
+    bodyLayout->addWidget(name);
+
+    auto *meta = new QLabel(cardMetaText(item), body);
+    meta->setObjectName(QStringLiteral("forumMuted"));
+    meta->setWordWrap(false);
+    bodyLayout->addWidget(meta);
+    bodyLayout->addStretch(1);
+    cardLayout->addWidget(body);
+
+    m_cardWidgets.append(card);
+
+    // 封面区：整只皮肤先离屏渲染成 3D 模型再贴进横幅；拿不到 GL 时退回头部图标
+    const QPointer<QLabel> bannerGuard(banner);
+    fetchPng(item.url, [this, bannerGuard, item](bool ok, const QByteArray &data) {
+        if (!bannerGuard)
+            return;
+        QImage skin;
+        if (ok)
+            skin.loadFromData(data);
+        if (skin.isNull())
+        {
+            bannerGuard->clear();
+            bannerGuard->setText(tr("加载失败"));
+            return;
+        }
+        bannerGuard->setText(QString());
+        const QPixmap model = renderModelPreview(skin, item.model, item.url);
+        bannerGuard->setPixmap(composeCardBanner(item, skin, model));
+    });
+
+    return card;
+}
+
+QPixmap CommunitySkinPage::composeCardBanner(const SkinLibraryItem &item, const QImage &skin,
+                                             const QPixmap &modelPreview) const
+{
+    const int w = kMasonryCardWidth - 2 * kMasonryCardBorder;
+    const int h = kMasonryBannerHeight;
+    QPixmap banner(w, h);
+    banner.fill(Qt::transparent);
+
+    // 皮肤头部的主色用来铺底色，3D 模型和卡片色调是一套的
+    const QImage headImage = SkinDownloader::cropHeadPortrait(skin, 96);
+    const QPixmap head = QPixmap::fromImage(headImage);
+    QColor c1, c2;
+    if (!MasonryContentCard::paletteForIcon(head, c1, c2))
+        MasonryContentCard::paletteForSeed(QStringLiteral("skin:%1").arg(item.id), c1, c2);
+
+    QPainter p(&banner);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(0, 0, w, h), 16, 16);
+    p.setClipPath(clip);
+
+    QLinearGradient gradient(0, 0, w, h);
+    gradient.setColorAt(0.0, c1);
+    gradient.setColorAt(1.0, c2);
+    p.fillRect(QRect(0, 0, w, h), gradient);
+
+    // 左上角一点柔光，和模组瀑布流封面同一套观感
+    QRadialGradient glow(w * 0.22, h * 0.26, w * 0.75);
+    glow.setColorAt(0.0, QColor(255, 255, 255, 70));
+    glow.setColorAt(0.55, Qt::transparent);
+    p.fillRect(QRect(0, 0, w, h), glow);
+
+    const bool headFallback = modelPreview.isNull();
+    const QPixmap visual = headFallback ? head : modelPreview;
+    if (!visual.isNull())
+    {
+        const int maxW = w - 24;
+        const int maxH = h - 16;
+        const QPixmap scaled = visual.scaled(maxW, maxH, Qt::KeepAspectRatio,
+                                             headFallback ? Qt::FastTransformation
+                                                          : Qt::SmoothTransformation);
+        p.drawPixmap((w - scaled.width()) / 2, (h - scaled.height()) / 2, scaled);
+    }
+    else
+    {
+        // 皮肤还没回来时先放名字首字
+        const QString trimmed = item.name.trimmed();
+        const QString letter = trimmed.isEmpty() ? QStringLiteral("?") : trimmed.left(1).toUpper();
+        QFont font = p.font();
+        font.setBold(true);
+        font.setPixelSize(qRound(h * 0.42));
+        p.setFont(font);
+        p.setPen(QColor(255, 255, 255, 235));
+        p.drawText(QRectF(0, 0, w, h), Qt::AlignCenter, letter);
+    }
+    p.end();
+    return banner;
+}
+
+QPixmap CommunitySkinPage::renderModelPreview(const QImage &skin, const QString &model,
+                                              const QString &url)
+{
+    if (skin.isNull() || url.isEmpty() || m_previewUnavailable)
+        return {};
+
+    const QString cacheKey = QStringLiteral("skin_model3d:%1:%2:%3")
+                                 .arg(url, model).arg(kModelPreviewSize);
+    QPixmap cached;
+    if (QPixmapCache::find(cacheKey, &cached))
+        return cached;
+
+    if (!m_previewRenderer)
+    {
+        // 隐藏的 GL 控件只负责离屏出图，不参与布局；不用时一直不显示
+        auto *renderer = new Skin3DWidget(this);
+        renderer->setFixedSize(kModelPreviewSize, kModelPreviewSize);
+        renderer->setAutoRotate(false);
+        renderer->setBackgroundColor(QColor(0, 0, 0, 0));
+        QSurfaceFormat format = renderer->format();
+        format.setAlphaBufferSize(8);
+        renderer->setFormat(format);
+        renderer->setViewAngles(kPreviewTheta, kPreviewPhi, kPreviewRadius);
+        m_previewRenderer = renderer;
+    }
+
+    const QString modelType = model == QLatin1String("slim") ? QStringLiteral("slim")
+                                                              : QStringLiteral("classic");
+    if (m_previewModel != modelType)
+    {
+        m_previewRenderer->setModelType(modelType == QLatin1String("slim")
+                                            ? SkinModelType::Slim
+                                            : SkinModelType::Default);
+        m_previewModel = modelType;
+    }
+    m_previewRenderer->setSkin(skin);
+    m_previewRenderer->setViewAngles(kPreviewTheta, kPreviewPhi, kPreviewRadius);
+
+    const QImage frame = m_previewRenderer->grabFramebuffer();
+    if (frame.isNull())
+    {
+        // 这台机器拿不到 GL 上下文：后续卡片直接走头部图标兜底，不反复重试
+        m_previewUnavailable = true;
+        return {};
+    }
+
+    // 预览图按像素大小参与后面的圆角横幅合成，不受屏幕缩放影响
+    QImage normalized = frame;
+    normalized.setDevicePixelRatio(1.0);
+    QPixmap preview = QPixmap::fromImage(normalized);
+    preview.setDevicePixelRatio(1.0);
+    QPixmapCache::insert(cacheKey, preview);
+    return preview;
 }
 
 void CommunitySkinPage::updatePager()

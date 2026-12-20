@@ -7,6 +7,7 @@
  *
  * 上方为筛选栏 + 版本列表（与 Java 版安装实例页一致）；
  * 点击版本卡片进入 BedrockVersionDetailPage 进行下载。
+ * 移动端同样使用这套原生列表，数据只取 mcapks.net 接口，不打开内置网页。
  */
 
 #pragma once
@@ -54,14 +55,15 @@ private:
     QString versionTypeName(BedrockVersionType type) const;
     /// 构建与 Java 版安装实例页一致的版本卡片
     QWidget *createVersionCard(const BedrockVersionEntry &entry, int index);
-    /// 将选中态同步到列表卡片（selected 属性）
-    void syncCardSelection();
+    /// 版本类型对应的方块图标（与 Java 版列表的版本图标同一套视觉）
+    QString iconPathForVersion(BedrockVersionType type) const;
 
     // 标题
     QLabel *m_titleLabel;
     QLabel *m_subtitleLabel;
 
     // 筛选栏
+    QLabel *m_sourceLabel;
     QComboBox *m_sourceCombo;
     QComboBox *m_typeCombo;
     QPushButton *m_refreshBtn;
@@ -74,4 +76,5 @@ private:
     QVector<BedrockVersionEntry> m_allVersions;
     QVector<BedrockVersionEntry> m_filteredVersions;
     bool m_loaded; ///< 版本列表是否已加载过（避免每次进入页面都重新拉取）
+    bool m_mobile; ///< 移动端：只用 mcapks.net 接口，列表样式与 Java 版一致
 };

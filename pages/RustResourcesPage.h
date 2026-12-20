@@ -51,6 +51,8 @@ private:
     void updateButtons();
 
     HorizonModsService::Kind serviceKind() const;
+    /** 当前分类对应的内容类型键（mod / resourcepack / shader / datapack / modpack） */
+    QString kindKey() const;
     QString categoryTitle(Category category) const;
     QString categoryHint(Category category) const;
     QString instanceId() const;

@@ -5,10 +5,11 @@
  *
  * 入口：基岩版下载页点击版本卡片进入。
  *
- * 顶部（参考 Java 版 LoaderDetailPage）：
- *   文件名 / 保存位置 / 下载按钮，无加载器选择。
- * 下方：
- *   版本详情信息、网盘链接（Android）、下载进度、返回/打开目录。
+ * 电脑端 Windows 版（mcappx）：
+ *   文件名 / 保存位置 / 下载节点 / 下载按钮，与 Java 版填写区一致。
+ * Android 版（mcapks / bbk）：
+ *   页面内直接选择 64 位 / 32 位架构和网盘线路，点开后在系统浏览器下载，
+ *   不使用内置网页窗口；数据来自 mcapks.net 接口。
  */
 
 #pragma once
@@ -49,16 +50,20 @@ private slots:
     void onDownloadClicked();
     void onBrowseSavePathClicked();
     void onOpenFolderClicked();
-    void onLinkClicked();
-    void onCopyPasswordClicked();
-    void onDownloadLinksFetched(const QString &version, const QVector<BedrockCloudLink> &links);
-    void onDownloadLinksFailed(const QString &version, const QString &error);
+    void onLinkClicked(QListWidgetItem *item);
+    void onArchitectureChanged();
+    void onDownloadLinksFetched(const QString &version, const QString &abi,
+                                const QString &resolvedType,
+                                const QVector<BedrockCloudLink> &links);
+    void onDownloadLinksFailed(const QString &version, const QString &abi,
+                               const QString &error);
 
 private:
     void initUI();
     void loadInstanceFolders();
     void updateDetailInfo();
     void populateLinks();
+    void fetchLinksForCurrentAbi();
     void startDownload();
     void probeNodeSpeeds();
     void beginDownloadAttempt();
@@ -69,7 +74,11 @@ private:
     QString saveDir() const;
     QString versionTypeName(BedrockVersionType type) const;
     QString formatFileSize(qint64 bytes) const;
+    QString abiDisplayName(const QString &abi) const;
     bool isMcappx() const;
+    bool isAndroidSource() const;
+    /// 在系统浏览器里打开指定网盘链接（不使用内置网页窗口）
+    void openCloudLink(int index);
 
     // 顶部（与 Java 版一致，不含加载器）
     QLineEdit *m_fileNameEdit;
@@ -80,11 +89,18 @@ private:
     QComboBox *m_nodeCombo;
     /// 下载完自动安装开关
     CustomCheckBox *m_autoInstallCheck = nullptr;
+    /// 电脑端（mcappx Windows 版）的下载填写区，Android 版时整块隐藏
+    QWidget *m_desktopControls = nullptr;
 
     // 下方详情信息
     QLabel *m_versionInfoLabel;
+    /// 安装包架构选择（仅 mcapks 源：64 位 / 32 位）
+    QWidget *m_abiWidget = nullptr;
+    QComboBox *m_abiCombo = nullptr;
+    /// 网盘线路面板（Android 版）
+    QWidget *m_linksPanel = nullptr;
+    QLabel *m_linksHintLabel = nullptr;
     QListWidget *m_linksList;
-    QPushButton *m_copyPasswordBtn;
     QProgressBar *m_progressBar;
     QLabel *m_progressLabel;
     QPushButton *m_openFolderBtn;
@@ -92,9 +108,12 @@ private:
     // 数据
     BedrockVersionEntry m_entry;
     QVector<BedrockCloudLink> m_links;
-    MultiThreadDownloader *m_downloader;
+    MultiThreadDownloader *m_downloader = nullptr;
     QString m_activeTaskId;
     bool m_pendingOpenAfterFetch;
+    /// 当前 / 建议的安装包架构（v8a / v7a）以及接口实际返回的架构
+    QString m_requestedAbi;
+    QString m_resolvedAbi;
 
     /// 待尝试的下载节点队列（第一个正在下载，失败后换下一个）
     QStringList m_attemptQueue;
