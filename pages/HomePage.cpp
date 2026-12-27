@@ -564,6 +564,10 @@ HomePage::HomePage(QWidget *parent)
   });
   connect(layoutStore, &UiLayoutStore::selectionChanged, this, &HomePage::applyEditSelection);
   connect(layoutStore, &UiLayoutStore::editModeChanged, this, [this](bool enabled) {
+    // 用户隐藏的卡片/小按钮在编辑态显示、普通态隐藏，模式切换时重建一次
+    rebuildContent();
+    rebuildQuickLinksContent();
+    rebuildWebsitesContent();
     applyEditSelection();
     updateEditHandles();
     if (m_contentArea)
@@ -1482,15 +1486,27 @@ void HomePage::rebuildContent()
     delete item;
 
   // ── 首页大卡片：顺序由「界面编辑」保存，轮播图也是其中一张 ──
+  UiLayoutStore *store = UiLayoutStore::instance();
+  const bool editMode = store->isEditMode();
   QSet<QString> usedTypes;
-  const QStringList order = UiLayoutStore::instance()->homeCardOrder();
+  const QStringList order = store->homeCardOrder();
   for (const QString &type : order)
   {
+    const bool userHidden = store->isItemHidden(QStringLiteral("homeCard"), type);
+    if (userHidden && !editMode)
+      continue;
     QWidget *section = sectionWidget(type);
     if (!section)
       continue;
     usedTypes << type;
     m_contentLayout->addWidget(section);
+    const bool marker = userHidden && editMode;
+    if (section->property("editHidden").toBool() != marker)
+    {
+      section->setProperty("editHidden", marker);
+      section->style()->unpolish(section);
+      section->style()->polish(section);
+    }
   }
   m_contentLayout->addStretch();
 
@@ -1554,7 +1570,7 @@ QWidget* HomePage::sectionWidget(const QString &type)
     handle->setObjectName(QStringLiteral("homeCardEditHandle"));
     handle->setFixedSize(56, 28);
     handle->setCursor(Qt::PointingHandCursor);
-    handle->setToolTip(tr("选中这张卡片，用底部的编辑条调整顺序"));
+    handle->setToolTip(tr("选中这张卡片，用底部的编辑条调整顺序或隐藏"));
     handle->setVisible(UiLayoutStore::instance()->isEditMode());
     handle->raise();
     QObject::connect(handle, &QPushButton::clicked, this, [type]() {
@@ -2384,7 +2400,10 @@ void HomePage::rebuildQuickLinksContent()
   }
 
   const QString key = quickLinksOrderKey();
-  const QStringList order = UiLayoutStore::instance()->homeSmallOrder(key);
+  UiLayoutStore *store = UiLayoutStore::instance();
+  const bool editMode = store->isEditMode();
+  const QString hiddenScope = QStringLiteral("homeSmall/") + key;
+  const QStringList order = store->homeSmallOrder(key);
   QList<QuickLinkEntry> ordered;
   QSet<QString> used;
   for (const QString &id : order)
@@ -2410,11 +2429,15 @@ void HomePage::rebuildQuickLinksContent()
 
   for (const QuickLinkEntry &entry : ordered)
   {
+    const bool userHidden = store->isItemHidden(hiddenScope, entry.id);
+    if (userHidden && !editMode)
+      continue;
     QString iconPath = QString(":/Images/Icons/%1.svg").arg(entry.icon);
     auto *card = createQuickLinkCard(iconPath, entry.label, nullptr);
     card->setProperty("uiEditKind", QStringLiteral("homeSmall"));
     card->setProperty("uiEditId", entry.id);
     card->setProperty("uiEditParent", key);
+    card->setProperty("editHidden", userHidden && editMode);
     QObject::connect(static_cast<QPushButton*>(card), &QPushButton::clicked, this,
                      [this, entry, key]() {
                        UiLayoutStore *store = UiLayoutStore::instance();
@@ -3260,10 +3283,17 @@ void HomePage::rebuildWebsitesContent()
   };
 
   const QString key = QStringLiteral("websites");
-  const QStringList order = UiLayoutStore::instance()->homeSmallOrder(key);
+  UiLayoutStore *store = UiLayoutStore::instance();
+  const bool editMode = store->isEditMode();
+  const QString hiddenScope = QStringLiteral("homeSmall/") + key;
+  const QStringList order = store->homeSmallOrder(key);
   QSet<QString> used;
-  auto addSite = [this, key](const WebsiteEntry &site) {
+  auto addSite = [this, key, store, editMode, hiddenScope](const WebsiteEntry &site) {
+    const bool userHidden = store->isItemHidden(hiddenScope, site.id);
+    if (userHidden && !editMode)
+      return;
     QWidget *card = createWebsiteCard(site.name, site.url, site.id, key);
+    card->setProperty("editHidden", userHidden && editMode);
     m_websitesLayout->addWidget(card);
   };
   for (const QString &id : order)

@@ -142,7 +142,7 @@ void InstanceRecordingsPage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // 顶部筛选卡：行1=搜索+来源，行2=时间/大小/排序+统计（与本地资源页两行统一）
     QWidget *filterCard = new QWidget(this);
@@ -239,7 +239,7 @@ void InstanceRecordingsPage::initUI()
     m_scrollArea->setFrameShape(QFrame::NoFrame);
     m_cardContainer = new QWidget();
     m_cardListLayout = new QVBoxLayout(m_cardContainer);
-    m_cardListLayout->setContentsMargins(14, 0, 14, 0);
+    m_cardListLayout->setContentsMargins(14, 6, 14, 0);
     m_cardListLayout->setSpacing(8);
     m_cardListLayout->addStretch();
     m_scrollArea->setWidget(m_cardContainer);

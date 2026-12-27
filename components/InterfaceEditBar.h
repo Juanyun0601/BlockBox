@@ -31,5 +31,6 @@ private:
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_crossBtn = nullptr;
+    QPushButton *m_hideBtn = nullptr;
     QPushButton *m_doneBtn = nullptr;
 };

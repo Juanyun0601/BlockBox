@@ -23,7 +23,13 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QCoreApplication>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QEvent>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QMutex>
@@ -88,6 +94,7 @@
 #include "utils/AiMarkdownStyle.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/ForumAccountService.h"
+#include "utils/UiDragDrop.h"
 #include "utils/GameScreenshot.h"
 #include "utils/IconHelper.h"
 #include "utils/SettingsManager.h"
@@ -263,6 +270,7 @@ namespace
             {QStringLiteral("web_search"), QObject::tr("搜索")},
             {QStringLiteral("fetch_webpage"), QObject::tr("网页阅读")},
             {QStringLiteral("list_instances"), QObject::tr("列出实例")},
+            {QStringLiteral("get_current_instance"), QObject::tr("查看当前实例位置")},
             {QStringLiteral("check_loader_compatibility"), QObject::tr("检查加载器兼容性")},
             {QStringLiteral("get_game_versions"), QObject::tr("获取游戏版本")},
             {QStringLiteral("analyze_crash_log"), QObject::tr("分析崩溃日志")},
@@ -384,7 +392,11 @@ namespace
     QPair<int, int> computeFileDiffStat(const QJsonObject &args)
     {
         // 1) patch / diff 文本：按行首 +/- 统计（忽略 +++/--- 头与 @@ 段落）
-        const QString diff = args.value(QLatin1String("diff")).toString();
+        QString diff = args.value(QLatin1String("diff")).toString();
+        if (diff.isEmpty())
+        {
+            diff = args.value(QLatin1String("patch")).toString();
+        }
         if (!diff.isEmpty())
         {
             int add = 0, del = 0;
@@ -446,7 +458,8 @@ namespace
     QString toolArgsDigest(const QJsonObject &args)
     {
         for (const char *key : {"query", "url", "question", "instance_path", "file_path",
-                                "path", "project_id", "version_id", "new_version", "loader"})
+                                "path", "project_id", "version_id", "new_version", "loader",
+                                "plugin_id", "package", "dir"})
         {
             const QString v = args.value(QLatin1String(key)).toString();
             if (!v.isEmpty())
@@ -455,6 +468,228 @@ namespace
             }
         }
         return QString();
+    }
+
+    /// 是否为会执行命令行的工具（插件 / 技能可以扩展）
+    bool isCommandToolName(const QString &name)
+    {
+        const QString lower = name.toLower();
+        if (lower == QLatin1String("fabric_mod_build")
+            || lower == QLatin1String("bb_plugin_check")
+            || lower == QLatin1String("bb_plugin_build"))
+        {
+            return true;
+        }
+        static const QStringList kKeywords = {
+            QStringLiteral("command"), QStringLiteral("shell"), QStringLiteral("terminal"),
+            QStringLiteral("bash"), QStringLiteral("powershell"), QStringLiteral("run_cmd"),
+            QStringLiteral("exec")
+        };
+        for (const QString &keyword : kKeywords)
+        {
+            if (lower.contains(keyword))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// 统计一次工具调用实际跑了多少行命令；识别不到具体命令时按一次调用算一行
+    int commandLineCount(const QString &name, const QJsonObject &args)
+    {
+        if (!isCommandToolName(name))
+        {
+            return 0;
+        }
+
+        int lines = 0;
+        const QStringList keys = {
+            QStringLiteral("command"), QStringLiteral("cmd"), QStringLiteral("commands"),
+            QStringLiteral("script"), QStringLiteral("scripts")
+        };
+        auto addLines = [&lines](const QString &text) {
+            if (text.trimmed().isEmpty())
+            {
+                return;
+            }
+            const QStringList parts = text.split(QLatin1Char('\n'));
+            for (const QString &part : parts)
+            {
+                if (!part.trimmed().isEmpty())
+                {
+                    ++lines;
+                }
+            }
+        };
+
+        for (const QString &key : keys)
+        {
+            const QJsonValue value = args.value(key);
+            if (value.isString())
+            {
+                addLines(value.toString());
+            }
+            else if (value.isArray())
+            {
+                for (const QJsonValue &entry : value.toArray())
+                {
+                    if (entry.isString())
+                    {
+                        addLines(entry.toString());
+                    }
+                    else if (entry.isObject())
+                    {
+                        addLines(entry.toObject().value(QLatin1String("command")).toString());
+                    }
+                }
+            }
+        }
+        return lines > 0 ? lines : 1;
+    }
+
+    /// 统计一次工具调用改了多少行代码（新增 + 删除）
+    int codeLineChangeCount(const QString &name, const QJsonObject &args)
+    {
+        if (isFileEditToolName(name))
+        {
+            const QPair<int, int> stat = computeFileDiffStat(args);
+            return (stat.first >= 0 && stat.second >= 0) ? stat.first + stat.second : 0;
+        }
+
+        // 内置的 Fabric 模组 / 方块盒子插件写入工具：files 是 {路径: 文件全文}
+        if (name == QLatin1String("fabric_mod_write")
+            || name == QLatin1String("bb_plugin_write"))
+        {
+            const QJsonObject files = args.value(QLatin1String("files")).toObject();
+            int lines = 0;
+            for (auto it = files.constBegin(); it != files.constEnd(); ++it)
+            {
+                const QString content = it.value().toString();
+                if (!content.isEmpty())
+                {
+                    lines += content.split(QLatin1Char('\n')).size();
+                }
+            }
+            return lines;
+        }
+        return 0;
+    }
+
+    /**
+     * @brief 折叠态过程摘要：已调用N个工具，修改N行代码，运行N行命令
+     *
+     * 没有代码修改 / 命令执行时只保留对应的非零项，避免出现「0 行」噪音。
+     * 失败的工具不计入修改和命令行数。
+     */
+    QString agentToolSummaryText(const QList<AgentToolCall> &calls)
+    {
+        int changedLines = 0;
+        int commandLines = 0;
+        for (const AgentToolCall &call : calls)
+        {
+            if (!call.success)
+            {
+                continue;
+            }
+            QJsonObject args;
+            const QJsonDocument doc = QJsonDocument::fromJson(call.arguments.toUtf8());
+            if (doc.isObject())
+            {
+                args = doc.object();
+            }
+            changedLines += codeLineChangeCount(call.name, args);
+            commandLines += commandLineCount(call.name, args);
+        }
+
+        QStringList parts;
+        parts << QObject::tr("已调用%1个工具").arg(calls.size());
+        if (changedLines > 0)
+        {
+            parts << QObject::tr("修改%1行代码").arg(changedLines);
+        }
+        if (commandLines > 0)
+        {
+            parts << QObject::tr("运行%1行命令").arg(commandLines);
+        }
+        return parts.join(QObject::tr("，"));
+    }
+
+    struct AgentStepsGroup
+    {
+        QFrame *container = nullptr;
+        QLabel *summaryLabel = nullptr;
+        QWidget *body = nullptr;
+        QVBoxLayout *bodyLayout = nullptr;
+    };
+
+    /// 创建工具过程分组的外壳：顶部一行摘要，下面的步骤默认收起
+    AgentStepsGroup createAgentStepsGroup(QWidget *parent)
+    {
+        AgentStepsGroup group;
+        group.container = new QFrame(parent);
+        group.container->setObjectName(QStringLiteral("agentStepsContainer"));
+        auto *containerLayout = new QVBoxLayout(group.container);
+        containerLayout->setContentsMargins(10, 8, 10, 8);
+        containerLayout->setSpacing(4);
+
+        auto *summaryRow = new QPushButton(group.container);
+        summaryRow->setObjectName(QStringLiteral("agentStepsSummaryRow"));
+        summaryRow->setCursor(Qt::PointingHandCursor);
+        summaryRow->setFlat(true);
+        auto *summaryLayout = new QHBoxLayout(summaryRow);
+        summaryLayout->setContentsMargins(2, 2, 2, 2);
+        summaryLayout->setSpacing(8);
+
+        group.summaryLabel = new MarkdownOutlinedLabel(QString(), summaryRow);
+        group.summaryLabel->setObjectName(QStringLiteral("agentStepsSummaryLabel"));
+        group.summaryLabel->setTextFormat(Qt::PlainText);
+        group.summaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        summaryLayout->addWidget(group.summaryLabel, 1);
+
+        auto *chevronLabel = new QLabel(summaryRow);
+        chevronLabel->setObjectName(QStringLiteral("agentStepsSummaryChevron"));
+        chevronLabel->setFixedSize(kChevronSize, kChevronSize);
+        chevronLabel->setAlignment(Qt::AlignCenter);
+        setChevronPixmap(chevronLabel, false);
+        summaryLayout->addWidget(chevronLabel);
+
+        containerLayout->addWidget(summaryRow);
+
+        group.body = new QWidget(group.container);
+        group.body->setObjectName(QStringLiteral("agentStepsBody"));
+        group.bodyLayout = new QVBoxLayout(group.body);
+        group.bodyLayout->setContentsMargins(0, 0, 0, 0);
+        group.bodyLayout->setSpacing(4);
+        group.body->setVisible(false);
+        containerLayout->addWidget(group.body);
+
+        QFrame *container = group.container;
+        QWidget *body = group.body;
+        QObject::connect(summaryRow, &QPushButton::clicked, container,
+                         [body, chevronLabel]() {
+            const bool visible = !body->isVisible();
+            body->setVisible(visible);
+            setChevronPixmap(chevronLabel, visible);
+        });
+
+        return group;
+    }
+
+    /// 按工具调用记录刷新分组顶部的摘要文字
+    void updateAgentStepsSummary(QWidget *container, const QList<AgentToolCall> &calls)
+    {
+        if (!container)
+        {
+            return;
+        }
+        if (auto *label = container->findChild<QLabel *>(
+                QStringLiteral("agentStepsSummaryLabel")))
+        {
+            const QString text = agentToolSummaryText(calls);
+            label->setText(text);
+            label->setToolTip(text);
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -973,10 +1208,15 @@ void AiChatPage::initUI()
     m_convLayout = new QVBoxLayout(m_convContainer);
     m_convLayout->setContentsMargins(0, 8, 0, 4);
     m_convLayout->setSpacing(2);
+    // 左侧对话列表支持拖拽排序：只在对话拖拽进行中才接落点，
+    // 平时不接受 drop，免得挡住窗口的「拖文件进来」通用投放。
+    m_convContainer->setAcceptDrops(false);
+    m_convContainer->installEventFilter(this);
 
     // 对话列表分组标题（与 SubNavPanel 分组标题一致）
     auto *groupTitle = new QLabel(tr("对话"), m_convContainer);
     groupTitle->setObjectName("subNavGroupTitle");
+    groupTitle->setToolTip(tr("拖动对话可调整顺序"));
     m_convLayout->addWidget(groupTitle);
 
     // 新建对话按钮（置顶：对话再多也不用滚到底部找）
@@ -999,6 +1239,9 @@ void AiChatPage::initUI()
     m_selectionHighlight->setObjectName("subNavHighlight");
     m_selectionHighlight->setVisible(false);
     m_selectionHighlight->lower();
+
+    m_convDropIndicator = new UiDropIndicator(m_convContainer);
+    m_convDropIndicator->hideLine();
 
     // 对话按钮通过 addConversation 动态插入空提示之后、底部 stretch 之前
 
@@ -1463,6 +1706,7 @@ void AiChatPage::initConnections()
 {
     m_aiService = new AiService(this);
     m_aiService->setPermissionMode(m_permissionMode);
+    m_aiService->setInstanceContext(m_instancePath, m_instanceVersion, m_instanceLoader);
 
     connect(m_newConvBtn, &QPushButton::clicked, this, &AiChatPage::onNewConversation);
     // 发送按钮：流式期间作为"停止"按钮，否则作为"发送"按钮
@@ -1750,6 +1994,63 @@ void AiChatPage::initConnections()
 
 bool AiChatPage::eventFilter(QObject *obj, QEvent *event)
 {
+    if (m_convContainer && obj == m_convContainer
+        && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
+            || event->type() == QEvent::DragLeave || event->type() == QEvent::Drop))
+    {
+        if (handleConvDrop(event))
+            return true;
+    }
+
+    if (QPushButton *convBtn = qobject_cast<QPushButton *>(obj))
+    {
+        if (convBtn->property("convId").isValid())
+        {
+            if (event->type() == QEvent::MouseButtonPress)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->button() == Qt::LeftButton)
+                {
+                    m_convDragPressButton = convBtn;
+                    m_convDragPressGlobalPos = mouse->globalPosition().toPoint();
+                }
+            }
+            else if (event->type() == QEvent::MouseMove)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (m_convDragPressButton == convBtn && (mouse->buttons() & Qt::LeftButton))
+                {
+                    const QPoint delta = mouse->globalPosition().toPoint() - m_convDragPressGlobalPos;
+                    if (delta.manhattanLength() >= QApplication::startDragDistance())
+                    {
+                        const QString convId = convBtn->property("convId").toString();
+                        m_convDragPressButton = nullptr;
+                        m_convDragSuppressClick = true;
+                        convBtn->setDown(false);
+                        const QPoint hotSpot = convBtn->mapFromGlobal(m_convDragPressGlobalPos);
+                        if (m_convContainer)
+                            m_convContainer->setAcceptDrops(true);
+                        UiDragDrop::startDrag(convBtn, QStringLiteral("aiConv"), convId,
+                                              QString(), hotSpot);
+                        if (m_convContainer)
+                            m_convContainer->setAcceptDrops(false);
+                        if (m_convDropIndicator)
+                            m_convDropIndicator->hideLine();
+                        QTimer::singleShot(200, this, [this]() {
+                            m_convDragSuppressClick = false;
+                        });
+                        return true;
+                    }
+                }
+            }
+            else if (event->type() == QEvent::MouseButtonRelease)
+            {
+                if (m_convDragPressButton == convBtn)
+                    m_convDragPressButton = nullptr;
+            }
+        }
+    }
+
     if (obj == m_inputEdit)
     {
         if (event->type() == QEvent::FocusIn)
@@ -1909,12 +2210,210 @@ void AiChatPage::updateConvEmptyHint()
     }
 }
 
+bool AiChatPage::handleConvDrop(QEvent *event)
+{
+    if (event->type() == QEvent::DragLeave)
+    {
+        if (m_convDropIndicator)
+            m_convDropIndicator->hideLine();
+        return false;
+    }
+
+    const QMimeData *mime = nullptr;
+    QPoint pos;
+    if (event->type() == QEvent::Drop)
+    {
+        auto *drop = static_cast<QDropEvent *>(event);
+        mime = drop->mimeData();
+        pos = drop->position().toPoint();
+    }
+    else
+    {
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        mime = move->mimeData();
+        pos = move->position().toPoint();
+    }
+
+    UiDragDrop::Payload payload;
+    if (!UiDragDrop::parseMimeData(mime, &payload)
+        || payload.kind != QLatin1String("aiConv")
+        || payload.id.isEmpty())
+    {
+        if (m_convDropIndicator)
+            m_convDropIndicator->hideLine();
+        return false;
+    }
+
+    QList<QWidget *> widgets;
+    QStringList ids;
+    widgets.reserve(m_convButtons.size());
+    ids.reserve(m_convButtons.size());
+    for (QPushButton *btn : m_convButtons)
+    {
+        if (!btn)
+            continue;
+        widgets.append(btn);
+        ids.append(btn->property("convId").toString());
+    }
+    if (widgets.isEmpty())
+    {
+        if (m_convDropIndicator)
+            m_convDropIndicator->hideLine();
+        return false;
+    }
+
+    const int insertion = UiDragDrop::verticalInsertionIndex(widgets, pos.y());
+    if (!m_convDropIndicator)
+        m_convDropIndicator = new UiDropIndicator(m_convContainer);
+    m_convDropIndicator->showLine(
+        UiDragDrop::verticalIndicatorRect(widgets, insertion, m_convContainer->rect()));
+
+    if (event->type() != QEvent::Drop)
+    {
+        static_cast<QDragMoveEvent *>(event)->acceptProposedAction();
+        return true;
+    }
+
+    auto *drop = static_cast<QDropEvent *>(event);
+    m_convDropIndicator->hideLine();
+    drop->setDropAction(Qt::MoveAction);
+    drop->accept();
+    const QString convId = payload.id;
+    QTimer::singleShot(0, this, [this, convId, ids, insertion]() {
+        reorderConversation(convId, ids, insertion);
+    });
+    return true;
+}
+
+void AiChatPage::reorderConversation(const QString &convId, const QStringList &visibleIds,
+                                     int insertionIndex)
+{
+    if (convId.isEmpty() || insertionIndex < 0 || visibleIds.isEmpty())
+        return;
+
+    auto indexOfConv = [this](const QString &id) -> int {
+        for (int i = 0; i < m_conversations.size(); ++i)
+        {
+            if (m_conversations.at(i).id == id)
+                return i;
+        }
+        return -1;
+    };
+
+    const int oldIndex = indexOfConv(convId);
+    if (oldIndex < 0 || !visibleIds.contains(convId))
+        return;
+
+    const int currentVisible = visibleIds.indexOf(convId);
+    if (insertionIndex > currentVisible)
+        --insertionIndex;
+
+    QStringList visibleWithout = visibleIds;
+    visibleWithout.removeAll(convId);
+    if (insertionIndex < 0)
+        insertionIndex = 0;
+    if (insertionIndex > visibleWithout.size())
+        insertionIndex = visibleWithout.size();
+
+    const bool hadCurrent = m_currentConvIndex >= 0 && m_currentConvIndex < m_conversations.size();
+    const QString currentId = hadCurrent ? m_conversations.at(m_currentConvIndex).id : QString();
+    const bool hadPending = m_pendingTitleConvIndex >= 0
+                            && m_pendingTitleConvIndex < m_conversations.size();
+    const QString pendingId = hadPending ? m_conversations.at(m_pendingTitleConvIndex).id : QString();
+    const bool hadHistory = m_historyRenderConv >= 0
+                            && m_historyRenderConv < m_conversations.size();
+    const QString historyId = hadHistory ? m_conversations.at(m_historyRenderConv).id : QString();
+
+    const Conversation moved = m_conversations.takeAt(oldIndex);
+    int insertAt = m_conversations.size();
+    if (!visibleWithout.isEmpty())
+    {
+        if (insertionIndex < visibleWithout.size())
+        {
+            const int pos = indexOfConv(visibleWithout.at(insertionIndex));
+            if (pos >= 0)
+                insertAt = pos;
+        }
+        else
+        {
+            const int pos = indexOfConv(visibleWithout.last());
+            if (pos >= 0)
+                insertAt = pos + 1;
+        }
+    }
+    else
+    {
+        insertAt = qBound(0, oldIndex, m_conversations.size());
+    }
+    m_conversations.insert(insertAt, moved);
+
+    m_currentConvIndex = currentId.isEmpty() ? -1 : indexOfConv(currentId);
+    m_pendingTitleConvIndex = pendingId.isEmpty() ? -1 : indexOfConv(pendingId);
+    m_historyRenderConv = historyId.isEmpty() ? -1 : indexOfConv(historyId);
+
+    // 把现有按钮按新的当前模式顺序重新插回布局，避免整排重建丢掉选中态/滚动位置
+    QHash<QString, QPushButton *> buttonById;
+    for (QPushButton *btn : m_convButtons)
+    {
+        if (btn)
+            buttonById.insert(btn->property("convId").toString(), btn);
+    }
+    for (QPushButton *btn : m_convButtons)
+    {
+        if (btn)
+            m_convLayout->removeWidget(btn);
+    }
+    m_convButtons.clear();
+
+    const QList<int> visible = filteredConvIndices();
+    for (int index : visible)
+    {
+        const Conversation &conv = m_conversations.at(index);
+        QPushButton *btn = buttonById.value(conv.id, nullptr);
+        if (!btn)
+            continue;
+        btn->setProperty("convIndex", index);
+        m_convLayout->insertWidget(m_convLayout->count() - 1, btn);
+        m_convButtons.append(btn);
+    }
+
+    m_convContainer->layout()->activate();
+    updateConvButtonTitles();
+    applyConvButtonSelection();
+    saveConversations();
+}
+
+void AiChatPage::applyConvButtonSelection()
+{
+    const QColor themeColor(ThemeManager::instance()->currentThemeColor());
+    const QColor selectedColor = themeColor.isValid() ? themeColor : QColor("#10B981");
+    int selectedPos = -1;
+    for (int i = 0; i < m_convButtons.size(); ++i)
+    {
+        QPushButton *btn = m_convButtons.at(i);
+        if (!btn)
+            continue;
+        const bool selected = m_currentConvIndex >= 0
+            && btn->property("convIndex").toInt() == m_currentConvIndex;
+        btn->setChecked(selected);
+        btn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/nav_ai.svg",
+                                                 selected ? selectedColor : QColor("#666666"), 18));
+        if (selected)
+            selectedPos = i;
+    }
+    if (selectedPos >= 0)
+        slideHighlightTo(selectedPos);
+    else if (m_selectionHighlight)
+        m_selectionHighlight->setVisible(false);
+}
+
 // ============================================================================
 // 对话管理
 // ============================================================================
 
 void AiChatPage::onNewConversation()
 {
+    m_convDragSuppressClick = false;
     // 不可重复创建新对话：当前已处于新对话页面（无选中对话）则直接返回
     if (m_currentConvIndex < 0)
     {
@@ -1974,11 +2473,17 @@ void AiChatPage::addConversation(const Conversation &conv)
         btn->setCursor(Qt::PointingHandCursor);
         btn->setContextMenuPolicy(Qt::CustomContextMenu);
         btn->setProperty("convIndex", index);
+        btn->setProperty("convId", conv.id);
         btn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/nav_ai.svg",
                                                  QColor("#666666"), 18));
         btn->setIconSize(QSize(18, 18));
+        btn->installEventFilter(this);
 
         connect(btn, &QPushButton::clicked, this, [this, btn]() {
+            if (m_convDragSuppressClick) {
+                m_convDragSuppressClick = false;
+                return;
+            }
             int idx = btn->property("convIndex").toInt();
             onConversationSelected(idx);
         });
@@ -2016,6 +2521,8 @@ QList<int> AiChatPage::filteredConvIndices() const
 
 void AiChatPage::rebuildConvButtonsForMode()
 {
+    m_convDragPressButton = nullptr;
+    m_convDragSuppressClick = false;
     // 移除现有按钮（不删除对话数据）
     for (QPushButton *btn : m_convButtons)
     {
@@ -2036,11 +2543,17 @@ void AiChatPage::rebuildConvButtonsForMode()
         btn->setCursor(Qt::PointingHandCursor);
         btn->setContextMenuPolicy(Qt::CustomContextMenu);
         btn->setProperty("convIndex", index);
+        btn->setProperty("convId", conv.id);
         btn->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/nav_ai.svg",
                                                  QColor("#666666"), 18));
         btn->setIconSize(QSize(18, 18));
+        btn->installEventFilter(this);
 
         connect(btn, &QPushButton::clicked, this, [this, btn]() {
+            if (m_convDragSuppressClick) {
+                m_convDragSuppressClick = false;
+                return;
+            }
             int idx = btn->property("convIndex").toInt();
             onConversationSelected(idx);
         });
@@ -2413,6 +2926,12 @@ void AiChatPage::onConvListContextMenu(int index, const QPoint &globalPos)
 
     QAction *renameAction = menu.addAction(tr("重命名对话"));
     QAction *copyAction = menu.addAction(tr("复制对话内容"));
+    QAction *moveUpAction = menu.addAction(tr("上移"));
+    QAction *moveDownAction = menu.addAction(tr("下移"));
+    const QList<int> visibleIndices = filteredConvIndices();
+    const int visiblePos = visibleIndices.indexOf(index);
+    moveUpAction->setEnabled(visiblePos > 0);
+    moveDownAction->setEnabled(visiblePos >= 0 && visiblePos < visibleIndices.size() - 1);
     menu.addSeparator();
     QAction *deleteAction = menu.addAction(tr("删除对话"));
     menu.addSeparator();
@@ -2440,6 +2959,23 @@ void AiChatPage::onConvListContextMenu(int index, const QPoint &globalPos)
     else if (chosen == copyAction)
     {
         onCopyConversation();
+    }
+    else if (chosen == moveUpAction || chosen == moveDownAction)
+    {
+        const QList<int> visible = filteredConvIndices();
+        const int pos = visible.indexOf(index);
+        if (pos >= 0)
+        {
+            QStringList ids;
+            ids.reserve(m_convButtons.size());
+            for (QPushButton *btn : m_convButtons)
+            {
+                if (btn)
+                    ids.append(btn->property("convId").toString());
+            }
+            const int insertion = (chosen == moveUpAction) ? pos - 1 : pos + 2;
+            reorderConversation(m_conversations.at(index).id, ids, insertion);
+        }
     }
     else if (chosen == deleteAction)
     {
@@ -4461,42 +4997,18 @@ QWidget* AiChatPage::createMessageWidget(const QString &text, bool isUser,
     bubble->setObjectName(isUser ? "aiChatUserBubble" : "aiChatAiBubble");
 
     auto *bubbleLayout = new QVBoxLayout(bubble);
-    const int bubblePadH = m_compactMode ? 12 : 16;
-    const int bubblePadV = m_compactMode ? 9 : 12;
-    bubbleLayout->setContentsMargins(bubblePadH, bubblePadV, bubblePadH, bubblePadV);
-    bubbleLayout->setSpacing(images.isEmpty() ? 0 : 6);
-
-    // AI 回答头部：主题色头像 + 品牌名 + 当前模式，和右侧用户气泡形成层次
-    if (!isUser)
+    if (isUser)
     {
-        auto *header = new QWidget(bubble);
-        header->setObjectName("aiChatAiHeader");
-        auto *headerLayout = new QHBoxLayout(header);
-        headerLayout->setContentsMargins(0, 0, 0, 6);
-        headerLayout->setSpacing(8);
-
-        auto *avatar = new QLabel(QStringLiteral("AI"), header);
-        avatar->setObjectName("aiChatAiAvatar");
-        avatar->setAttribute(Qt::WA_StyledBackground, true);
-        avatar->setAlignment(Qt::AlignCenter);
-        avatar->setFixedSize(26, 26);
-        headerLayout->addWidget(avatar);
-
-        auto *nameLabel = new MarkdownOutlinedLabel(QStringLiteral("BlockBox AI"), header);
-        nameLabel->setObjectName("aiChatAiName");
-        nameLabel->setTextFormat(Qt::PlainText);
-        headerLayout->addWidget(nameLabel);
-
-        const bool workMode = m_conversations.value(m_currentConvIndex).mode == 1;
-        auto *modeLabel = new MarkdownOutlinedLabel(
-            workMode ? tr("工作模式") : tr("聊天"), header);
-        modeLabel->setObjectName("aiChatAiTag");
-        modeLabel->setAttribute(Qt::WA_StyledBackground, true);
-        modeLabel->setTextFormat(Qt::PlainText);
-        headerLayout->addWidget(modeLabel);
-        headerLayout->addStretch(1);
-        bubbleLayout->addWidget(header);
+        const int bubblePadH = m_compactMode ? 12 : 16;
+        const int bubblePadV = m_compactMode ? 9 : 12;
+        bubbleLayout->setContentsMargins(bubblePadH, bubblePadV, bubblePadH, bubblePadV);
     }
+    else
+    {
+        // AI 回答不套气泡，文字直接铺在页面背景上；正文自带描边保证可读性
+        bubbleLayout->setContentsMargins(0, 0, 0, 0);
+    }
+    bubbleLayout->setSpacing(images.isEmpty() ? 0 : 6);
 
     // 用户消息且有引用：剥离附加的引用文本块，仅展示用户输入文本，
     // 引用部分改用样式化卡片展示（AI 侧仍通过 content 中的引用文本感知）
@@ -5149,6 +5661,8 @@ void AiChatPage::loadConversations()
 
         Conversation conv;
         conv.id = convObj["id"].toString();
+        if (conv.id.isEmpty())
+            conv.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         conv.title = convObj["title"].toString();
         conv.modelId = convObj["modelId"].toString();
         conv.createdAt = convObj["createdAt"].toString();
@@ -6053,14 +6567,12 @@ void AiChatPage::onAgentToolCallStarted(const QString &name, const QString &argu
         m_typingIndicator = nullptr;
     }
 
-    // 首次创建步骤容器（位于 AI 气泡之前，带主题色边框的浅底分组）
+    // 首次创建步骤容器（位于 AI 气泡之前，顶部一行摘要、步骤默认收起）
     if (!m_currentAgentStepsWidget)
     {
-        m_currentAgentStepsWidget = new QFrame(m_messageContainer);
-        m_currentAgentStepsWidget->setObjectName("agentStepsContainer");
-        m_currentAgentStepsLayout = new QVBoxLayout(m_currentAgentStepsWidget);
-        m_currentAgentStepsLayout->setContentsMargins(10, 8, 10, 8);
-        m_currentAgentStepsLayout->setSpacing(4);
+        const AgentStepsGroup group = createAgentStepsGroup(m_messageContainer);
+        m_currentAgentStepsWidget = group.container;
+        m_currentAgentStepsLayout = group.bodyLayout;
 
         // 插入到 AI 气泡之前（若已存在），否则插到 stretch 之前
         int insertPos = m_messageLayout->count() - 1;
@@ -6082,6 +6594,7 @@ void AiChatPage::onAgentToolCallStarted(const QString &name, const QString &argu
     rec.name = name;
     rec.arguments = arguments;
     m_currentAgentToolCalls.append(rec);
+    updateAgentStepsSummary(m_currentAgentStepsWidget, m_currentAgentToolCalls);
 
     // 滚动到底部
     QScrollBar *sb = m_messageArea->verticalScrollBar();
@@ -6097,6 +6610,7 @@ void AiChatPage::onAgentToolCallFinished(const QString &name, const QString &res
         m_currentAgentToolCalls.last().resultSummary = resultSummary;
         m_currentAgentToolCalls.last().durationMs = durationMs;
         m_currentAgentToolCalls.last().success = success;
+        updateAgentStepsSummary(m_currentAgentStepsWidget, m_currentAgentToolCalls);
     }
 
     // 工具调用结束，恢复思考状态（仍处于流式）
@@ -7046,14 +7560,8 @@ QWidget *AiChatPage::createAgentStepsWidget(const QList<AgentToolCall> &toolCall
         return nullptr;
     }
 
-    // 步骤容器（带主题色边框的浅底分组，步骤行直接平铺在消息流中）
-    auto *stepsWidget = new QFrame(m_messageContainer);
-    stepsWidget->setObjectName("agentStepsContainer");
-    auto *stepsLayout = new QVBoxLayout(stepsWidget);
-    stepsLayout->setContentsMargins(10, 8, 10, 8);
-    stepsLayout->setSpacing(4);
-
-    // 历史卡片直接以完成态创建
+    // 步骤容器：顶部一行摘要，下面的步骤默认收起
+    const AgentStepsGroup group = createAgentStepsGroup(m_messageContainer);
     for (const AgentToolCall &tc : toolCalls)
     {
         QWidget *card = createToolStepCard(tc.name, tc.arguments, tc.resultSummary,
@@ -7083,10 +7591,11 @@ QWidget *AiChatPage::createAgentStepsWidget(const QList<AgentToolCall> &toolCall
             errLabel->style()->polish(errLabel);
             card->findChild<QWidget*>("agentToolStepDetails")->layout()->addWidget(errLabel);
         }
-        stepsLayout->addWidget(card);
+        group.bodyLayout->addWidget(card);
     }
+    updateAgentStepsSummary(group.container, toolCalls);
 
-    return stepsWidget;
+    return group.container;
 }
 
 void AiChatPage::rebuildToolStepCards(const QList<AgentToolCall> &toolCalls)
@@ -7128,6 +7637,11 @@ void AiChatPage::setInstanceContext(const QString &path, const QString &version,
     m_instancePath = path;
     m_instanceVersion = version;
     m_instanceLoader = loader;
+    // 同步给工作模式 Agent，供 get_current_instance 工具读取当前选择的实例位置
+    if (m_aiService)
+    {
+        m_aiService->setInstanceContext(path, version, loader);
+    }
 }
 
 void AiChatPage::addExternalReference(const ResourceReference &ref)

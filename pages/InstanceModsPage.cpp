@@ -134,7 +134,7 @@ void InstanceModsPage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // 顶部搜索/筛选条：微透明玻璃态卡片
     QWidget *filterCard = new QWidget(this);
@@ -254,11 +254,11 @@ void InstanceModsPage::initUI()
     m_cardContainer = new QWidget();
     if (m_viewMode == ContentViewSwitch::List) {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     } else {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
     m_scrollArea->setWidget(m_cardContainer);
     mainLayout->addWidget(m_scrollArea, 1);
@@ -1074,11 +1074,11 @@ void InstanceModsPage::rebuildCards()
     if (m_cardFlowLayout) { delete m_cardFlowLayout; m_cardFlowLayout = nullptr; }
     if (m_viewMode == ContentViewSwitch::List) {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     } else {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
 
     for (const ModInfo &info : infos)

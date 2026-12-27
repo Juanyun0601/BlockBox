@@ -16,12 +16,16 @@ INCLUDEPATH += $$PWD/..
 SOURCES += search_suggest_probe.cpp \
            ../utils/mod/SearchQueryResolver.cpp \
            ../utils/SearchSuggestSource.cpp \
+           ../utils/SearchSuggestRemote.cpp \
            ../utils/SettingsManager.cpp \
+           ../utils/GameEdition.cpp \
            ../platform.cpp
 
 HEADERS += ../utils/mod/SearchQueryResolver.h \
            ../utils/SearchSuggestSource.h \
+           ../utils/SearchSuggestRemote.h \
            ../utils/SearchSuggestTypes.h \
+           ../utils/GameEdition.h \
            ../utils/SettingsManager.h
 
 # 名称表（mcmod_names.json）在资源里，探针也要能读到

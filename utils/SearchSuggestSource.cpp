@@ -154,4 +154,104 @@ QVector<SearchSuggestEntry> buildContentEntries(const QString &text,
     return out;
 }
 
+QStringList guessKeywords(const QString &categoryKey)
+{
+    const QString key = categoryKey.trimmed().toLower();
+    if (key == QLatin1String("mod")) {
+        return { label("机械动力"), label("钠"), QStringLiteral("JEI"),
+                 label("农夫乐事"), label("暮色森林") };
+    }
+    if (key == QLatin1String("modpack")) {
+        return { QStringLiteral("RLCraft"), QStringLiteral("All the Mods 9"),
+                 QStringLiteral("Better Minecraft"), QStringLiteral("SkyFactory"),
+                 QStringLiteral("Vault Hunters") };
+    }
+    if (key == QLatin1String("resourcepack")) {
+        return { QStringLiteral("Faithful"), QStringLiteral("Fresh Animations"),
+                 QStringLiteral("Stay True"), QStringLiteral("Bare Bones"),
+                 QStringLiteral("Vanilla Tweaks") };
+    }
+    if (key == QLatin1String("shader")) {
+        return { QStringLiteral("Complementary"), QStringLiteral("BSL"),
+                 QStringLiteral("Sildurs"), QStringLiteral("Solas"),
+                 QStringLiteral("Photon") };
+    }
+    if (key == QLatin1String("datapack")) {
+        return { QStringLiteral("Vein Mining"), QStringLiteral("Timber"),
+                 QStringLiteral("Graves"), QStringLiteral("Terralith"),
+                 QStringLiteral("Incendium") };
+    }
+    if (key == QLatin1String("world")) {
+        return { QStringLiteral("Lucky Block"), QStringLiteral("Parkour"),
+                 QStringLiteral("Skyblock"), QStringLiteral("Horror"),
+                 QStringLiteral("Adventure") };
+    }
+    if (key == QLatin1String("bedrock")) {
+        return { QStringLiteral("Actions & Stuff"), QStringLiteral("Furniture"),
+                 QStringLiteral("Cars"), QStringLiteral("Zombies"),
+                 QStringLiteral("Lucky Block") };
+    }
+    if (key == QLatin1String("plugin")) {
+        return { QStringLiteral("Essentials"), QStringLiteral("WorldEdit"),
+                 QStringLiteral("LuckPerms"), QStringLiteral("Vault"),
+                 QStringLiteral("CoreProtect") };
+    }
+    if (key == QLatin1String("schematic")) {
+        return { label("城堡"), label("房子"), label("别墅"),
+                 label("现代"), label("中世纪") };
+    }
+    if (key == QLatin1String("skin")) {
+        return { label("原神"), label("二次元"), label("可爱"),
+                 label("动漫"), label("圣诞") };
+    }
+    return { label("机械动力"), QStringLiteral("JEI"), label("光影"),
+             label("整合包"), label("地图") };
+}
+
+QVector<SearchSuggestEntry> buildIdleContentEntries(const QStringList &recent,
+                                                    const QString &categoryKey,
+                                                    int limit)
+{
+    QVector<SearchSuggestEntry> out;
+    if (limit <= 0)
+        return out;
+
+    const int perGroup = qMax(1, limit / 2);
+    QSet<QString> seen;
+    auto push = [&](const QString &section, const QString &value) {
+        const QString trimmed = value.trimmed();
+        const QString key = normalized(trimmed);
+        if (key.isEmpty() || seen.contains(key) || out.size() >= limit)
+            return false;
+        seen.insert(key);
+        SearchSuggestEntry entry;
+        entry.text = trimmed;
+        entry.display = trimmed;
+        entry.section = section;
+        out.append(entry);
+        return true;
+    };
+
+    const QString historyTitle = label("历史搜索");
+    const QString guessTitle = label("猜你想搜");
+
+    int historyCount = 0;
+    for (const QString &keyword : recent) {
+        if (historyCount >= perGroup)
+            break;
+        if (push(historyTitle, keyword))
+            ++historyCount;
+    }
+
+    int guessCount = 0;
+    const QStringList guesses = guessKeywords(categoryKey);
+    for (const QString &keyword : guesses) {
+        if (guessCount >= perGroup)
+            break;
+        if (push(guessTitle, keyword))
+            ++guessCount;
+    }
+    return out;
+}
+
 } // namespace SearchSuggest

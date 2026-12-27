@@ -12,9 +12,13 @@ class SearchQueryResolver;
 /**
  * @brief 搜索框联想词的公共数据源
  *
- * 两处搜索都复用这一套：全局搜索页（顶栏搜索）与资源下载页。候选只来自
- * 本地已有的东西——最近搜过的词、当前列表里已经有的条目、内置名称表里的
- * 中英文项目名，不额外发网络请求，所以随打随出、断网也一样。
+ * 全局搜索页、资源下载页和各在线资源列表页共用这一套。点进空搜索框时
+ * 给「历史搜索 + 猜你想搜」，输入后候选只来自本地已有的东西——最近搜过
+ * 的词、当前列表里已经有的条目、内置名称表里的中英文项目名，不额外发
+ * 网络请求，所以随打随出、断网也一样。
+ *
+ * 这里只负责本地这一层；本地候选不足时，展示候选的弹窗会通过
+ * SearchSuggestRemote 再向外部联想词接口补几条。
  */
 namespace SearchSuggest {
 
@@ -49,6 +53,25 @@ QVector<SearchSuggestEntry> buildContentEntries(const QString &text,
                                                 const QStringList &loadedTitles,
                                                 const SearchQueryResolver *resolver,
                                                 int limit = 8);
+
+/**
+ * @brief 搜索框还没输入时的「猜你想搜」
+ *
+ * 按内容类型给一批常用搜索词；不联网，也不会因为没历史就空着。
+ * @param categoryKey mod / modpack / resourcepack / shader / datapack / world /
+ *                    bedrock / plugin / schematic / skin
+ */
+QStringList guessKeywords(const QString &categoryKey);
+
+/**
+ * @brief 搜索框刚点到时的完整候选：历史搜索 + 猜你想搜
+ *
+ * 返回的每条都带 section（「历史搜索」或「猜你想搜」），弹窗据此画分组标题。
+ * 没历史时只出「猜你想搜」；limit 统计的是可选中的行数，不含组标题。
+ */
+QVector<SearchSuggestEntry> buildIdleContentEntries(const QStringList &recent,
+                                                    const QString &categoryKey,
+                                                    int limit = 10);
 
 } // namespace SearchSuggest
 

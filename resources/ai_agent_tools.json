@@ -24,6 +24,15 @@
       }
     },
     {
+      "name": "get_current_instance",
+      "description": "获取方块盒子当前选中的实例信息：实例名称、完整位置（路径）、游戏版本与加载器。无参数。用户问「当前实例在哪」「现在用的实例是哪个」「当前选择的实例位置」或要往当前实例操作但不知道路径时优先调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
       "name": "check_loader_compatibility",
       "description": "检查指定加载器与已安装加载器的兼容性，返回能否安装/是否有冲突/是否需依赖",
       "parameters": {
@@ -721,6 +730,749 @@
           }
         },
         "required": ["seed", "mc_version", "dimension"]
+      }
+    },
+    {
+      "name": "fabric_mod_guide",
+      "description": "返回内置 Fabric 模组编写工具的完整用法和写 Java 版 Fabric 模组的要点：工具调用顺序、工程结构、Yarn/Mojang 映射怎么选、注册物品和方块、命令、事件、客户端按键、Mixin、构建与安装的注意事项。第一次写模组或构建报错时先调用它。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "fabric_mod_init",
+      "description": "新建一个可直接构建的 Java 版 Fabric 模组工程（Gradle + Fabric Loom + 自带 Gradle Wrapper），返回工程路径、解析好的 Minecraft / Fabric Loader / Fabric API / Yarn 版本、入口类名和文件清单。用户要写一个还不存在的新模组时先用它；已经有工程时不要重复新建。mc_version 不填默认取方块盒子当前实例的游戏版本，没有实例时取最新稳定版；loader_version、fabric_api_version 不填时，目标就是当前实例会优先沿用实例里的版本，否则自动联网查询；yarn_version 不填会自动联网查询。Java 版本会按目标 Minecraft 版本自动选好。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mod_id": {
+            "type": "string",
+            "description": "模组 id：全小写字母开头，只能用小写字母、数字、下划线和连字符，例如 auto_sort、mending_tools"
+          },
+          "name": {
+            "type": "string",
+            "description": "模组显示名称，例如「一键整理」「自动修复」"
+          },
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录。相对路径放在启动器数据目录的 ai_fabric_mod/projects 下，也接受绝对路径；不填默认是启动器数据目录的 ai_fabric_mod/projects/<mod_id>"
+          },
+          "package": {
+            "type": "string",
+            "description": "可选：Java 包名，如 com.example.autosort；不填默认 com.example.<mod_id>（连字符会换成下划线）"
+          },
+          "mc_version": {
+            "type": "string",
+            "description": "可选：目标 Minecraft 版本，例如 1.20.1、1.21.1、26.4.1；不填按当前实例或最新稳定版"
+          },
+          "loader_version": {
+            "type": "string",
+            "description": "可选：Fabric Loader 版本；不填自动查询"
+          },
+          "yarn_version": {
+            "type": "string",
+            "description": "可选：Yarn 映射版本（如 1.20.1+build.10）；不填自动查询。仅 mappings=yarn 时使用"
+          },
+          "fabric_api_version": {
+            "type": "string",
+            "description": "可选：Fabric API 版本（如 0.92.13+1.20.1）；不填自动查询并在查不到时省略该依赖"
+          },
+          "mappings": {
+            "type": "string",
+            "enum": [
+              "yarn",
+              "mojmap"
+            ],
+            "description": "可选：代码用哪套名字。yarn 默认，和大多数 Fabric 教程一致；mojmap 是 Mojang 官方名字。Minecraft 26.x 起不再需要映射，会自动忽略"
+          },
+          "mod_version": {
+            "type": "string",
+            "description": "可选：模组版本，默认 1.0.0"
+          },
+          "description": {
+            "type": "string",
+            "description": "可选：模组简介，会写进 fabric.mod.json 和 README"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：作者名列表；不填用当前电脑用户名"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "*",
+              "client"
+            ],
+            "description": "可选：运行环境，* 表示客户端和服务端都能装（默认），client 表示仅客户端"
+          },
+          "client_entry": {
+            "type": "boolean",
+            "description": "可选：是否同时生成客户端入口类，默认 true"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "可选：目标目录已有文件时是否覆盖，默认 false（防止误覆盖已有工程）"
+          }
+        },
+        "required": [
+          "mod_id",
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "fabric_mod_read",
+      "description": "读取 Fabric 模组工程里的文件，或列出工程里的源码和资源文件。不给 paths 时返回文件清单（含大小和构建出的 jar）；给了 paths 返回文本内容（二进制文件只报大小）。改代码前先用它读一遍，别凭记忆改。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次 fabric_mod_init 或 fabric_mod_build 用过的工程"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：要读的文件，用相对工程根的路径（如 src/main/java/com/example/mod/Mod.java、build.gradle）；一次最多 20 个"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "description": "可选：每个文件最多返回多少字符，默认 60000"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "fabric_mod_write",
+      "description": "在 Fabric 模组工程里写入或覆盖文件，自动创建父目录，文本按 UTF-8 写。files 是 {相对工程根的路径: 文本内容}；需要放图片等二进制文件时用 files_base64（路径: Base64）。默认覆盖；大文件可以设 append=true 分段追加（单文件上限 1MB，一批最多 8MB）。路径不能越出工程，不能改 gradlew / gradle/wrapper 的 jar / build / .gradle 这些宿主文件。改代码前先 read，写完返回实际写入的清单。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的文本文件：键是相对路径，值是完整内容"
+          },
+          "files_base64": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的二进制文件：键是相对路径，值是 Base64；用于 PNG 等资源"
+          },
+          "append": {
+            "type": "boolean",
+            "description": "可选：true 时把内容追加到已有文件末尾（不存在就新建），用来把大文件分段写；默认 false 覆盖"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "fabric_mod_build",
+      "description": "在工程里运行 gradlew build，把 Java 源码编译、打包成可安装的 jar。返回成功/失败、编译错误摘要、jar 路径和完整构建日志位置。第一次构建会下载 Minecraft 和依赖，通常要几分钟；失败时读错误信息修好源码或 build.gradle 再构建。会自动找一个够用的 JDK，也可以用 java_home 指定。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "java_home": {
+            "type": "string",
+            "description": "可选：JDK 安装目录；不填自动从 JAVA_HOME 和常见 JDK 安装位置里找"
+          },
+          "clean": {
+            "type": "boolean",
+            "description": "可选：先 clean 再构建，默认 false"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "可选：本次构建最多等多少秒，默认 1200，最大 1500"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "fabric_mod_install",
+      "description": "把构建好的模组 jar 复制到 Minecraft 实例的 mods 目录。instance_path 不填时用方块盒子当前实例。会检查实例是不是 Fabric（Quilt 也算）以及有没有 Fabric API，缺少 Fabric API 时给出提醒；不是 Fabric 实例需要 force=true。同名 jar 会被覆盖。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "instance_path": {
+            "type": "string",
+            "description": "可选：Minecraft 实例目录；不填用方块盒子当前实例"
+          },
+          "jar_name": {
+            "type": "string",
+            "description": "可选：build/libs 里指定的 jar 文件名；不填自动选最新的构建产物"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "可选：实例不是 Fabric 也强行复制，默认 false"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "forge_mod_guide",
+      "description": "返回写 Java 版 Forge 模组的完整用法和要点：工具调用顺序、官方 Forge MDK 工程结构、Mojang 官方映射、物品/方块/事件/命令/配置/客户端代码怎么写、ForgeGradle 构建、JDK 要求和 Forge 实例安装注意事项。第一次写 Forge 模组或构建报错时先调用它。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "forge_mod_init",
+      "description": "下载官方 Forge MDK 并新建一个可直接构建的 Java 版 Forge 模组工程，返回工程路径、Minecraft / Forge / ForgeGradle 版本、入口类和 JDK 要求。用户要写一个还不存在的 Forge 模组时先用它；已经有工程时不要重复新建。mc_version 不填默认取方块盒子当前实例的游戏版本；当前实例是同一 MC 的 Forge 实例时 forge_version 会优先沿用实例里的版本，否则查 Forge 官方推荐/最新版。受支持的 MC 版本会用 ForgeGradle 6 的 MDK 底包，再改到目标 Forge 版本；构建需要的 JDK 会在 forge_mod_build 时自动准备。启动器内置，不用装插件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mod_id": {
+            "type": "string",
+            "description": "Forge 模组 id：全小写字母开头，只能用小写字母、数字、下划线（不能用连字符），例如 auto_sort、mending_tools"
+          },
+          "name": {
+            "type": "string",
+            "description": "模组显示名称，例如「一键整理」「自动修复」"
+          },
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填默认是启动器数据目录的 ai_forge_mod/projects/<mod_id>"
+          },
+          "package": {
+            "type": "string",
+            "description": "可选：Java 包名，如 com.example.autosort；不填默认 com.example.<mod_id>"
+          },
+          "mc_version": {
+            "type": "string",
+            "description": "可选：目标 Minecraft 版本，例如 1.20.1、1.21.1；不填按当前实例或最新稳定版"
+          },
+          "forge_version": {
+            "type": "string",
+            "description": "可选：Forge 版本，例如 47.4.32；不填优先用当前 Forge 实例的版本，否则查 Forge 官方推荐版"
+          },
+          "mod_version": {
+            "type": "string",
+            "description": "可选：模组版本，默认 1.0.0"
+          },
+          "description": {
+            "type": "string",
+            "description": "可选：模组简介，会写进 mods.toml 和 README"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：作者名列表；不填用当前电脑用户名"
+          },
+          "license": {
+            "type": "string",
+            "description": "可选：模组许可证，默认 All Rights Reserved"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "可选：目标目录已有文件时是否覆盖，默认 false"
+          }
+        },
+        "required": [
+          "mod_id",
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "forge_mod_read",
+      "description": "读取 Forge 模组工程里的文件，或列出工程里的源码和资源文件。不给 paths 时返回文件清单（含大小和构建出的 jar）；给了 paths 返回文本内容（二进制文件只报大小）。改代码前先用它读一遍，别凭记忆改。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次 forge_mod_init 或 forge_mod_build 用过的工程"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：要读的文件，用相对工程根的路径（如 src/main/java/com/example/mod/Mod.java、build.gradle、src/main/resources/META-INF/mods.toml）；一次最多 20 个"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "description": "可选：每个文件最多返回多少字符，默认 60000"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "forge_mod_write",
+      "description": "在 Forge 模组工程里写入或覆盖文件，自动创建父目录，文本按 UTF-8 写。files 是 {相对工程根的路径: 文本内容}；需要放图片等二进制文件时用 files_base64（路径: Base64）。默认覆盖；大文件可以设 append=true 分段追加（单文件上限 1MB，一批最多 8MB）。路径不能越出工程，不能改 gradlew / gradle/wrapper 的 jar / build / .gradle 这些宿主文件。改代码前先 read，写完返回实际写入的清单。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的文本文件：键是相对路径，值是完整内容"
+          },
+          "files_base64": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的二进制文件：键是相对路径，值是 Base64；用于 PNG 等资源"
+          },
+          "append": {
+            "type": "boolean",
+            "description": "可选：true 时把内容追加到已有文件末尾（不存在就新建），用来把大文件分段写；默认 false 覆盖"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "forge_mod_build",
+      "description": "在 Forge 工程里运行 gradlew build，把 Java 源码编译、打包成可安装的 jar。返回成功/失败、编译错误摘要、jar 路径和完整构建日志位置。ForgeGradle 会要求与目标版本对应的 JDK（1.20.1 要 17，1.21.x 要 21）；本机没有时会自动下载 Adoptium JDK 到启动器数据目录（可用 auto_download_jdk=false 关闭）。第一次构建会下载 ForgeGradle、Minecraft 和 Forge 依赖，通常要几分钟到十几分钟。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "java_home": {
+            "type": "string",
+            "description": "可选：JDK 安装目录；Forge 工程要求版本与目标 Minecraft 对应（1.20.1→17，1.21.x→21），不填自动找或下载"
+          },
+          "auto_download_jdk": {
+            "type": "boolean",
+            "description": "可选：缺对应 JDK 时是否自动下载，默认 true"
+          },
+          "clean": {
+            "type": "boolean",
+            "description": "可选：先 clean 再构建，默认 false"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "可选：本次构建最多等多少秒，默认 1200，最大 1500"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "forge_mod_install",
+      "description": "把构建好的 Forge 模组 jar 复制到 Minecraft 实例的 mods 目录。instance_path 不填时用方块盒子当前实例。会检查实例是不是 Forge；Fabric/Quilt 或 NeoForge 实例装不了，需要 force=true 才能硬装。会检查 Minecraft 版本和 Forge 大版本并给出提醒。同名 jar 会被覆盖。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "instance_path": {
+            "type": "string",
+            "description": "可选：Minecraft 实例目录；不填用方块盒子当前实例"
+          },
+          "jar_name": {
+            "type": "string",
+            "description": "可选：build/libs 里指定的 jar 文件名；不填自动选最新的构建产物"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "可选：实例不是 Forge 也强行复制，默认 false"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "bb_plugin_guide",
+      "description": "返回方块盒子插件编写工具的用法和插件格式要点：工具调用顺序、plugin.json 字段、脚本/样式/Mixin 三种插件怎么写、权限、界面按钮、给 AI 助手提供工具（aiTools）、打包和安装。第一次写插件或校验报错时先调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "bb_plugin_init",
+      "description": "新建一个方块盒子插件工程：写好 plugin.json、默认脚本（或样式 / Mixin）、图标和 README，返回工程目录、插件 id 和文件清单。用户要写一个还不存在的新插件时先用它；已经有工程时不要重复新建。默认建在启动器数据目录的 ai_blockbox_plugin/projects/<plugin_id> 下，也可以用 dir 指定目录。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "plugin_id": {
+            "type": "string",
+            "description": "插件 id：小写字母开头，只能用小写字母、数字、下划线和连字符，例如 quick_tools"
+          },
+          "name": {
+            "type": "string",
+            "description": "插件显示名称，例如「快捷工具栏」"
+          },
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录。相对路径放在 ai_blockbox_plugin/projects 下，也接受绝对路径；不填默认是 projects/<plugin_id>"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["script", "style", "mixin"],
+            "description": "可选：插件类型，默认 script。style 只改启动器外观；mixin 是 JS 钩子脚本（类似 Fabric Mixin）"
+          },
+          "description": {
+            "type": "string",
+            "description": "可选：一句话说明这个插件做什么"
+          },
+          "version": {
+            "type": "string",
+            "description": "可选：插件版本，默认 1.0.0"
+          },
+          "author": {
+            "type": "string",
+            "description": "可选：作者名；不填用当前电脑用户名"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：能力权限 token 数组，如 file:read / network / file:write / ui:style / ui:page / ai:tool / mixin / registry / admin / system；不填会按名称和描述推荐"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：要生成的按钮，每项格式「按钮文字=脚本文件名」，例如 clean.ps1；不填时 script 类型会生成一个默认的「运行插件」按钮"
+          },
+          "style": {
+            "type": "string",
+            "description": "可选：kind=style 时的启动器 QSS；不填会生成 styles/theme.qss 示例"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "可选：目标目录已有文件时是否覆盖同名文件，默认 false"
+          }
+        },
+        "required": ["plugin_id", "name"]
+      }
+    },
+    {
+      "name": "bb_plugin_read",
+      "description": "读取插件工程里的文件，或列出工程里的源码、资源和最近的构建包。不给 paths 时返回文件清单；给了 paths 返回文本内容（二进制只报大小）。改代码前先用它读一遍，别凭记忆改。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次 bb_plugin_init / bb_plugin_build 用过的工程"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：要读的文件，用相对工程根的路径（如 plugin.json、scripts/run.ps1）；一次最多 20 个"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "description": "可选：每个文件最多返回多少字符，默认 60000"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "bb_plugin_write",
+      "description": "在插件工程里写入或覆盖文件，自动创建父目录。files 是 {相对工程根的路径: 文本内容}；图片等二进制用 files_base64（路径: Base64）。默认覆盖；大文件可设 append=true 分段追加（单文件上限 1MB，一批最多 8MB）。plugin.json、.ps1、.bat、.cmd 会自动带 UTF-8 BOM。路径不能越出工程，不能直接写 .BlockBox。改文件前先 read，写完返回写入清单。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的文本文件：键是相对路径，值是完整内容"
+          },
+          "files_base64": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的二进制文件：键是相对路径，值是 Base64；用于 PNG 等资源"
+          },
+          "append": {
+            "type": "boolean",
+            "description": "可选：true 时把内容追加到已有文件末尾（不存在就新建），用来把大文件分段写；默认 false 覆盖"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "bb_plugin_check",
+      "description": "校验插件工程：清单字段、id、权限 token、脚本引用、界面字段、图标、编码、敏感操作越权和 aiTools 结构，并检查 PowerShell 语法（本机有 Node 时也检查 Mixin 的 .js 语法）。返回问题列表；有错误必须先修好再打包。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "bb_plugin_build",
+      "description": "校验通过后把插件工程打包成可导入的 .BlockBox。返回成功 / 失败、插件包路径、大小和文件数；校验不通过不会生成包。默认输出到工程同级的 <插件id>.BlockBox，也可以用 output 指定路径。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "output": {
+            "type": "string",
+            "description": "可选：输出的 .BlockBox 路径；相对路径按工程所在目录解析，也可以给一个目录。不填默认是工程同级的 <插件id>.BlockBox"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "bb_plugin_install",
+      "description": "把构建好的插件包导入方块盒子启动器：优先用 package 指定的 .BlockBox，不填时按 dir 对应的工程找包，或使用最近一次构建的包。会先弹出与手动导入一致的信任确认，用户确认后才安装；同 id 的旧插件会被新包替换。不会关闭启动器，装好后需要重启才能完整生效。用户没有明确要求安装时先问一句。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；用来找同级的 <插件id>.BlockBox，不填用最近一次用过的工程"
+          },
+          "package": {
+            "type": "string",
+            "description": "可选：要导入的 .BlockBox 路径（通常直接用 bb_plugin_build 返回的路径）；相对路径按工程所在目录解析"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "neoforge_mod_guide",
+      "description": "返回写 Java 版 NeoForge 模组的完整用法和要点：工具调用顺序、ModDevGradle 工程结构、src/main/templates 里的模组清单、Mojang 映射、1.21.1+ 入口类和模组清单、物品/方块/事件/配置示例、构建与 NeoForge 实例安装注意事项。第一次写 NeoForge 模组或构建报错时先调用它。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "neoforge_mod_init",
+      "description": "用 ModDevGradle 生成一个可直接构建的 Java 版 NeoForge 模组工程，返回工程路径、Minecraft / NeoForge / ModDevGradle 版本、入口类和 JDK 要求。支持 Minecraft 1.21.1 及以上（1.20.x 和 1.21.0 不支持，请改用 Forge）。用户要写一个还不存在的 NeoForge 模组时先用它；已经有工程时不要重复新建。mc_version 不填默认取当前实例的游戏版本；当前实例是同一 MC 的 NeoForge 实例时 neo_version 会沿用实例版本，否则查 NeoForge 官方列表；构建插件版本自动查询。启动器内置，不用装插件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mod_id": {
+            "type": "string",
+            "description": "NeoForge 模组 id：全小写字母开头，只能用小写字母、数字、下划线（不能用连字符），例如 auto_sort、mending_tools"
+          },
+          "name": {
+            "type": "string",
+            "description": "模组显示名称，例如「一键整理」「自动修复」"
+          },
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填默认是启动器数据目录的 ai_neoforge_mod/projects/<mod_id>"
+          },
+          "package": {
+            "type": "string",
+            "description": "可选：Java 包名；不填默认 com.example.<mod_id>"
+          },
+          "mc_version": {
+            "type": "string",
+            "description": "可选：目标 Minecraft 版本（1.21.1 及以上，如 1.21.1、1.21.11）；不填按当前实例或最新稳定版"
+          },
+          "neoforge_version": {
+            "type": "string",
+            "description": "可选：NeoForge 版本，例如 21.1.268；不填优先用当前 NeoForge 实例的版本，否则查官方列表"
+          },
+          "mod_version": {
+            "type": "string",
+            "description": "可选：模组版本，默认 1.0.0"
+          },
+          "description": {
+            "type": "string",
+            "description": "可选：模组简介，会写进模组清单和 README"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：作者名列表；不填用当前电脑用户名"
+          },
+          "license": {
+            "type": "string",
+            "description": "可选：模组许可证，默认 All Rights Reserved"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "可选：目标目录已有文件时是否覆盖，默认 false"
+          }
+        },
+        "required": [
+          "mod_id",
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "neoforge_mod_read",
+      "description": "读取 NeoForge 模组工程里的文件，或列出工程里的源码、模板和资源文件。不给 paths 时返回文件清单（含大小和构建出的 jar）；给了 paths 返回文本内容（二进制文件只报大小）。改代码或清单模板前先用它读一遍，别凭记忆改。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次 neoforge_mod_init 或 neoforge_mod_build 用过的工程"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选：要读的文件，用相对工程根的路径（如 build.gradle、src/main/templates/META-INF/neoforge.mods.toml、src/main/java/com/example/mod/Mod.java）；一次最多 20 个"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "description": "可选：每个文件最多返回多少字符，默认 60000"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "neoforge_mod_write",
+      "description": "在 NeoForge 模组工程里写入或覆盖文件，自动创建父目录，文本按 UTF-8 写。files 是 {相对工程根的路径: 文本内容}；需要放图片等二进制文件时用 files_base64（路径: Base64）。默认覆盖；大文件可以设 append=true 分段追加（单文件上限 1MB，一批最多 8MB）。改模组清单请改 src/main/templates/META-INF 里的模板；路径不能越出工程，不能改 gradlew / gradle/wrapper 的 jar / build / .gradle 这些宿主文件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的文本文件：键是相对路径，值是完整内容"
+          },
+          "files_base64": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "要写入的二进制文件：键是相对路径，值是 Base64；用于 PNG 等资源"
+          },
+          "append": {
+            "type": "boolean",
+            "description": "可选：true 时把内容追加到已有文件末尾（不存在就新建），用来把大文件分段写；默认 false 覆盖"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "neoforge_mod_build",
+      "description": "在 NeoForge 工程里运行 gradlew build，把 Java 源码编译、打包成可安装的 jar。返回成功/失败、编译错误摘要、jar 路径和完整构建日志位置。ModDevGradle 第一次构建会下载并处理 Minecraft/NeoForge，可能很久（官方文档说可能接近一小时）；默认等 1800 秒，最多可传 3600 秒。缺目标 JDK 时会自动下载 Adoptium JDK（1.21.1–1.21.x→21，26.1+→25；可用 auto_download_jdk=false 关闭）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "java_home": {
+            "type": "string",
+            "description": "可选：JDK 安装目录；NeoForge 工程要求版本与目标 Minecraft 对应（1.21.1–1.21.x→21，26.1+→25）"
+          },
+          "auto_download_jdk": {
+            "type": "boolean",
+            "description": "可选：缺对应 JDK 时是否自动下载，默认 true"
+          },
+          "clean": {
+            "type": "boolean",
+            "description": "可选：先 clean 再构建，默认 false"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "可选：本次构建最多等多少秒，默认 1800，最大 3600"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "neoforge_mod_install",
+      "description": "把构建好的 NeoForge 模组 jar 复制到 Minecraft 实例的 mods 目录。instance_path 不填时用方块盒子当前实例。会检查实例是不是 NeoForge；Fabric/Quilt 或 Forge 实例装不了，需要 force=true 才能硬装。会检查 Minecraft 版本和 NeoForge 版本并给出提醒。同名 jar 会被覆盖。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "可选：工程目录；不填用最近一次用过的工程"
+          },
+          "instance_path": {
+            "type": "string",
+            "description": "可选：Minecraft 实例目录；不填用方块盒子当前实例"
+          },
+          "jar_name": {
+            "type": "string",
+            "description": "可选：build/libs 里指定的 jar 文件名；不填自动选最新的构建产物"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "可选：实例不是 NeoForge 也强行复制，默认 false"
+          }
+        },
+        "required": []
       }
     }
   ]

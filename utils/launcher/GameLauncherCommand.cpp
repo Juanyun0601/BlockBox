@@ -23,6 +23,7 @@
 #include "utils/SettingsManager.h"
 #include "utils/LanguageManager.h"
 #include "utils/auth/AuthlibInjector.h"
+#include "utils/plugin/PluginMixinRuntime.h"
 
 namespace {
 
@@ -1260,6 +1261,21 @@ QStringList GameLauncher::buildLaunchCommand(const LaunchConfig& config)
         args << "--fullscreen";
 
     args << config.gameArgs;
+
+    // 插件 Mixin：启动命令的最终参数列表（JVM 参数 + 主类 + 游戏参数）。
+    // 脚本可以改 args（追加 -D、调整内存、替换主类…），不能取消这次启动。
+    if (PluginMixinRuntime::instance()->hasHandlers(QStringLiteral("launch.command"))) {
+        QVariantMap cmdCtx;
+        cmdCtx.insert(QStringLiteral("instancePath"), instancePath);
+        cmdCtx.insert(QStringLiteral("args"), args);
+        cmdCtx.insert(QStringLiteral("maxMemory"), config.maxMemory);
+        cmdCtx.insert(QStringLiteral("minMemory"), config.minMemory);
+        cmdCtx.insert(QStringLiteral("windowWidth"), config.windowWidth);
+        cmdCtx.insert(QStringLiteral("windowHeight"), config.windowHeight);
+        cmdCtx.insert(QStringLiteral("accountName"), authPlayerName);
+        cmdCtx = PluginMixinRuntime::instance()->call(QStringLiteral("launch.command"), cmdCtx);
+        args = PluginMixinRuntime::listFromVariant(cmdCtx.value(QStringLiteral("args")));
+    }
     return args;
 }
 

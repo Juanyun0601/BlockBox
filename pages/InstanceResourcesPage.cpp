@@ -164,7 +164,7 @@ void InstanceResourcesPage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(8, 8, 8, 8);
-    mainLayout->setSpacing(6);
+    mainLayout->setSpacing(0);
 
     // ---- 顶部 Tab 切换条 ----
     // 容器使用相对布局，指示条 m_tabHighlight 作为子控件置于按钮下方，
@@ -300,7 +300,7 @@ void InstanceResourcesPage::initUI()
 
     m_cardContainer = new QWidget(m_scrollArea);
     m_cardLayout = new QVBoxLayout(m_cardContainer);
-    m_cardLayout->setContentsMargins(0, 0, 0, 0);
+    m_cardLayout->setContentsMargins(0, 6, 0, 0);
     m_cardLayout->setSpacing(6);
     m_cardLayout->addStretch(); // 默认占位 stretch，让卡片在顶部对齐
     m_scrollArea->setWidget(m_cardContainer);

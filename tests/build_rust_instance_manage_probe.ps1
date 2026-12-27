@@ -56,6 +56,10 @@ foreach ($a in ($linkLine -split '\s+')) {
 $libs = $libs | ForEach-Object {
     if ($_ -match '^release[\\/]') { 'build-win-release\' + $_ } else { $_ }
 }
+# 主程序启用了 QJSEngine（插件 Mixin），探针复用主程序对象时也要带上 Qt Qml
+if (-not ($libs | Where-Object { $_ -match 'libQt6Qml\.a$' })) {
+    $libs += "$qt\lib\libQt6Qml.a"
+}
 
 $final = @('-Wl,-subsystem,console', '-mthreads', '-o', $probeExe) + $objects + @($probeObj) + $libs
 Write-Host "objects=$($objects.Count) libargs=$($libs.Count)"

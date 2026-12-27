@@ -875,7 +875,27 @@ Java_com_blockbox_launcher_BlockBoxActivity_nativeFixSdl(JNIEnv *env, jclass)
             if (lf) ::fputs("[bb_fix_sdl] no pending exception after JNI_OnLoad\n", lf);
         }
         if (lf) ::fclose(lf);
-        // 诊断：用 ART 的 env 直接调几个 SDL3 会缓存的 Java 静态方法，看谁抛异常
+        // JNI_OnLoad 只注册 native 方法；SDL 的类/方法 ID 缓存是在
+        // SDLActivity.nativeSetupJNI()（Java 侧 SDL.setupJNI() 会调）里做的。
+        // 我们补跑一次，把这份映射的全局缓存填上，否则后面调 minimizeWindow 等会 mid==null。
+        {
+            FILE *sl = ::fopen("/sdcard/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
+            if (!sl) sl = ::fopen("/storage/emulated/0/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
+            jclass actCls = env->FindClass("org/libsdl/app/SDLActivity");
+            if (env->ExceptionCheck()) { env->ExceptionClear(); actCls = nullptr; }
+            if (actCls) {
+                typedef void (*SetupJniFn)(JNIEnv *, jclass);
+                SetupJniFn setupJni = reinterpret_cast<SetupJniFn>(bases[i] + 0xB2F94UL);
+                setupJni(env, actCls);
+                if (sl) {
+                    if (env->ExceptionCheck()) { env->ExceptionClear(); ::fputs("diag: nativeSetupJNI threw (cleared)\n", sl); }
+                    else { ::fputs("diag: nativeSetupJNI called\n", sl); }
+                    ::fflush(sl);
+                }
+                env->DeleteLocalRef(actCls);
+            }
+            if (sl) ::fclose(sl);
+        }        // 诊断：用 ART 的 env 直接调几个 SDL3 会缓存的 Java 静态方法，看谁抛异常
         {
             FILE *dl = ::fopen("/sdcard/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
             if (!dl) dl = ::fopen("/storage/emulated/0/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
@@ -929,7 +949,38 @@ Java_com_blockbox_launcher_BlockBoxActivity_nativeFixSdl(JNIEnv *env, jclass)
                         char b[160]; ::snprintf(b, sizeof(b), "diag: call %s ok", names[k]); logLine(b);
                     }
                 }
-                env->DeleteLocalRef(act);
+                // 试调 SDL 用缓存 methodID 调过的那几个方法，看 ART 是否同样 abort
+                {
+                    const char *cand[] = {"minimizeWindow", "supportsRelativeMouse", "isTablet"};
+                    const char *csig[] = {"()V", "()Z", "()Z"};
+                    for (int c = 0; c < 3; ++c) {
+                        jmethodID m2 = env->GetStaticMethodID(act, cand[c], csig[c]);
+                        if (env->ExceptionCheck()) { char w[120]; ::snprintf(w, sizeof(w), "GetStaticMethodID %s", cand[c]); logEx(w); continue; }
+                        if (!m2) continue;
+                        if (c == 0) { env->CallStaticVoidMethod(act, m2); }
+                        else { env->CallStaticBooleanMethod(act, m2); }
+                        if (env->ExceptionCheck()) { char w[120]; ::snprintf(w, sizeof(w), "call %s", cand[c]); logEx(w); }
+                        else { char b[160]; ::snprintf(b, sizeof(b), "diag: call %s ok", cand[c]); logLine(b); }
+                    }
+                }
+                // 看看 JNI_OnLoad 有没有把类/方法 ID（0xc00 / 0xcb8）填上；没填就手动补
+                {
+                    void *gcls = nullptr;
+                    void *gmid = nullptr;
+                    ::memcpy(&gcls, reinterpret_cast<void *>(bases[i] + 0x20cc00UL), sizeof(gcls));
+                    ::memcpy(&gmid, reinterpret_cast<void *>(bases[i] + 0x20ccb8UL), sizeof(gmid));
+                    char mb[220];
+                    ::snprintf(mb, sizeof(mb), "diag: globals cls@20cc00=%p mid@20ccb8=%p", gcls, gmid);
+                    logLine(mb);
+                    if (gmid == nullptr && act != nullptr) {
+                        jmethodID mm = env->GetStaticMethodID(act, "minimizeWindow", "()V");
+                        if (env->ExceptionCheck()) { env->ExceptionClear(); logLine("diag: GetStaticMethodID minimizeWindow failed"); }
+                        else if (mm != nullptr) {
+                            ::memcpy(reinterpret_cast<void *>(bases[i] + 0x20ccb8UL), &mm, sizeof(mm));
+                            logLine("diag: patched mid@20ccb8 = minimizeWindow");
+                        }
+                    }
+                }                env->DeleteLocalRef(act);
             }
             if (dl) ::fclose(dl);
         }
@@ -949,6 +1000,9 @@ Java_com_blockbox_launcher_BlockBoxActivity_nativeFixSdl(JNIEnv *env, jclass)
     return JNI_FALSE;
 }
 #endif
+
+
+
 
 
 

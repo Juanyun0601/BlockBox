@@ -42,5 +42,44 @@
         <file>resources/zcode-plugin/skills/blockbox-bridge/SKILL.md</file>
         <file>resources/zcode-plugin/README.md</file>
         <file>resources/zcode-plugin/marketplace.json</file>
+
+        <!-- AI 助手内置的 Java 版 Fabric 模组编写工具：运行脚本与工程模板 -->
+        <file>resources/ai_fabric_mod/scripts/init.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/read.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/write.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/build.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/install.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/guide.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/forge_init.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/forge_guide.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/neoforge_init.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/neoforge_guide.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/lib/bb.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/lib/fabric.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/lib/scaffold.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/lib/forge.ps1</file>
+        <file>resources/ai_fabric_mod/scripts/lib/neoforge.ps1</file>
+        <file>resources/ai_fabric_mod/template/gradle/wrapper/gradle-wrapper.jar</file>
+        <file>resources/ai_fabric_mod/template/gradle/wrapper/gradle-wrapper.properties</file>
+        <file>resources/ai_fabric_mod/template/gradlew</file>
+        <file>resources/ai_fabric_mod/template/gradlew.bat</file>
+        <file>resources/ai_fabric_mod/template/LICENSE</file>
+        <file>resources/ai_fabric_mod/neoforge_template/gradlew</file>
+        <file>resources/ai_fabric_mod/neoforge_template/gradlew.bat</file>
+        <file>resources/ai_fabric_mod/neoforge_template/LICENSE.txt</file>
+        <file>resources/ai_fabric_mod/neoforge_template/gradle/wrapper/gradle-wrapper.jar</file>
+        <file>resources/ai_fabric_mod/neoforge_template/gradle/wrapper/gradle-wrapper.properties</file>
+        <file>resources/ai_fabric_mod/assets/icon.png</file>
+
+        <!-- AI 助手内置的方块盒子插件编写工具：运行脚本（插件工程由 AI 写到启动器数据目录） -->
+        <file>resources/ai_blockbox_plugin/scripts/guide.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/init.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/read.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/write.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/check.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/build.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/lib/bb.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/lib/spec.ps1</file>
+        <file>resources/ai_blockbox_plugin/scripts/lib/validate.ps1</file>
     </qresource>
 </RCC>

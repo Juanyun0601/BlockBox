@@ -157,11 +157,8 @@ void TopBar::initUI()
     titleLayout->addWidget(m_searchIcon);
     titleLayout->addWidget(m_titleLabel, 1);
 
-    // ---- Right section: account card ----
+    // ---- Right section: account card（账户名 + 系统消息 / 聊天快捷图标）----
     m_accountCard = createAccountCard();
-
-    // ---- Right section: forum quick card（系统消息 / 聊天）----
-    m_forumCard = createForumCard();
 
     // ---- Right section: game management card ----
     m_gameCard = createGameCard();
@@ -176,7 +173,6 @@ void TopBar::initUI()
 
     // Add right section
     m_topLayout->addWidget(m_accountCard);
-    m_topLayout->addWidget(m_forumCard);
     m_topLayout->addWidget(m_gameCard);
 
     // Window controls card (far right)
@@ -222,6 +218,7 @@ void TopBar::initUI()
         updateEditButtonState();
         updateFuncButtonHighlight();
         applyEditLock(enabled);
+        applyFunctionButtonVisibility();
         if (m_funcCard)
             m_funcCard->setAcceptDrops(enabled);
         if (!enabled) {
@@ -465,6 +462,30 @@ void TopBar::applyButtonOrder()
         else
             m_funcCardLayout->addWidget(m_editBtn);
     }
+
+    applyFunctionButtonVisibility();
+}
+
+void TopBar::applyFunctionButtonVisibility()
+{
+    UiLayoutStore *store = UiLayoutStore::instance();
+    const bool editMode = store->isEditMode();
+    auto apply = [store, editMode](QPushButton *button, const QString &id, bool normallyVisible) {
+        if (!button)
+            return;
+        const bool hidden = store->isItemHidden(QStringLiteral("topbar"), id);
+        button->setVisible(editMode || (!hidden && normallyVisible));
+        const bool marker = hidden && editMode;
+        if (button->property("editHidden").toBool() != marker) {
+            button->setProperty("editHidden", marker);
+            button->style()->unpolish(button);
+            button->style()->polish(button);
+        }
+    };
+    apply(m_backButton, QStringLiteral("back"), m_backButtonRequestedVisible);
+    apply(m_scrollToTopBtn, QStringLiteral("scrollTop"), true);
+    apply(m_refreshBtn, QStringLiteral("refresh"), true);
+    apply(m_scanBtn, QStringLiteral("scan"), m_scanBtn != nullptr);
 }
 
 QString TopBar::funcButtonId(QPushButton *button) const
@@ -579,8 +600,6 @@ void TopBar::applyEditLock(bool enabled)
         m_titleContainer->setEnabled(interactive);
     if (m_accountCard)
         m_accountCard->setEnabled(interactive);
-    if (m_forumCard)
-        m_forumCard->setEnabled(interactive);
     if (m_gameCard)
         m_gameCard->setEnabled(interactive);
 }
@@ -826,8 +845,8 @@ void TopBar::setGameCardVisible(bool visible)
 
 void TopBar::setBackButtonVisible(bool visible)
 {
-    if (m_backButton)
-        m_backButton->setVisible(visible);
+    m_backButtonRequestedVisible = visible;
+    applyFunctionButtonVisibility();
 }
 
 void TopBar::triggerBack()
@@ -933,7 +952,7 @@ QWidget* TopBar::createAccountCard()
     card->setFixedHeight(40);
 
     QHBoxLayout *layout = new QHBoxLayout(card);
-    layout->setContentsMargins(10, 6, 10, 6);
+    layout->setContentsMargins(10, 6, 6, 6);
     layout->setSpacing(6);
 
     m_accountAvatar = new QPushButton();
@@ -948,24 +967,27 @@ QWidget* TopBar::createAccountCard()
     m_accountNameLabel->setFlat(true);
     m_accountNameLabel->setCursor(Qt::PointingHandCursor);
 
+    m_forumQuickSection = createForumQuickSection();
+
     layout->addWidget(m_accountAvatar);
     layout->addWidget(m_accountNameLabel);
+    layout->addWidget(m_forumQuickSection);
 
     return card;
 }
 
-QWidget* TopBar::createForumCard()
+QWidget* TopBar::createForumQuickSection()
 {
-    QWidget *card = new QWidget();
-    card->setObjectName("forumQuickCard");
-    card->setFixedHeight(40);
+    QWidget *section = new QWidget();
+    section->setObjectName("forumQuickSection");
+    section->setFixedHeight(28);
 
-    QHBoxLayout *layout = new QHBoxLayout(card);
-    layout->setContentsMargins(6, 6, 6, 6);
+    QHBoxLayout *layout = new QHBoxLayout(section);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
 
     // 顶栏只保留图标：文字仅作为悬停提示与无障碍名称，不再占按钮宽度
-    m_forumNotifyBtn = new QPushButton(card);
+    m_forumNotifyBtn = new QPushButton(section);
     m_forumNotifyBtn->setObjectName("forumNotifyButton");
     m_forumNotifyBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/topbar_notify.svg"));
     m_forumNotifyBtn->setIconSize(QSize(18, 18));
@@ -975,7 +997,7 @@ QWidget* TopBar::createForumCard()
     m_forumNotifyBtn->setAccessibleName(tr("系统消息"));
     m_forumNotifyBtn->setFlat(true);
 
-    m_forumChatBtn = new QPushButton(card);
+    m_forumChatBtn = new QPushButton(section);
     m_forumChatBtn->setObjectName("forumChatButton");
     m_forumChatBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/topbar_chat.svg"));
     m_forumChatBtn->setIconSize(QSize(18, 18));
@@ -988,7 +1010,7 @@ QWidget* TopBar::createForumCard()
     layout->addWidget(m_forumNotifyBtn);
     layout->addWidget(m_forumChatBtn);
 
-    return card;
+    return section;
 }
 
 QWidget* TopBar::createGameCard()
@@ -1230,7 +1252,7 @@ void TopBar::setMainTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->hide();
+    setBackButtonVisible(false);
 }
 
 void TopBar::setSettingsTitle()
@@ -1241,7 +1263,7 @@ void TopBar::setSettingsTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::setResourcesTitle()
@@ -1252,7 +1274,7 @@ void TopBar::setResourcesTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::setInstanceSelectTitle()
@@ -1263,7 +1285,7 @@ void TopBar::setInstanceSelectTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::setAccountManageTitle()
@@ -1274,7 +1296,7 @@ void TopBar::setAccountManageTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::setAddAccountTitle()
@@ -1285,7 +1307,7 @@ void TopBar::setAddAccountTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::setLaunchDetailsTitle()
@@ -1296,7 +1318,7 @@ void TopBar::setLaunchDetailsTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::setTaskListTitle()
@@ -1307,7 +1329,7 @@ void TopBar::setTaskListTitle()
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::setTitle(const QString &title)
@@ -1318,7 +1340,7 @@ void TopBar::setTitle(const QString &title)
     stopTitleAnimation();
     if (m_titleRotateTimer) m_titleRotateTimer->start();
     updateTitleElision();
-    m_backButton->show();
+    setBackButtonVisible(true);
 }
 
 void TopBar::updateTitleElision()
@@ -1547,7 +1569,7 @@ void TopBar::setWindowControlCardVisible(bool visible)
 
 void TopBar::setForumCardVisible(bool visible)
 {
-    if (m_forumCard) m_forumCard->setVisible(visible);
+    if (m_forumQuickSection) m_forumQuickSection->setVisible(visible);
 }
 
 void TopBar::setInstanceSettingsSelected(bool selected)

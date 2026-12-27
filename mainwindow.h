@@ -521,6 +521,9 @@ private:
     /** 托盘菜单「打开设置」：先把窗口叫回来，再跳到设置页 */
     void openSettingsFromTray();
 
+    /** 把当前版本和启动目标同步给托盘快捷菜单（版本切换、实例切换、语言切换后调用） */
+    void refreshTrayInfo();
+
     /// 进社区前先过一道人机验证，已经验过就直接返回 true
     /// @param force 服务端已经明确要求验证时传 true，忽略本地令牌的有效期
     bool ensureHumanCheck(bool force = false);
@@ -1241,7 +1244,8 @@ private:
     void showContentDownloadPage(ContentType type);
     void showContentDetailPage(const ModInfo &info, ContentType type,
                                const QString &filterGameVersion = QString(),
-                               const QString &filterLoader = QString());
+                               const QString &filterLoader = QString(),
+                               bool hideSubNav = false);
     void showContentListPage(ContentType type);
     void updateCurrentInstance(const QString &instancePath);
     /**

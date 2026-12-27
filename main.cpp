@@ -68,6 +68,7 @@
 #include "utils/StartupProgressWidget.h"
 #include "utils/Telemetry.h"
 #include "utils/ThemeManager.h"
+#include "utils/plugin/PluginMixinRuntime.h"
 #include "utils/UpdateChecker.h"
 #include "utils/news/AnnouncementFeed.h"
 #include "utils/SurveyService.h"
@@ -714,6 +715,10 @@ int main(int argc, char *argv[])
 
     startupWidget->showStartup();
 
+    // 先加载插件 Mixin：主题钩子（theme.stylesheet）要能参与第一次样式套用。
+    // 此时还没有主窗口，脚本顶层代码里不要去找控件，界面补丁请挂 app.ready。
+    PluginMixinRuntime::instance()->reload();
+
     // 主题在启动窗口显示之后再初始化并套用：QSS 的解析与套用会明显拖慢
     // 首个窗口的出现，先让用户看到启动窗口，再上主题样式
     startupWidget->applyTheme();
@@ -901,6 +906,14 @@ int main(int argc, char *argv[])
             bbStartupTrace(QStringLiteral("准备显示主窗口"));
             startupWidget->hideStartup();
             w.show();
+
+            // 主窗口已经显示：通知插件的 Mixin，可以开始做界面补丁了
+            {
+                QVariantMap readyCtx;
+                readyCtx.insert(QStringLiteral("firstRun"), isFirstRun);
+                PluginMixinRuntime::instance()->publish(QStringLiteral("app.ready"), readyCtx);
+            }
+
             // 启动耗时统计到这里收尾：以前在异步初始化结束时就算完了，首个窗口
             // 真正画出来之前的那段（含固定的 300ms 等待）完全没被算进去
             PerformanceMonitor::instance()->endMeasurement("应用启动");

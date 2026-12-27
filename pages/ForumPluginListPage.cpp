@@ -19,17 +19,20 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QFileDialog>
 #include "components/NotificationManager.h"
 #include "components/ForumKit.h"
 #include "components/ResourceFilterDialog.h"
+#include "components/SearchSuggestPopup.h"
 #include "../layouts/FlowLayout.h"
 #include "utils/ForumAccountService.h"
 #include "utils/ForumImageStore.h"
 #include "utils/IconHelper.h"
 #include "utils/StyleKit.h"
 #include "utils/ThemeManager.h"
+#include "utils/SearchSuggestSource.h"
 #include "utils/plugin/PluginManager.h"
 #include "utils/plugin/PluginSafetyGuard.h"
 
@@ -85,7 +88,7 @@ void ForumPluginListPage::buildUi()
 {
     auto *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // ── 顶部：搜索条（与其他在线资源列表页同款玻璃态卡片） ──
     auto *filterCard = new QWidget(this);
@@ -118,15 +121,15 @@ void ForumPluginListPage::buildUi()
     searchButton->setObjectName(QStringLiteral("modSearchBtn"));
     searchButton->setFixedHeight(36);
     searchButton->setFixedWidth(80);
-    connect(searchButton, &QPushButton::clicked, this, [this]() {
-        m_keyword = m_searchEdit->text().trimmed();
-        if (m_loaded)
-            renderLoaded();
-        else
-            loadPage(m_page);
-    });
+    connect(searchButton, &QPushButton::clicked, this,
+            &ForumPluginListPage::onSearchCommitted);
+    connect(m_searchEdit, &QLineEdit::returnPressed, this,
+            &ForumPluginListPage::onSearchCommitted);
     searchLayout->addWidget(searchButton);
     cardLayout->addLayout(searchLayout);
+
+    // 联想词：点到搜索框显示历史搜索 / 猜你想搜，输入后显示候选
+    setupSearchSuggestions();
 
     // ── 排序 / 筛选行（控件与「模组」「资源包」等在线资源列表页同款） ──
     auto *filterLayout = new FlowLayout(nullptr, 0, 10, 8);
@@ -174,7 +177,7 @@ void ForumPluginListPage::buildUi()
     auto *content = new QWidget(m_scroll);
     content->setAttribute(Qt::WA_StyledBackground, false);
     auto *layout = new QVBoxLayout(content);
-    layout->setContentsMargins(14, 0, 14, 0);
+    layout->setContentsMargins(14, 6, 14, 0);
     layout->setSpacing(8);
 
     // ── 状态行 ──
@@ -245,6 +248,85 @@ void ForumPluginListPage::buildUi()
 void ForumPluginListPage::openPage()
 {
     loadPage(1);
+}
+
+void ForumPluginListPage::onSearchCommitted()
+{
+    m_keyword = m_searchEdit->text().trimmed();
+    if (!m_keyword.isEmpty())
+        rememberSearchKeyword(m_keyword);
+    if (m_loaded)
+        renderLoaded();
+    else
+        loadPage(m_page);
+}
+
+void ForumPluginListPage::rememberSearchKeyword(const QString &keyword)
+{
+    m_recentSearches =
+        SearchSuggest::rememberKeyword(QStringLiteral("content/searchRecent/plugin"), keyword, 8);
+}
+
+void ForumPluginListPage::setupSearchSuggestions()
+{
+    if (!m_searchEdit || m_suggest)
+        return;
+
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchEdit);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setText(text);
+        m_searchEdit->setFocus();
+        onSearchCommitted();
+    });
+    connect(m_suggest, &SearchSuggestPopup::suggestionRequested, this,
+            &ForumPluginListPage::refreshSearchSuggestions);
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(90);
+    connect(m_suggestTimer, &QTimer::timeout, this,
+            &ForumPluginListPage::refreshSearchSuggestions);
+    connect(m_searchEdit, &QLineEdit::textEdited, this, [this](const QString &) {
+        if (m_suggestTimer)
+            m_suggestTimer->start();
+    });
+}
+
+void ForumPluginListPage::refreshSearchSuggestions()
+{
+    if (!m_suggest || !m_searchEdit)
+        return;
+
+    const QString text = m_searchEdit->text().trimmed();
+    if (!m_searchEdit->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    m_recentSearches =
+        SearchSuggest::recentKeywords(QStringLiteral("content/searchRecent/plugin"), 8);
+
+    if (text.isEmpty()) {
+        const QVector<SearchSuggestEntry> idle =
+            SearchSuggest::buildIdleContentEntries(m_recentSearches,
+                                                   QStringLiteral("plugin"), 10);
+        m_suggest->showEntries(idle, QString());
+        return;
+    }
+
+    QStringList loadedTitles;
+    loadedTitles.reserve(m_plugins.size());
+    for (const ForumPluginInfo &plugin : m_plugins) {
+        if (!plugin.name.trimmed().isEmpty())
+            loadedTitles.append(plugin.name.trimmed());
+    }
+
+    const QVector<SearchSuggestEntry> entries = SearchSuggest::buildContentEntries(
+        text, m_recentSearches, loadedTitles, nullptr, 8);
+    m_suggest->showEntries(entries, text);
 }
 
 void ForumPluginListPage::clearList()

@@ -7,6 +7,7 @@
 #include "RustInstanceSelectPage.h"
 #include "components/CardHoverReveal.h"
 #include "components/CardMetaLabel.h"
+#include "components/InstanceGroupHeader.h"
 
 #include <algorithm>
 
@@ -18,7 +19,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
@@ -30,8 +30,8 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSignalBlocker>
-#include <QSpacerItem>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
@@ -55,9 +55,8 @@
 
 namespace {
 const QColor kRustAccent(QStringLiteral("#EA580C")); // 锈橙色，与版本入口一致
-/** 「未分类」在内部用这个标记，避免和「全部实例」的空字符串撞车 */
-const QString kUncategorized = QStringLiteral("__bb_uncategorized__");
 const char kSortKey[] = "rust_instance_select/sortMode";
+const char kGroupModeKey[] = "rust_instance_select/groupMode";
 
 QVector<HorizonInstance> androidProfileInstances()
 {
@@ -112,25 +111,6 @@ void RustInstanceSelectPage::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
     refresh();
-    QTimer::singleShot(0, this, [this]() { updateLeftBubbleGeometry(); });
-}
-
-void RustInstanceSelectPage::resizeEvent(QResizeEvent *event)
-{
-    QWidget::resizeEvent(event);
-    updateLeftBubbleGeometry();
-}
-
-void RustInstanceSelectPage::updateLeftBubbleGeometry()
-{
-    if (!m_leftWidget)
-        return;
-    const int x = kBubbleMargin;
-    const int y = kBubbleMargin;
-    const int h = qMax(120, height() - 2 * kBubbleMargin);
-    m_leftWidget->setGeometry(x, y, kBubbleWidth, h);
-    m_leftWidget->raise();
-    QTimer::singleShot(0, this, [this]() { updateHighlight(); });
 }
 
 void RustInstanceSelectPage::initUI()
@@ -139,166 +119,13 @@ void RustInstanceSelectPage::initUI()
     m_mainLayout->setContentsMargins(0, 0, 0, 0);
     m_mainLayout->setSpacing(0);
 
-    initLeftSidebar();
     initRightMainBar();
-
-    m_leftWidget = new QWidget(this);
-    m_leftWidget->setObjectName("instanceLeftSidebar");
-    m_leftWidget->setLayout(m_leftLayout);
-    m_leftWidget->setAttribute(Qt::WA_StyledBackground);
-    m_leftWidget->setFixedWidth(kBubbleWidth);
-
-    auto *shadow = new QGraphicsDropShadowEffect(m_leftWidget);
-    shadow->setBlurRadius(20);
-    shadow->setOffset(0, 4);
-    shadow->setColor(QColor(0, 0, 0, 50));
-    m_leftWidget->setGraphicsEffect(shadow);
-
-    m_mainLayout->setContentsMargins(kBubbleWidth + kBubbleMargin, 0, 0, 0);
 
     QWidget *rightWidget = new QWidget();
     rightWidget->setLayout(m_rightLayout);
     rightWidget->setMinimumWidth(600);
     m_mainLayout->addWidget(rightWidget, 1);
     m_mainLayout->setStretchFactor(rightWidget, 1);
-
-    m_folderHighlight = new QWidget(m_leftWidget);
-    m_folderHighlight->setObjectName("instanceFolderHighlight");
-    m_folderHighlight->setVisible(false);
-    m_folderHighlight->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-}
-
-void RustInstanceSelectPage::initLeftSidebar()
-{
-    m_leftLayout = new QVBoxLayout();
-    m_leftLayout->setContentsMargins(8, 12, 8, 12);
-    m_leftLayout->setSpacing(4);
-
-    QLabel *sectionTitle = new QLabel(tr("Rust 版实例"));
-    sectionTitle->setObjectName("instanceSidebarSectionTitle");
-    m_leftLayout->addWidget(sectionTitle);
-
-    m_allCategoryBtn = new QPushButton(tr("全部实例"));
-    m_allCategoryBtn->setObjectName("instanceFolderNavBtn");
-    m_allCategoryBtn->setFixedHeight(34);
-    m_allCategoryBtn->setCheckable(true);
-    m_allCategoryBtn->setChecked(true);
-    m_allCategoryBtn->setCursor(Qt::PointingHandCursor);
-    m_allCategoryBtn->setIconSize(QSize(16, 16));
-    m_allCategoryBtn->setIcon(
-        IconHelper::loadColoredIcon(":/Images/Icons/edition_rust.svg", kRustAccent, 16));
-    m_leftLayout->addWidget(m_allCategoryBtn);
-    connect(m_allCategoryBtn, &QPushButton::clicked, this, [this]() { setCategoryFilter(QString()); });
-
-    // ── 实例分类 ──
-    QWidget *categoryHeaderRow = new QWidget();
-    QHBoxLayout *categoryHeaderLayout = new QHBoxLayout(categoryHeaderRow);
-    categoryHeaderLayout->setContentsMargins(0, 0, 0, 0);
-    categoryHeaderLayout->setSpacing(4);
-
-    QLabel *categoryTitle = new QLabel(tr("实例分类"));
-    categoryTitle->setObjectName("instanceSidebarSectionTitle");
-    categoryHeaderLayout->addWidget(categoryTitle);
-    categoryHeaderLayout->addStretch();
-
-    QPushButton *addCategoryBtn = new QPushButton(QStringLiteral("+"));
-    addCategoryBtn->setObjectName("instanceSidebarAddBtn");
-    addCategoryBtn->setFixedSize(18, 18);
-    addCategoryBtn->setCursor(Qt::PointingHandCursor);
-    addCategoryBtn->setToolTip(tr("新建分类"));
-    addCategoryBtn->setFocusPolicy(Qt::NoFocus);
-    categoryHeaderLayout->addWidget(addCategoryBtn);
-    connect(addCategoryBtn, &QPushButton::clicked, this,
-            &RustInstanceSelectPage::onAddCategoryClicked);
-
-    m_leftLayout->addWidget(categoryHeaderRow);
-
-    m_categoryButtonsWidget = new QWidget();
-    m_categoryButtonsLayout = new QVBoxLayout(m_categoryButtonsWidget);
-    m_categoryButtonsLayout->setContentsMargins(0, 0, 0, 0);
-    m_categoryButtonsLayout->setSpacing(4);
-    m_leftLayout->addWidget(m_categoryButtonsWidget);
-
-    m_leftLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::Fixed, QSizePolicy::Expanding));
-
-    QFrame *bottomSeparator = new QFrame();
-    bottomSeparator->setObjectName("instanceSidebarSeparator");
-    bottomSeparator->setFixedHeight(1);
-    m_leftLayout->addWidget(bottomSeparator);
-
-    QPushButton *dataDirBtn = new QPushButton(tr("打开数据目录"));
-    dataDirBtn->setObjectName("instanceBindFolderBtn");
-    dataDirBtn->setFixedHeight(34);
-    dataDirBtn->setIconSize(QSize(16, 16));
-    dataDirBtn->setIcon(
-        IconHelper::loadColoredIcon(":/Images/Icons/nav_folder.svg", QColor("#666666"), 16));
-    dataDirBtn->setCursor(Qt::PointingHandCursor);
-    m_leftLayout->addWidget(dataDirBtn);
-    connect(dataDirBtn, &QPushButton::clicked, this, &RustInstanceSelectPage::onOpenDataDirClicked);
-}
-
-void RustInstanceSelectPage::rebuildCategoryButtons()
-{
-    if (!m_categoryButtonsLayout)
-        return;
-
-    while (QLayoutItem *item = m_categoryButtonsLayout->takeAt(0)) {
-        delete item->widget();
-        delete item;
-    }
-    m_categoryButtons.clear();
-
-    m_allCategoryBtn->setChecked(m_currentCategory.isEmpty());
-
-    const QStringList categories = HorizonInstanceManager::instance()->categories();
-    auto addCategoryButton = [this](const QString &text, const QString &filterValue) {
-        QPushButton *btn = new QPushButton(text);
-        btn->setObjectName("instanceFolderNavBtn");
-        btn->setFixedHeight(30);
-        btn->setCheckable(true);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setProperty("categoryFilter", filterValue);
-        btn->setChecked(m_currentCategory == filterValue);
-        m_categoryButtonsLayout->addWidget(btn);
-        connect(btn, &QPushButton::clicked, this,
-                [this, filterValue]() { setCategoryFilter(filterValue); });
-        if (filterValue != kUncategorized) {
-            btn->setContextMenuPolicy(Qt::CustomContextMenu);
-            const QString categoryName = filterValue;
-            connect(btn, &QWidget::customContextMenuRequested, this,
-                    [this, categoryName, btn](const QPoint &pos) {
-                showCategoryMenu(categoryName, btn->mapToGlobal(pos));
-            });
-        }
-        m_categoryButtons.append(btn);
-        return btn;
-    };
-
-    for (const QString &category : categories)
-        addCategoryButton(category, category);
-
-    // 有分类之后，「未分类」才有意义：方便把还没归类的实例挑出来
-    if (!categories.isEmpty()) {
-        const HorizonInstanceManager *manager = HorizonInstanceManager::instance();
-        bool hasUncategorized = false;
-        for (const HorizonInstance &inst : manager->instances()) {
-            if (inst.category.isEmpty()) {
-                hasUncategorized = true;
-                break;
-            }
-        }
-        if (hasUncategorized || m_currentCategory == kUncategorized)
-            addCategoryButton(tr("未分类"), kUncategorized);
-    }
-
-    QTimer::singleShot(0, this, [this]() { updateHighlight(); });
-}
-
-void RustInstanceSelectPage::setCategoryFilter(const QString &category)
-{
-    m_currentCategory = category;
-    rebuildCategoryButtons();
-    rebuildCards();
 }
 
 void RustInstanceSelectPage::onAddCategoryClicked()
@@ -308,10 +135,12 @@ void RustInstanceSelectPage::onAddCategoryClicked()
                                                  QLineEdit::Normal, QString(), &ok);
     if (!ok || name.trimmed().isEmpty())
         return;
-    if (HorizonInstanceManager::instance()->addCategory(name.trimmed()))
+    if (HorizonInstanceManager::instance()->addCategory(name.trimmed())) {
         NotificationManager::showSuccess(this, tr("已新建分类：%1").arg(name.trimmed()));
-    else
+        rebuildCards();
+    } else {
         NotificationManager::showInfo(this, tr("分类「%1」已经存在了。").arg(name.trimmed()));
+    }
 }
 
 void RustInstanceSelectPage::onRenameCategory(const QString &category)
@@ -322,9 +151,7 @@ void RustInstanceSelectPage::onRenameCategory(const QString &category)
     if (!ok || name.trimmed().isEmpty() || name.trimmed() == category)
         return;
     if (HorizonInstanceManager::instance()->renameCategory(category, name.trimmed())) {
-        if (m_currentCategory == category)
-            m_currentCategory = name.trimmed();
-        rebuildCategoryButtons();
+        rebuildCards();
     } else {
         NotificationManager::showInfo(this, tr("分类「%1」已经存在了。").arg(name.trimmed()));
     }
@@ -339,61 +166,40 @@ void RustInstanceSelectPage::onDeleteCategory(const QString &category)
     if (reply != AppMessageBox::Yes)
         return;
 
-    if (HorizonInstanceManager::instance()->removeCategory(category)) {
-        if (m_currentCategory == category)
-            m_currentCategory.clear();
-        rebuildCategoryButtons();
+    if (HorizonInstanceManager::instance()->removeCategory(category))
         rebuildCards();
-    }
 }
 
-void RustInstanceSelectPage::showCategoryMenu(const QString &category, QPoint globalPos)
+/* 分类管理入口：分组下拉框右键（列表里不再保留单独的左侧栏） */
+void RustInstanceSelectPage::showCategoryManageMenu(const QPoint &globalPos)
 {
+    HorizonInstanceManager *manager = HorizonInstanceManager::instance();
     QMenu menu(this);
-    QAction *renameAction = menu.addAction(tr("重命名分类"));
-    QAction *deleteAction = menu.addAction(tr("删除分类"));
+    QAction *addAction = menu.addAction(tr("新建分类…"));
+    menu.addSeparator();
+
+    const QStringList categories = manager->categories();
+    QMenu *renameMenu = menu.addMenu(tr("重命名分类"));
+    QMenu *deleteMenu = menu.addMenu(tr("删除分类"));
+    renameMenu->setEnabled(!categories.isEmpty());
+    deleteMenu->setEnabled(!categories.isEmpty());
+    for (const QString &category : categories) {
+        QAction *renameAction = renameMenu->addAction(category);
+        renameAction->setData(category);
+        QAction *deleteAction = deleteMenu->addAction(category);
+        deleteAction->setData(category);
+    }
+
     QAction *chosen = menu.exec(globalPos);
-    if (chosen == renameAction)
-        onRenameCategory(category);
-    else if (chosen == deleteAction)
-        onDeleteCategory(category);
-}
-
-void RustInstanceSelectPage::updateHighlight()
-{
-    if (!m_folderHighlight)
+    if (!chosen)
         return;
-    QPushButton *target = nullptr;
-    if (m_currentCategory.isEmpty())
-        target = m_allCategoryBtn;
-    else {
-        for (QPushButton *btn : m_categoryButtons) {
-            if (btn->isChecked()) {
-                target = btn;
-                break;
-            }
-        }
+    if (chosen == addAction) {
+        onAddCategoryClicked();
+    } else if (chosen->parent() == renameMenu) {
+        onRenameCategory(chosen->data().toString());
+    } else if (chosen->parent() == deleteMenu) {
+        onDeleteCategory(chosen->data().toString());
     }
-    if (!target) {
-        m_folderHighlight->setVisible(false);
-        return;
-    }
-    slideHighlightTo(target);
-}
-
-void RustInstanceSelectPage::slideHighlightTo(QPushButton *target)
-{
-    if (!target || !m_folderHighlight || !m_leftWidget)
-        return;
-    const QPoint topLeft = target->mapTo(m_leftWidget, QPoint(0, 0));
-    const QRect endRect(topLeft, target->size());
-    if (!endRect.isValid() || endRect.width() <= 0) {
-        QTimer::singleShot(0, this, [this, target]() { slideHighlightTo(target); });
-        return;
-    }
-    m_folderHighlight->setVisible(true);
-    m_folderHighlight->setGeometry(endRect);
-    m_folderHighlight->raise();
 }
 
 void RustInstanceSelectPage::initRightMainBar()
@@ -414,13 +220,38 @@ void RustInstanceSelectPage::initRightMainBar()
             this, &RustInstanceSelectPage::onViewModeChanged);
     m_topLayout->addWidget(m_viewSwitch);
 
+    // 分组方式：不分组 / 按游戏版本 / 按分类（与 Java 版同一套分组标题）
+    m_groupCombo = new QComboBox();
+    m_groupCombo->setObjectName("instanceGroupCombo");
+    m_groupCombo->setFixedHeight(34);
+    m_groupCombo->setMinimumWidth(112);
+    m_groupCombo->setToolTip(tr("按游戏版本或分类给实例分组；右键可管理分类"));
+    m_groupCombo->addItem(tr("不分组"), GroupNone);
+    m_groupCombo->addItem(tr("按游戏版本"), GroupVersion);
+    m_groupCombo->addItem(tr("按分类"), GroupCategory);
+    const int savedGroupMode = SettingsManager::instance()
+        ->getProperty(kGroupModeKey, static_cast<int>(GroupVersion)).toInt();
+    m_groupMode = (savedGroupMode >= GroupNone && savedGroupMode <= GroupCategory)
+        ? static_cast<GroupMode>(savedGroupMode) : GroupVersion;
+    m_groupCombo->setCurrentIndex(m_groupCombo->findData(static_cast<int>(m_groupMode)));
+    connect(m_groupCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &RustInstanceSelectPage::onGroupModeChanged);
+    m_groupCombo->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_groupCombo, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint &pos) {
+        showCategoryManageMenu(m_groupCombo->mapToGlobal(pos));
+    });
+    // 分组头只用于列表视图，瀑布流仍保持平铺卡片
+    m_groupCombo->setVisible(m_viewMode == ContentViewSwitch::List);
+    m_topLayout->addWidget(m_groupCombo);
+
     m_searchEdit = new QLineEdit();
     m_searchEdit->setObjectName("modSearchEdit");
-    m_searchEdit->setPlaceholderText(tr("搜索实例名称或版本…"));
+    m_searchEdit->setPlaceholderText(tr("搜索实例…"));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setFixedHeight(34);
-    m_searchEdit->setMinimumWidth(140);
-    m_searchEdit->setMaximumWidth(220);
+    m_searchEdit->setMinimumWidth(120);
+    m_searchEdit->setMaximumWidth(190);
     m_searchEdit->addAction(
         IconHelper::loadColoredIcon(":/Images/Icons/search.svg",
                                     QColor(ThemeManager::instance()->currentThemeColor()), 16),
@@ -447,6 +278,13 @@ void RustInstanceSelectPage::initRightMainBar()
             &RustInstanceSelectPage::onSortChanged);
     m_topLayout->addWidget(m_sortCombo);
     m_topLayout->addStretch();
+
+    QPushButton *dataDirBtn = new QPushButton(tr("打开数据目录"));
+    dataDirBtn->setObjectName("instanceBindFolderBtn");
+    dataDirBtn->setCursor(Qt::PointingHandCursor);
+    dataDirBtn->setToolTip(tr("打开 Rust 版实例数据目录"));
+    m_topLayout->addWidget(dataDirBtn);
+    connect(dataDirBtn, &QPushButton::clicked, this, &RustInstanceSelectPage::onOpenDataDirClicked);
 
     m_batchBtn = new QPushButton(tr("批量管理"));
     m_batchBtn->setObjectName("instanceActionBtn");
@@ -536,12 +374,14 @@ void RustInstanceSelectPage::initRightMainBar()
 
     m_instanceListWidget = new QListWidget();
     m_instanceListWidget->setObjectName("instanceListWidget");
+    m_instanceListWidget->setProperty("flatContainer", true);
     m_instanceListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_instanceListWidget->setUniformItemSizes(true);
+    // 分组标题与实例卡片高度不同，不能开启等高校验
+    m_instanceListWidget->setUniformItemSizes(false);
     m_instanceListWidget->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_instanceListWidget->setMovement(QListView::Static);
     m_instanceListWidget->setViewMode(QListView::ListMode);
-    m_instanceListWidget->setSpacing(8);
+    m_instanceListWidget->setSpacing(4);
 
     m_masonryContainer = new QWidget();
     m_masonryContainer->setObjectName("instanceMasonryContainer");
@@ -604,7 +444,6 @@ void RustInstanceSelectPage::initRightMainBar()
 
 void RustInstanceSelectPage::refresh()
 {
-    rebuildCategoryButtons();
     rebuildCards();
     updateBatchBar();
 }
@@ -613,12 +452,6 @@ void RustInstanceSelectPage::onManagerChanged()
 {
     if (!isVisible())
         return;
-    // 分类可能被删掉 / 改名：当前筛选值失效时退回「全部实例」
-    const QStringList categories = HorizonInstanceManager::instance()->categories();
-    if (!m_currentCategory.isEmpty() && m_currentCategory != kUncategorized
-        && !categories.contains(m_currentCategory)) {
-        m_currentCategory.clear();
-    }
     refresh();
 }
 
@@ -637,7 +470,40 @@ void RustInstanceSelectPage::onViewModeChanged(ContentViewSwitch::ViewMode mode)
     }
     m_viewMode = static_cast<int>(mode);
     ContentViewSwitch::savePersisted("rust_instance_select", mode);
+    if (m_groupCombo)
+        m_groupCombo->setVisible(mode == ContentViewSwitch::List);
     rebuildCards();
+}
+
+void RustInstanceSelectPage::onGroupModeChanged(int index)
+{
+    if (!m_groupCombo || index < 0)
+        return;
+    const int mode = m_groupCombo->itemData(index).toInt();
+    if (mode < GroupNone || mode > GroupCategory)
+        return;
+    m_groupMode = static_cast<GroupMode>(mode);
+    SettingsManager::instance()->setProperty(kGroupModeKey, mode);
+    rebuildCards();
+}
+
+void RustInstanceSelectPage::addGroupHeader(const QString &groupKey,
+                                             const QString &title, int count)
+{
+    const bool collapsed = m_collapsedGroups.contains(groupKey);
+    InstanceGroupHeader::add(m_instanceListWidget, groupKey, title, count, collapsed,
+                             [this, groupKey]() {
+        // 列表重建会删掉当前按钮，延后到本次点击事件结束后再重建
+        QTimer::singleShot(0, this, [this, groupKey]() {
+            const int scrollPos = m_instanceListWidget->verticalScrollBar()->value();
+            if (m_collapsedGroups.contains(groupKey))
+                m_collapsedGroups.remove(groupKey);
+            else
+                m_collapsedGroups.insert(groupKey);
+            rebuildCards();
+            m_instanceListWidget->verticalScrollBar()->setValue(scrollPos);
+        });
+    }, tr("展开分组"), tr("收起分组"));
 }
 
 void RustInstanceSelectPage::onSearchChanged(const QString &text)
@@ -679,14 +545,6 @@ QVector<HorizonInstance> RustInstanceSelectPage::filteredInstances() const
         HorizonAndroidApp::isAndroidRuntime() ? androidProfileInstances() : manager->instances();
     QVector<HorizonInstance> result;
     for (const HorizonInstance &inst : source) {
-        if (!HorizonAndroidApp::isAndroidRuntime()) {
-            if (m_currentCategory == kUncategorized) {
-                if (!inst.category.isEmpty())
-                    continue;
-            } else if (!m_currentCategory.isEmpty() && inst.category != m_currentCategory) {
-                continue;
-            }
-        }
         if (!matchesSearch(inst, m_searchQuery))
             continue;
         result.append(inst);
@@ -755,9 +613,73 @@ void RustInstanceSelectPage::rebuildCards(bool skipSizeCalculation)
 
     const bool showMasonry = (m_viewMode == ContentViewSwitch::Masonry) && !m_batchMode;
     const QVector<HorizonInstance> list = filteredInstances();
-    for (const HorizonInstance &inst : list) {
-        addListCard(inst, m_instanceListWidget);
-        if (showMasonry)
+
+    if (m_groupMode == GroupNone) {
+        for (const HorizonInstance &inst : list)
+            addListCard(inst, m_instanceListWidget);
+    } else {
+        HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+        const bool byCategory = (m_groupMode == GroupCategory);
+        const QString unknownVersion = tr("未绑定版本");
+        const QString uncategorized = tr("未分类");
+        QMap<QString, QList<HorizonInstance>> groups;
+        QMap<QString, QString> groupTitles;
+        // 组内保持当前排序方式（最近游玩 / 名称 / 创建时间 / 占用）
+        for (const HorizonInstance &inst : list) {
+            QString label;
+            if (byCategory) {
+                label = inst.category.trimmed().isEmpty() ? uncategorized : inst.category.trimmed();
+            } else {
+                label = inst.tag.trimmed().isEmpty() ? unknownVersion : inst.tag.trimmed();
+            }
+            const QString key = (byCategory ? QStringLiteral("category:") : QStringLiteral("version:"))
+                                + label;
+            groupTitles.insert(key, label);
+            groups[key].append(inst);
+        }
+
+        const QStringList categoryOrder = manager->categories();
+        QStringList keys = groups.keys();
+        std::sort(keys.begin(), keys.end(), [&](const QString &a, const QString &b) {
+            const QString left = groupTitles.value(a);
+            const QString right = groupTitles.value(b);
+            if (byCategory) {
+                // 分类按创建顺序排，未分类放最后，其余未登记的按名称自然排
+                const bool leftUncat = (left == uncategorized);
+                const bool rightUncat = (right == uncategorized);
+                if (leftUncat != rightUncat)
+                    return !leftUncat;
+                const int leftOrder = categoryOrder.indexOf(left);
+                const int rightOrder = categoryOrder.indexOf(right);
+                if (leftOrder != rightOrder) {
+                    if (leftOrder < 0)
+                        return false;
+                    if (rightOrder < 0)
+                        return true;
+                    return leftOrder < rightOrder;
+                }
+                return InstanceGroupHeader::naturalLess(left, right);
+            }
+            // 认不出版本的放最后，其余按版本号自然顺序排（1.9 在 1.10 前）
+            const bool leftUnknown = (left == unknownVersion);
+            const bool rightUnknown = (right == unknownVersion);
+            if (leftUnknown != rightUnknown)
+                return !leftUnknown;
+            return InstanceGroupHeader::naturalLess(left, right);
+        });
+
+        for (const QString &key : keys) {
+            const QList<HorizonInstance> &entries = groups[key];
+            addGroupHeader(key, groupTitles.value(key), entries.size());
+            if (m_collapsedGroups.contains(key))
+                continue;
+            for (const HorizonInstance &inst : entries)
+                addListCard(inst, m_instanceListWidget);
+        }
+    }
+
+    if (showMasonry) {
+        for (const HorizonInstance &inst : list)
             addMasonryCard(inst);
     }
 
@@ -767,10 +689,8 @@ void RustInstanceSelectPage::rebuildCards(bool skipSizeCalculation)
         } else if (HorizonInstanceManager::instance()->instances().isEmpty()) {
             m_emptyLabel->setText(
                 tr("还没有 Rust 版实例\n先在「版本与更新」里装好运行时和游戏版本，再回来新建实例。"));
-        } else if (!m_searchQuery.isEmpty()) {
-            m_emptyLabel->setText(tr("没有找到符合条件的实例\n换个关键词，或者切回「全部实例」看看。"));
         } else {
-            m_emptyLabel->setText(tr("这个分类里还没有实例\n在实例卡片上点「更多」就能把实例归进来。"));
+            m_emptyLabel->setText(tr("没有找到符合条件的实例\n换个关键词试试。"));
         }
         m_viewStack->setCurrentIndex(2);
     } else {
@@ -1601,6 +1521,8 @@ void RustInstanceSelectPage::onBatchSelectionChanged()
     // 列表项是自绘卡片，选中态靠卡片自己的 kbSelected 属性
     for (int i = 0; i < m_instanceListWidget->count(); ++i) {
         QListWidgetItem *item = m_instanceListWidget->item(i);
+        if (item->data(Qt::UserRole).toString().isEmpty())
+            continue; // 分组标题不参与选中态
         QWidget *card = m_instanceListWidget->itemWidget(item);
         if (!card)
             continue;
@@ -1868,8 +1790,6 @@ void RustInstanceSelectPage::onCreateInstanceClicked()
 
     const HorizonInstance instance =
         HorizonInstanceManager::instance()->createInstance(name.trimmed(), installed.first());
-    if (!m_currentCategory.isEmpty() && m_currentCategory != kUncategorized)
-        HorizonInstanceManager::instance()->setInstanceCategory(instance.id, m_currentCategory);
     HorizonInstanceManager::instance()->setActiveInstanceId(instance.id);
     NotificationManager::showSuccess(this, tr("已创建实例：%1").arg(instance.name));
 }

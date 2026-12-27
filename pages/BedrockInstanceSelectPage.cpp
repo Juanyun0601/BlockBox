@@ -7,18 +7,22 @@
 #include "BedrockInstanceSelectPage.h"
 #include "components/CardHoverReveal.h"
 #include "components/CardMetaLabel.h"
+#include "components/InstanceGroupHeader.h"
 
+#include <algorithm>
+
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QEvent>
 #include <QFileInfo>
-#include <QGraphicsDropShadowEffect>
 #include <QListWidgetItem>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QScrollBar>
 #include <QTimer>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
@@ -30,17 +34,17 @@
 #include "../components/NotificationManager.h"
 #include "utils/BedrockLauncher.h"
 #include "utils/IconHelper.h"
+#include "utils/SettingsManager.h"
 #include "utils/ThemeManager.h"
 #include "platform.h"
 
 namespace {
 const QColor kBedrockAccent(31, 167, 143); // 基岩版青色
+const char kGroupModeKey[] = "bedrock_instance_select/groupMode";
 }
 
 BedrockInstanceSelectPage::BedrockInstanceSelectPage(QWidget *parent)
     : QWidget(parent)
-    , m_leftWidget(nullptr)
-    , m_folderHighlight(nullptr)
     , m_viewSwitch(nullptr)
 {
     initUI();
@@ -60,25 +64,6 @@ void BedrockInstanceSelectPage::showEvent(QShowEvent *event)
         BedrockInstanceManager::instance()->ensureInitialized();
     }
     refresh();
-    // 每次显示时重新贴靠气泡几何（页面切换动画期间尺寸可能变化）
-    QTimer::singleShot(0, this, [this]() { updateLeftBubbleGeometry(); });
-}
-
-void BedrockInstanceSelectPage::resizeEvent(QResizeEvent *event)
-{
-    QWidget::resizeEvent(event);
-    updateLeftBubbleGeometry();
-}
-
-void BedrockInstanceSelectPage::updateLeftBubbleGeometry()
-{
-    if (!m_leftWidget)
-        return;
-    const int x = kBubbleMargin;
-    const int y = kBubbleMargin;
-    const int h = qMax(120, height() - 2 * kBubbleMargin);
-    m_leftWidget->setGeometry(x, y, kBubbleWidth, h);
-    m_leftWidget->raise();
 }
 
 void BedrockInstanceSelectPage::initUI()
@@ -87,23 +72,7 @@ void BedrockInstanceSelectPage::initUI()
     m_mainLayout->setContentsMargins(0, 0, 0, 0);
     m_mainLayout->setSpacing(0);
 
-    initLeftSidebar();
     initRightMainBar();
-
-    // 左侧悬浮气泡（与 InstanceSelectPage 一致：浮动定位 + 投影）
-    m_leftWidget = new QWidget(this);
-    m_leftWidget->setObjectName("instanceLeftSidebar");
-    m_leftWidget->setLayout(m_leftLayout);
-    m_leftWidget->setAttribute(Qt::WA_StyledBackground);
-    m_leftWidget->setFixedWidth(kBubbleWidth);
-
-    auto *shadow = new QGraphicsDropShadowEffect(m_leftWidget);
-    shadow->setBlurRadius(20);
-    shadow->setOffset(0, 4);
-    shadow->setColor(QColor(0, 0, 0, 50));
-    m_leftWidget->setGraphicsEffect(shadow);
-
-    m_mainLayout->setContentsMargins(kBubbleWidth + kBubbleMargin, 0, 0, 0);
 
     QWidget *rightWidget = new QWidget();
     rightWidget->setLayout(m_rightLayout);
@@ -111,72 +80,6 @@ void BedrockInstanceSelectPage::initUI()
 
     m_mainLayout->addWidget(rightWidget, 1);
     m_mainLayout->setStretchFactor(rightWidget, 1);
-
-    // 滑动高亮背景（与其他子导航栏一致的选中指示器）
-    m_folderHighlight = new QWidget(m_leftWidget);
-    m_folderHighlight->setObjectName("instanceFolderHighlight");
-    m_folderHighlight->setVisible(false);
-    // 高亮条只做视觉指示，不能拦截鼠标事件
-    m_folderHighlight->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-}
-
-void BedrockInstanceSelectPage::initLeftSidebar()
-{
-    m_leftLayout = new QVBoxLayout();
-    m_leftLayout->setContentsMargins(8, 12, 8, 12);
-    m_leftLayout->setSpacing(6);
-
-    QLabel *sectionTitle = new QLabel(tr("基岩版实例"));
-    sectionTitle->setObjectName("instanceSidebarSectionTitle");
-    m_leftLayout->addWidget(sectionTitle);
-
-    // 全部实例（当前唯一的导航项，保持与实例文件夹导航按钮一致的样式）
-    QPushButton *allBtn = new QPushButton(tr("全部实例"));
-    allBtn->setObjectName("instanceFolderNavBtn");
-    allBtn->setFixedHeight(34);
-    allBtn->setCheckable(true);
-    allBtn->setChecked(true);
-    allBtn->setCursor(Qt::PointingHandCursor);
-    allBtn->setIconSize(QSize(16, 16));
-    allBtn->setIcon(loadColoredIcon(":/Images/Icons/edition_bedrock.svg", QColor("#1FA78F")));
-    m_leftLayout->addWidget(allBtn);
-
-    m_leftLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::Fixed, QSizePolicy::Expanding));
-
-    // 底部操作区（与"绑定文件夹"按钮位置一致）
-    QFrame *bottomSeparator = new QFrame();
-    bottomSeparator->setObjectName("instanceSidebarSeparator");
-    bottomSeparator->setFixedHeight(1);
-    m_leftLayout->addWidget(bottomSeparator);
-
-    QPushButton *dataDirBtn = new QPushButton(tr("打开数据目录"));
-    dataDirBtn->setObjectName("instanceBindFolderBtn");
-    dataDirBtn->setFixedHeight(34);
-    dataDirBtn->setIconSize(QSize(16, 16));
-    dataDirBtn->setIcon(loadColoredIcon(":/Images/Icons/nav_folder.svg", QColor("#666666")));
-    dataDirBtn->setCursor(Qt::PointingHandCursor);
-    m_leftLayout->addWidget(dataDirBtn);
-
-    connect(dataDirBtn, &QPushButton::clicked, this, &BedrockInstanceSelectPage::onOpenDataDirClicked);
-
-    // 初始化滑动高亮位置（延迟到下一次事件循环以确保 geometry 就绪）
-    QTimer::singleShot(0, this, [this, allBtn]() { slideHighlightTo(allBtn); });
-}
-
-void BedrockInstanceSelectPage::slideHighlightTo(QPushButton *target)
-{
-    if (!target || !m_folderHighlight)
-        return;
-
-    const QRect endRect = target->geometry();
-    if (!endRect.isValid() || endRect.width() <= 0) {
-        QPushButton *btnPtr = target;
-        QTimer::singleShot(0, this, [this, btnPtr]() { slideHighlightTo(btnPtr); });
-        return;
-    }
-
-    m_folderHighlight->setVisible(true);
-    m_folderHighlight->setGeometry(endRect);
 }
 
 void BedrockInstanceSelectPage::initRightMainBar()
@@ -198,13 +101,36 @@ void BedrockInstanceSelectPage::initRightMainBar()
             this, &BedrockInstanceSelectPage::onViewModeChanged);
     m_topLayout->addWidget(m_viewSwitch);
 
+    // 分组方式：不分组 / 按游戏版本（与 Java 版同一套分组标题）
+    m_groupCombo = new QComboBox(this);
+    m_groupCombo->setObjectName("instanceGroupCombo");
+    m_groupCombo->setFixedHeight(34);
+    m_groupCombo->setMinimumWidth(112);
+    m_groupCombo->setToolTip(tr("按游戏版本给基岩版实例分组"));
+    m_groupCombo->addItem(tr("不分组"), GroupNone);
+    m_groupCombo->addItem(tr("按游戏版本"), GroupVersion);
+    const int savedGroupMode = SettingsManager::instance()
+        ->getProperty(kGroupModeKey, static_cast<int>(GroupVersion)).toInt();
+    m_groupMode = (savedGroupMode == GroupNone) ? GroupNone : GroupVersion;
+    m_groupCombo->setCurrentIndex(m_groupCombo->findData(static_cast<int>(m_groupMode)));
+    connect(m_groupCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &BedrockInstanceSelectPage::onGroupModeChanged);
+    // 分组头只用于列表视图，瀑布流仍保持平铺卡片
+    m_groupCombo->setVisible(m_viewMode == ContentViewSwitch::List);
+    m_topLayout->addWidget(m_groupCombo);
+
     m_topLayout->addStretch();
 
+    QPushButton *dataDirBtn = new QPushButton(tr("打开数据目录"));
+    dataDirBtn->setObjectName("instanceBindFolderBtn");
+    dataDirBtn->setCursor(Qt::PointingHandCursor);
+    dataDirBtn->setToolTip(tr("打开基岩版实例数据目录"));
     QPushButton *newBtn = new QPushButton(tr("新建实例"));
     newBtn->setObjectName("instanceActionBtn");
     QPushButton *importBtn = new QPushButton(tr("导入游戏数据"));
     importBtn->setObjectName("instanceActionBtn");
 
+    m_topLayout->addWidget(dataDirBtn);
     m_topLayout->addWidget(newBtn);
     m_topLayout->addWidget(importBtn);
     m_rightLayout->addLayout(m_topLayout);
@@ -226,14 +152,16 @@ void BedrockInstanceSelectPage::initRightMainBar()
 
     m_instanceListWidget = new QListWidget();
     m_instanceListWidget->setObjectName("instanceListWidget");
+    m_instanceListWidget->setProperty("flatContainer", true);
     m_instanceListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
     m_instanceListWidget->setAlternatingRowColors(false);
-    m_instanceListWidget->setUniformItemSizes(true);
+    // 分组标题与实例卡片高度不同，不能开启等高校验
+    m_instanceListWidget->setUniformItemSizes(false);
     m_instanceListWidget->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_instanceListWidget->setMovement(QListView::Static);
     m_instanceListWidget->setViewMode(QListView::ListMode);
     m_instanceListWidget->setIconSize(QSize(48, 48));
-    m_instanceListWidget->setSpacing(8);
+    m_instanceListWidget->setSpacing(4);
 
     // 瀑布流容器（页 1）
     m_masonryContainer = new QWidget();
@@ -303,6 +231,7 @@ void BedrockInstanceSelectPage::initRightMainBar()
             deleteInstance(id);
     });
 
+    connect(dataDirBtn, &QPushButton::clicked, this, &BedrockInstanceSelectPage::onOpenDataDirClicked);
     connect(newBtn, &QPushButton::clicked, this, &BedrockInstanceSelectPage::onCreateInstanceClicked);
     connect(importBtn, &QPushButton::clicked, this, &BedrockInstanceSelectPage::onImportInstanceClicked);
 }
@@ -337,11 +266,49 @@ void BedrockInstanceSelectPage::onViewModeChanged(ContentViewSwitch::ViewMode mo
 {
     m_viewMode = static_cast<int>(mode);
     ContentViewSwitch::savePersisted("bedrock_instance_select", mode);
-    if (m_viewStack)
-        m_viewStack->setCurrentIndex(mode == ContentViewSwitch::List ? 0 : 1);
+    if (m_groupCombo)
+        m_groupCombo->setVisible(mode == ContentViewSwitch::List);
+    if (m_viewStack) {
+        const bool empty = BedrockInstanceManager::instance()->instances().isEmpty();
+        if (empty)
+            m_viewStack->setCurrentIndex(2);
+        else
+            m_viewStack->setCurrentIndex(mode == ContentViewSwitch::List ? 0 : 1);
+    }
     // 与 Java 版一致：切换到卡片视图时按当前容器宽度重建卡片，保证布局正确
     if (mode == ContentViewSwitch::Masonry)
         rebuildMasonry();
+}
+
+void BedrockInstanceSelectPage::onGroupModeChanged(int index)
+{
+    if (!m_groupCombo || index < 0)
+        return;
+    const int mode = m_groupCombo->itemData(index).toInt();
+    if (mode != GroupNone && mode != GroupVersion)
+        return;
+    m_groupMode = static_cast<GroupMode>(mode);
+    SettingsManager::instance()->setProperty(kGroupModeKey, mode);
+    rebuildCards();
+}
+
+void BedrockInstanceSelectPage::addGroupHeader(const QString &groupKey,
+                                                const QString &title, int count)
+{
+    const bool collapsed = m_collapsedGroups.contains(groupKey);
+    InstanceGroupHeader::add(m_instanceListWidget, groupKey, title, count, collapsed,
+                             [this, groupKey]() {
+        // 列表重建会删掉当前按钮，延后到本次点击事件结束后再重建
+        QTimer::singleShot(0, this, [this, groupKey]() {
+            const int scrollPos = m_instanceListWidget->verticalScrollBar()->value();
+            if (m_collapsedGroups.contains(groupKey))
+                m_collapsedGroups.remove(groupKey);
+            else
+                m_collapsedGroups.insert(groupKey);
+            rebuildCards();
+            m_instanceListWidget->verticalScrollBar()->setValue(scrollPos);
+        });
+    }, tr("展开分组"), tr("收起分组"));
 }
 
 void BedrockInstanceSelectPage::clearMasonry()
@@ -366,11 +333,54 @@ void BedrockInstanceSelectPage::rebuildCards()
     m_instanceListWidget->clear();
     clearMasonry();
 
-    const QVector<BedrockInstance> list = BedrockInstanceManager::instance()->instances();
-    for (const BedrockInstance &inst : list) {
-        addListCard(inst, m_instanceListWidget);
-        // 卡片视图卡片仅在卡片视图下构建（与 Java 版一致，避免隐藏态零宽布局错乱）
-        if (m_viewMode == ContentViewSwitch::Masonry)
+    // 实例名按自然顺序排（「基岩 2」排在「基岩 10」前面）
+    QVector<BedrockInstance> list = BedrockInstanceManager::instance()->instances();
+    std::sort(list.begin(), list.end(), [](const BedrockInstance &a, const BedrockInstance &b) {
+        if (a.name.compare(b.name, Qt::CaseInsensitive) == 0)
+            return InstanceGroupHeader::naturalLess(a.id, b.id);
+        return InstanceGroupHeader::naturalLess(a.name, b.name);
+    });
+
+    if (m_groupMode == GroupNone) {
+        for (const BedrockInstance &inst : list)
+            addListCard(inst, m_instanceListWidget);
+    } else {
+        QMap<QString, QList<BedrockInstance>> groups;
+        QMap<QString, QString> groupTitles;
+        const QString unknownVersion = tr("未知版本");
+        for (const BedrockInstance &inst : list) {
+            const QString label = inst.version.trimmed().isEmpty()
+                ? unknownVersion : inst.version.trimmed();
+            const QString key = QStringLiteral("version:") + label;
+            groupTitles.insert(key, label);
+            groups[key].append(inst);
+        }
+
+        QStringList keys = groups.keys();
+        std::sort(keys.begin(), keys.end(), [&](const QString &a, const QString &b) {
+            const QString left = groupTitles.value(a);
+            const QString right = groupTitles.value(b);
+            // 认不出版本的放最后，其余按版本号自然顺序排
+            const bool leftUnknown = (left == unknownVersion);
+            const bool rightUnknown = (right == unknownVersion);
+            if (leftUnknown != rightUnknown)
+                return !leftUnknown;
+            return InstanceGroupHeader::naturalLess(left, right);
+        });
+
+        for (const QString &key : keys) {
+            const QList<BedrockInstance> &entries = groups[key];
+            addGroupHeader(key, groupTitles.value(key), entries.size());
+            if (m_collapsedGroups.contains(key))
+                continue;
+            for (const BedrockInstance &inst : entries)
+                addListCard(inst, m_instanceListWidget);
+        }
+    }
+
+    // 卡片视图卡片仅在卡片视图下构建（与 Java 版一致，避免隐藏态零宽布局错乱）
+    if (m_viewMode == ContentViewSwitch::Masonry) {
+        for (const BedrockInstance &inst : list)
             addMasonryCard(inst);
     }
 
@@ -803,9 +813,4 @@ void BedrockInstanceSelectPage::onAsyncSizesCalculated()
                 label->setText(sizeStr);
         }
     }
-}
-
-QIcon BedrockInstanceSelectPage::loadColoredIcon(const QString &path, const QColor &color) const
-{
-    return IconHelper::loadColoredIcon(path, color, 16);
 }

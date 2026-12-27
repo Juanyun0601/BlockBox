@@ -33,6 +33,7 @@
 #include <QScrollArea>
 #include <QStringList>
 #include <QStyle>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -40,6 +41,7 @@
 #include "components/NotificationManager.h"
 #include "components/ForumKit.h"
 #include "components/ResourceFilterDialog.h"
+#include "components/SearchSuggestPopup.h"
 #include "../layouts/FlowLayout.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/ForumImageStore.h"
@@ -47,6 +49,7 @@
 #include "utils/Schematic/SchematicDownloadTarget.h"
 #include "utils/Shimu/ShimuAuth.h"
 #include "utils/ThemeManager.h"
+#include "utils/SearchSuggestSource.h"
 
 namespace {
 
@@ -337,7 +340,7 @@ void ForumSchematicListPage::buildUi()
 {
     auto *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // ── 顶部：搜索条（与其他在线资源列表页同款玻璃态卡片） ──
     auto *filterCard = new QWidget(this);
@@ -364,21 +367,20 @@ void ForumSchematicListPage::buildUi()
             || !m_bsItems.isEmpty())
             renderLoaded();
     });
-    connect(m_searchEdit, &QLineEdit::returnPressed, this, [this]() {
-        m_keyword = m_searchEdit->text().trimmed();
-        loadPage(1);
-    });
+    connect(m_searchEdit, &QLineEdit::returnPressed, this,
+            &ForumSchematicListPage::onSearchCommitted);
     searchLayout->addWidget(m_searchEdit);
     auto *searchButton = new QPushButton(tr("搜索"), filterCard);
     searchButton->setObjectName(QStringLiteral("modSearchBtn"));
     searchButton->setFixedHeight(36);
     searchButton->setFixedWidth(80);
-    connect(searchButton, &QPushButton::clicked, this, [this]() {
-        m_keyword = m_searchEdit->text().trimmed();
-        loadPage(1);
-    });
+    connect(searchButton, &QPushButton::clicked, this,
+            &ForumSchematicListPage::onSearchCommitted);
     searchLayout->addWidget(searchButton);
     cardLayout->addLayout(searchLayout);
+
+    // 联想词：点到搜索框显示历史搜索 / 猜你想搜，输入后显示候选
+    setupSearchSuggestions();
 
     // ── 来源 / 排序 / 筛选行（控件与「模组」「资源包」等在线资源列表页同款） ──
     auto *filterLayout = new FlowLayout(nullptr, 0, 10, 8);
@@ -493,7 +495,7 @@ void ForumSchematicListPage::buildUi()
     auto *content = new QWidget(m_scroll);
     content->setAttribute(Qt::WA_StyledBackground, false);
     auto *layout = new QVBoxLayout(content);
-    layout->setContentsMargins(14, 0, 14, 0);
+    layout->setContentsMargins(14, 6, 14, 0);
     layout->setSpacing(8);
 
     // ── 状态行 ──
@@ -579,6 +581,95 @@ void ForumSchematicListPage::applyPageFilter(const QString &query)
     if (!m_threads.isEmpty() || !m_shimuPosts.isEmpty() || !m_redenItems.isEmpty()
         || !m_bsItems.isEmpty())
         renderLoaded();
+}
+
+void ForumSchematicListPage::onSearchCommitted()
+{
+    m_keyword = m_searchEdit->text().trimmed();
+    if (!m_keyword.isEmpty())
+        rememberSearchKeyword(m_keyword);
+    loadPage(1);
+}
+
+void ForumSchematicListPage::rememberSearchKeyword(const QString &keyword)
+{
+    m_recentSearches =
+        SearchSuggest::rememberKeyword(QStringLiteral("content/searchRecent/schematic"), keyword, 8);
+}
+
+void ForumSchematicListPage::setupSearchSuggestions()
+{
+    if (!m_searchEdit || m_suggest)
+        return;
+
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchEdit);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setText(text);
+        m_searchEdit->setFocus();
+        onSearchCommitted();
+    });
+    connect(m_suggest, &SearchSuggestPopup::suggestionRequested, this,
+            &ForumSchematicListPage::refreshSearchSuggestions);
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(90);
+    connect(m_suggestTimer, &QTimer::timeout, this,
+            &ForumSchematicListPage::refreshSearchSuggestions);
+    connect(m_searchEdit, &QLineEdit::textEdited, this, [this](const QString &) {
+        if (m_suggestTimer)
+            m_suggestTimer->start();
+    });
+}
+
+void ForumSchematicListPage::refreshSearchSuggestions()
+{
+    if (!m_suggest || !m_searchEdit)
+        return;
+
+    const QString text = m_searchEdit->text().trimmed();
+    if (!m_searchEdit->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    m_recentSearches =
+        SearchSuggest::recentKeywords(QStringLiteral("content/searchRecent/schematic"), 8);
+
+    if (text.isEmpty()) {
+        const QVector<SearchSuggestEntry> idle =
+            SearchSuggest::buildIdleContentEntries(m_recentSearches,
+                                                   QStringLiteral("schematic"), 10);
+        m_suggest->showEntries(idle, QString());
+        return;
+    }
+
+    QStringList loadedTitles;
+    loadedTitles.reserve(m_threads.size() + m_shimuPosts.size() + m_redenItems.size()
+                         + m_bsItems.size());
+    for (const ForumThreadInfo &thread : m_threads) {
+        if (!thread.title.trimmed().isEmpty())
+            loadedTitles.append(thread.title.trimmed());
+    }
+    for (const ShimuPostInfo &post : m_shimuPosts) {
+        if (!post.title.trimmed().isEmpty())
+            loadedTitles.append(post.title.trimmed());
+    }
+    for (const RedenSchematicInfo &item : m_redenItems) {
+        if (!item.name.trimmed().isEmpty())
+            loadedTitles.append(item.name.trimmed());
+    }
+    for (const BuildSchematicInfo &item : m_bsItems) {
+        if (!item.title.trimmed().isEmpty())
+            loadedTitles.append(item.title.trimmed());
+    }
+
+    const QVector<SearchSuggestEntry> entries = SearchSuggest::buildContentEntries(
+        text, m_recentSearches, loadedTitles, nullptr, 8);
+    m_suggest->showEntries(entries, text);
 }
 
 void ForumSchematicListPage::openPage()

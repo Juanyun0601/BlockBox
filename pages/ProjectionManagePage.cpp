@@ -105,7 +105,7 @@ void ProjectionManagePage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // 顶部筛选卡：行1=搜索+分类，行2=时间/大小/排序+统计（两行统一布局）
     QWidget *filterCard = new QWidget(this);
@@ -210,7 +210,7 @@ void ProjectionManagePage::initUI()
     m_scrollArea->setFrameShape(QFrame::NoFrame);
     m_cardContainer = new QWidget();
     m_cardGridLayout = new QGridLayout(m_cardContainer);
-    m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+    m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
     m_cardGridLayout->setSpacing(8);
     m_scrollArea->setWidget(m_cardContainer);
     mainLayout->addWidget(m_scrollArea, 1);
@@ -436,13 +436,13 @@ void ProjectionManagePage::ensureCardLayout()
     if (m_viewMode == ContentViewSwitch::List)
     {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     }
     else
     {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
 }
 

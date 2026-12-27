@@ -319,6 +319,38 @@ PluginInfo PluginManager::parsePluginFile(const QString &filePath) const
     // 启动器样式贡献（manifest.style：字符串内联 QSS 或 { qss, file } 对象）
     info.style = PluginStyleContribution::fromJson(obj.value(QStringLiteral("style")));
 
+    // 脚本 Mixin（manifest.mixins）：字符串 / 字符串数组 / { files: [...] }
+    // 需同时声明权限 "mixin" 才会被 PluginMixinRuntime 加载
+    {
+        const QJsonValue mixinsVal = obj.value(QStringLiteral("mixins"));
+        const auto appendMixinFile = [&info](const QJsonValue &v) {
+            if (!v.isString())
+                return;
+            const QString file = v.toString().trimmed();
+            if (file.isEmpty())
+                return;
+            // 只接受 .js；路径是否安全（相对、无 ..）由 mixinScripts() 再校验
+            if (!file.endsWith(QStringLiteral(".js"), Qt::CaseInsensitive))
+                return;
+            if (!info.mixins.contains(file, Qt::CaseInsensitive))
+                info.mixins.append(file);
+        };
+        if (mixinsVal.isString()) {
+            appendMixinFile(mixinsVal);
+        } else if (mixinsVal.isArray()) {
+            for (const QJsonValue &v : mixinsVal.toArray())
+                appendMixinFile(v);
+        } else if (mixinsVal.isObject()) {
+            const QJsonValue filesVal = mixinsVal.toObject().value(QStringLiteral("files"));
+            if (filesVal.isArray()) {
+                for (const QJsonValue &v : filesVal.toArray())
+                    appendMixinFile(v);
+            } else {
+                appendMixinFile(filesVal);
+            }
+        }
+    }
+
     // AI 工具定义（manifest.aiTools）：需同时声明权限 ai:tool 才会生效
     const QJsonArray aiToolsArr = obj.value(QStringLiteral("aiTools")).toArray();
     for (const QJsonValue &v : aiToolsArr) {
@@ -719,6 +751,33 @@ QStringList PluginManager::activePluginStyles() const
             styles << qss;
     }
     return styles;
+}
+
+QStringList PluginManager::mixinScripts(const PluginInfo &info) const
+{
+    QStringList scripts;
+    if (!info.loaded || !info.hasMixinPermission())
+        return scripts;
+
+    const QStringList declared = info.declaredMixinScripts();
+    for (const QString &raw : declared) {
+        const QString file = raw.trimmed();
+        if (file.isEmpty())
+            continue;
+        if (!file.endsWith(QStringLiteral(".js"), Qt::CaseInsensitive))
+            continue;
+        // 路径必须留在包内：拒绝绝对路径与 ..（防止插件借 mixin 路径读/执行包外脚本）
+        if (QDir::isAbsolutePath(file) || file.contains(QStringLiteral("..")))
+            continue;
+        const QString normalized = QDir::cleanPath(file);
+        if (normalized.isEmpty() || normalized == QLatin1String(".")
+            || normalized.startsWith(QLatin1String("../"))
+            || normalized == QLatin1String(".."))
+            continue;
+        if (!scripts.contains(normalized, Qt::CaseInsensitive))
+            scripts.append(normalized);
+    }
+    return scripts;
 }
 
 // ==================== 「更多」页入口 ====================
@@ -1473,6 +1532,8 @@ bool PluginManager::createTemplate(const QString &name, const QString &id, const
         ts << "// " << manifest.value("name").toString()
            << " - BlockBox 插件入口示例\n"
            << "// 插件在启动时加载本文件，API 由宿主启动器提供。\n"
+           << "// 想改启动器行为 / 界面？在 plugin.json 的 permissions 里加上 \"mixin\"，\n"
+           << "// 或直接用「插件创造器」的 mixin 类型生成带示例的 Mixin 插件。\n"
            << "function onEnable(api) {\n"
            << "    api.log('插件已启用: " << dirName << "');\n"
            << "}\n\n"

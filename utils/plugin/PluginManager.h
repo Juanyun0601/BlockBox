@@ -193,6 +193,21 @@ public:
      */
     QStringList activePluginStyles() const;
 
+    // ==================== 脚本 Mixin ====================
+
+    /**
+     * @brief 获取插件要加载的 Mixin JS 脚本列表（相对包根目录）
+     *
+     * 只有已经解析成功、声明了权限 "mixin" 的插件才返回内容；脚本来源为
+     * manifest.mixins（字符串或数组）以及扩展名为 .js 的 entry，按声明顺序
+     * 去重。这里只做相对路径/后缀过滤（必须 .js、不能是绝对路径、不能含 ..），
+     * 文件是否存在等实际校验由 PluginMixinRuntime 解包后完成。
+     *
+     * @param info 插件信息
+     * @return 需要加载的包内 .js 相对路径列表（未声明或权限不足时为空）
+     */
+    QStringList mixinScripts(const PluginInfo &info) const;
+
     // ==================== 「更多」页入口 ====================
 
     /**

@@ -1,6 +1,7 @@
 #include "ThemeManager.h"
 #include "BackgroundManager.h"
 #include "utils/plugin/PluginManager.h"
+#include "utils/plugin/PluginMixinRuntime.h"
 
 #include <QColor>
 #include <QCoreApplication>
@@ -745,6 +746,20 @@ void ThemeManager::applyCurrentThemeStyle() const
     for (const QString &pluginStyle : pluginStyles) {
         if (!pluginStyle.trimmed().isEmpty())
             style += "\n" + resolveTokens(pluginStyle);
+    }
+
+    // 插件 Mixin：主题样式最后一道加工（类似 mixin 改方法返回值）。
+    // 常规外观覆盖优先用清单里的 style；这里给需要按主题动态计算的脚本用。
+    if (PluginMixinRuntime::instance()->hasHandlers(QStringLiteral("theme.stylesheet"))) {
+        QVariantMap themeCtx;
+        themeCtx.insert(QStringLiteral("theme"), currentThemeName());
+        themeCtx.insert(QStringLiteral("dark"), currentTheme() == ThemeManager::DarkTheme);
+        themeCtx.insert(QStringLiteral("stylesheet"), style);
+        themeCtx = PluginMixinRuntime::instance()->call(QStringLiteral("theme.stylesheet"),
+                                                        themeCtx);
+        const QString modified = themeCtx.value(QStringLiteral("stylesheet")).toString();
+        if (!modified.isEmpty())
+            style = modified;
     }
 
     qApp->setStyleSheet(style);

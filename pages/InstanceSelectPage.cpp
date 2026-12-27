@@ -7,21 +7,23 @@
 #include "InstanceSelectPage.h"
 #include "components/CardHoverReveal.h"
 #include "components/CardMetaLabel.h"
+#include "components/InstanceGroupHeader.h"
+
+#include <algorithm>
 
 #include <QApplication>
 #include <QCache>
 #include <QClipboard>
-#include <QCoreApplication>
+#include <QCollator>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
-#include "components/AppInputDialog.h"
 #include "components/MasonryContentCard.h"
 #include "../layouts/MasonryLayout.h"
 #include <QFrame>
-#include <QGraphicsOpacityEffect>
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -30,18 +32,14 @@
 #include <QMenu>
 #include "components/AppMessageBox.h"
 #include <QPainter>
-#include <QGraphicsDropShadowEffect>
-#include <QPropertyAnimation>
+#include <QPainterPath>
 #include <QStackedWidget>
-#include <QSequentialAnimationGroup>
-#include <QProcess>
 #include <QUrl>
 
 #include "components/NotificationManager.h"
 #include <QPixmap>
 #include <QProgressBar>
-#include <QSpacerItem>
-#include <QStyle>
+#include <QScrollBar>
 #include <QTimer>
 
 
@@ -51,40 +49,28 @@
 #include "utils/ThemeManager.h"
 
 namespace {
-// 新建分类时的名称预设，用户可从下拉框快速选择或自行输入
-QStringList categoryNamePresets()
+const char kGroupModeKey[] = "instance_select/groupMode";
+
+// 实例文件夹路径的比较键：统一为绝对路径，Windows 下忽略大小写
+QString normalizedFolderKey(const QString &path)
 {
-    return {
-        QObject::tr("原版"),
-        QObject::tr("生存"),
-        QObject::tr("创造"),
-        QObject::tr("模组"),
-        QObject::tr("整合包"),
-        QObject::tr("服务器"),
-        QObject::tr("小游戏"),
-        QObject::tr("实验")
-    };
+    const QString key = QDir(path).absolutePath();
+#ifdef Q_OS_WIN
+    return key.toLower();
+#else
+    return key;
+#endif
+}
+
+// 实例名 / 版本号里数字很多，按自然顺序排（1.9 在 1.10 前、1.21 在 1.21.11 前）
+bool naturalLess(const QString &a, const QString &b)
+{
+    return InstanceGroupHeader::naturalLess(a, b);
 }
 } // namespace
 
 InstanceSelectPage::InstanceSelectPage(QWidget *parent) : QWidget(parent)
-    , m_leftWidget(nullptr)
-    , m_folderHighlight(nullptr)
-    , m_iconNormalColor("#666666")
-    , m_iconSelectedColor("#ffffff")
-    , m_bindFolderBtn(nullptr)
-    , m_folderButtonsWidget(nullptr)
-    , m_folderButtonsLayout(nullptr)
-    , m_categoryButtonsWidget(nullptr)
-    , m_categoryButtonsLayout(nullptr)
-    , m_allCategoryBtn(nullptr)
-    , m_addCategoryBtn(nullptr)
-    , m_categoryHighlight(nullptr)
 {
-    // 未选中 SVG 图标默认灰度随明暗主题（深色底上 #666 偏暗）
-    if (ThemeManager::instance()->currentTheme() == ThemeManager::DarkTheme)
-        m_iconNormalColor = QColor(QStringLiteral("#9CA3AF"));
-
     initUI();
     initLauncher();
 
@@ -102,43 +88,19 @@ void InstanceSelectPage::showEvent(QShowEvent *event)
     if (!m_instancesLoaded)
     {
         m_instancesLoaded = true;
-        initInstanceFolders();
         loadInstances();
         updateInstanceList();
     }
-    // 每次显示时重新贴靠气泡几何（页面切换动画期间尺寸可能变化）
-    QTimer::singleShot(0, this, [this]() { updateLeftBubbleGeometry(); });
 }
 
 void InstanceSelectPage::reloadFolders()
 {
-    // 迁移向导 / 外部工具刚往设置里加了实例文件夹：左侧按钮和实例卡片都要重建
+    // 迁移向导 / 外部工具刚往设置里加了实例文件夹：重新拉取全部实例
     m_instancesLoaded = true;
     m_folderInstancesMap.clear();
     m_folderLastModifiedMap.clear();
-    initInstanceFolders();
     loadInstances();
     updateInstanceList();
-}
-
-void InstanceSelectPage::resizeEvent(QResizeEvent *event)
-{
-    QWidget::resizeEvent(event);
-    updateLeftBubbleGeometry();
-}
-
-void InstanceSelectPage::updateLeftBubbleGeometry()
-{
-    if (!m_leftWidget)
-    {
-        return;
-    }
-    // 页面左上角悬浮：x=间距，y=间距，宽度固定，高度 = 页面高 - 上下间距
-    const int x = kBubbleMargin;
-    const int y = kBubbleMargin;
-    const int h = qMax(120, height() - 2 * kBubbleMargin);
-    m_leftWidget->setGeometry(x, y, kBubbleWidth, h);
-    m_leftWidget->raise();
 }
 
 void InstanceSelectPage::initUI()
@@ -147,26 +109,7 @@ void InstanceSelectPage::initUI()
     m_mainLayout->setContentsMargins(0, 0, 0, 0);
     m_mainLayout->setSpacing(0);
 
-    // Initialize left sidebar and right main bar
-    initLeftSidebar();
     initRightMainBar();
-
-    // Set minimum sizes for left and right sections
-    m_leftWidget = new QWidget(this);
-    m_leftWidget->setObjectName("instanceLeftSidebar");
-    m_leftWidget->setLayout(m_leftLayout);
-    m_leftWidget->setAttribute(Qt::WA_StyledBackground);
-    m_leftWidget->setFixedWidth(kBubbleWidth);
-
-
-    // 悬浮气泡外阴影
-    auto *shadow = new QGraphicsDropShadowEffect(m_leftWidget);
-    shadow->setBlurRadius(20);
-    shadow->setOffset(0, 4);
-    shadow->setColor(QColor(0, 0, 0, 50));
-    m_leftWidget->setGraphicsEffect(shadow);
-
-    m_mainLayout->setContentsMargins(kBubbleWidth + kBubbleMargin, 0, 0, 0);
 
     QWidget *rightWidget = new QWidget();
     rightWidget->setLayout(m_rightLayout);
@@ -174,87 +117,6 @@ void InstanceSelectPage::initUI()
 
     m_mainLayout->addWidget(rightWidget, 1);
     m_mainLayout->setStretchFactor(rightWidget, 1);
-
-    // 滑动高亮背景（与其他子导航栏一致的选中指示器）
-    m_folderHighlight = new QWidget(m_leftWidget);
-    m_folderHighlight->setObjectName("instanceFolderHighlight");
-    m_folderHighlight->setVisible(false);
-    // 不调用 lower()——否则会被布局内的 spacer/separator 完全遮挡
-    // 高亮条只做视觉指示，绝不能拦截鼠标事件
-    m_folderHighlight->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-
-    // 分类区滑动高亮背景
-    m_categoryHighlight = new QWidget(m_leftWidget);
-    m_categoryHighlight->setObjectName("instanceFolderHighlight");
-    m_categoryHighlight->setVisible(false);
-    m_categoryHighlight->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-}
-
-void InstanceSelectPage::initLeftSidebar()
-{
-    m_leftLayout = new QVBoxLayout();
-    m_leftLayout->setContentsMargins(8, 12, 8, 12);
-    m_leftLayout->setSpacing(6);
-
-    // --- Folders group title ---
-    QLabel *foldersTitle = new QLabel(tr("实例文件夹"));
-    foldersTitle->setObjectName("instanceSidebarSectionTitle");
-    m_leftLayout->addWidget(foldersTitle);
-
-    // --- Folder buttons container ---
-    m_folderButtonsWidget = new QWidget();
-    m_folderButtonsLayout = new QVBoxLayout(m_folderButtonsWidget);
-    m_folderButtonsLayout->setContentsMargins(0, 0, 0, 0);
-    m_folderButtonsLayout->setSpacing(6);
-    m_leftLayout->addWidget(m_folderButtonsWidget);
-
-    m_leftLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::Fixed, QSizePolicy::Expanding));
-
-    // --- Category section: title + 新建按钮 ---
-    QWidget *categoryHeaderRow = new QWidget();
-    QHBoxLayout *categoryHeaderLayout = new QHBoxLayout(categoryHeaderRow);
-    categoryHeaderLayout->setContentsMargins(0, 0, 0, 0);
-    categoryHeaderLayout->setSpacing(4);
-
-    QLabel *categoryTitle = new QLabel(tr("实例分类"));
-    categoryTitle->setObjectName("instanceSidebarSectionTitle");
-    categoryHeaderLayout->addWidget(categoryTitle);
-    categoryHeaderLayout->addStretch();
-
-    m_addCategoryBtn = new QPushButton("+");
-    m_addCategoryBtn->setObjectName("instanceSidebarAddBtn");
-    m_addCategoryBtn->setFixedSize(18, 18);
-    m_addCategoryBtn->setCursor(Qt::PointingHandCursor);
-    m_addCategoryBtn->setToolTip(tr("新建分类"));
-    m_addCategoryBtn->setFocusPolicy(Qt::NoFocus);
-    categoryHeaderLayout->addWidget(m_addCategoryBtn);
-    m_leftLayout->addWidget(categoryHeaderRow);
-
-    // --- Category buttons container ---
-    m_categoryButtonsWidget = new QWidget();
-    m_categoryButtonsLayout = new QVBoxLayout(m_categoryButtonsWidget);
-    m_categoryButtonsLayout->setContentsMargins(0, 0, 0, 0);
-    m_categoryButtonsLayout->setSpacing(6);
-    m_leftLayout->addWidget(m_categoryButtonsWidget);
-
-    // --- Bottom separator above bind button ---
-    QFrame *bottomSeparator = new QFrame();
-    bottomSeparator->setObjectName("instanceSidebarSeparator");
-    bottomSeparator->setFixedHeight(1);
-    m_leftLayout->addWidget(bottomSeparator);
-
-    m_bindFolderBtn = new QPushButton(tr("绑定文件夹"));
-    m_bindFolderBtn->setObjectName("instanceBindFolderBtn");
-    m_bindFolderBtn->setFixedHeight(34);
-    m_bindFolderBtn->setIconSize(QSize(16, 16));
-    m_bindFolderBtn->setIcon(loadColoredIcon(":/Images/Icons/nav_folder_plus.svg", m_iconNormalColor));
-    m_bindFolderBtn->setCursor(Qt::PointingHandCursor);
-    m_leftLayout->addWidget(m_bindFolderBtn);
-
-    connect(m_bindFolderBtn, &QPushButton::clicked, this, &InstanceSelectPage::onBindFolderClicked);
-    connect(m_addCategoryBtn, &QPushButton::clicked, this, &InstanceSelectPage::onAddCategoryClicked);
-
-    initCategorySection();
 }
 
 void InstanceSelectPage::initRightMainBar()
@@ -275,9 +137,41 @@ void InstanceSelectPage::initRightMainBar()
             this, &InstanceSelectPage::onViewModeChanged);
     m_topLayout->addWidget(m_viewSwitch);
 
+    // 分组方式：不分组 / 按加载器 / 按游戏版本 / 按实例目录
+    m_groupCombo = new QComboBox(this);
+    m_groupCombo->setObjectName("instanceGroupCombo");
+    m_groupCombo->setFixedHeight(34);
+    m_groupCombo->setMinimumWidth(112);
+    m_groupCombo->setToolTip(tr("按加载器、游戏版本或实例目录给实例分组"));
+    m_groupCombo->addItem(tr("不分组"), GroupNone);
+    m_groupCombo->addItem(tr("按加载器"), GroupLoader);
+    m_groupCombo->addItem(tr("按游戏版本"), GroupVersion);
+    m_groupCombo->addItem(tr("按实例目录"), GroupFolder);
+    const int savedGroupMode = SettingsManager::instance()
+        ->getProperty(kGroupModeKey, static_cast<int>(GroupLoader)).toInt();
+    m_groupMode = (savedGroupMode >= GroupNone && savedGroupMode <= GroupFolder)
+        ? static_cast<GroupMode>(savedGroupMode) : GroupLoader;
+    for (int i = 0; i < m_groupCombo->count(); ++i) {
+        if (m_groupCombo->itemData(i).toInt() == static_cast<int>(m_groupMode)) {
+            m_groupCombo->setCurrentIndex(i);
+            break;
+        }
+    }
+    connect(m_groupCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &InstanceSelectPage::onGroupModeChanged);
+    // 分组头只用于列表视图，瀑布流仍保持原有的卡片排布
+    m_groupCombo->setVisible(m_viewMode == ContentViewSwitch::List);
+    m_topLayout->addWidget(m_groupCombo);
+
     m_topLayout->addStretch();
     
     // Action buttons
+    QPushButton *bindFolderBtn = new QPushButton(tr("绑定实例文件夹"));
+    bindFolderBtn->setObjectName("instanceBindFolderBtn");
+    bindFolderBtn->setCursor(Qt::PointingHandCursor);
+    bindFolderBtn->setToolTip(tr("把已有的 Minecraft 文件夹加入实例列表"));
+    m_topLayout->addWidget(bindFolderBtn);
+
     m_installNewInstanceBtn = new QPushButton(tr("安装新实例"));
     m_installNewInstanceBtn->setObjectName("instanceActionBtn");
     m_downloadModpackBtn = new QPushButton(tr("下载整合包"));
@@ -312,12 +206,13 @@ void InstanceSelectPage::initRightMainBar()
     m_instanceListWidget->setProperty("flatContainer", true);
     m_instanceListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
     m_instanceListWidget->setAlternatingRowColors(false);
-    m_instanceListWidget->setUniformItemSizes(true);
+    // 分组标题与实例卡片高度不同，不能开启等高校验
+    m_instanceListWidget->setUniformItemSizes(false);
     m_instanceListWidget->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_instanceListWidget->setMovement(QListView::Static);
     m_instanceListWidget->setViewMode(QListView::ListMode);
     m_instanceListWidget->setIconSize(QSize(64, 64));
-    m_instanceListWidget->setSpacing(8);
+    m_instanceListWidget->setSpacing(4);
     
     // 瀑布流容器（页 1）
     m_masonryContainer = new QWidget();
@@ -342,99 +237,10 @@ void InstanceSelectPage::initRightMainBar()
     connect(m_instanceListWidget, &QListWidget::itemClicked, this, &InstanceSelectPage::onInstanceItemClicked);
     m_instanceListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_instanceListWidget, &QListWidget::customContextMenuRequested, this, &InstanceSelectPage::onInstanceContextMenu);
+    connect(bindFolderBtn, &QPushButton::clicked, this, &InstanceSelectPage::onBindInstanceFolderClicked);
     connect(m_installNewInstanceBtn, &QPushButton::clicked, this, &InstanceSelectPage::onInstallNewInstanceClicked);
     connect(m_downloadModpackBtn, &QPushButton::clicked, this, &InstanceSelectPage::onDownloadModpackClicked);
     connect(m_importModpackBtn, &QPushButton::clicked, this, &InstanceSelectPage::onImportModpackClicked);
-}
-
-void InstanceSelectPage::initInstanceFolders()
-{
-    // Clear existing folder buttons
-    for (QPushButton *btn : m_instanceFolderButtons) {
-        m_folderButtonsLayout->removeWidget(btn);
-        delete btn;
-    }
-    m_instanceFolderButtons.clear();
-
-    // Load instance folders from SettingsManager
-    QList<InstanceFolderInfo> instanceFolders = SettingsManager::instance()->getInstanceFolders();
-
-    if (instanceFolders.isEmpty()) {
-        // 未配置实例文件夹时的兜底：移动端用应用数据目录，桌面端跟随启动器目录
-        QString defaultMinecraftPath = SettingsManager::defaultInstanceFolderPath();
-
-        // Check if default folder exists, if not create it
-        QDir defaultDir(defaultMinecraftPath);
-        if (!defaultDir.exists()) {
-            defaultDir.mkpath(".");
-        }
-
-        // Save default folder to SettingsManager
-        SettingsManager::instance()->addInstanceFolder(tr("默认 .minecraft"), defaultMinecraftPath, true);
-
-        QPushButton *defaultBtn = createFolderNavButton(tr("默认 .minecraft"), defaultMinecraftPath, true);
-        m_instanceFolderButtons.append(defaultBtn);
-        m_currentFolderPath = defaultMinecraftPath;
-    } else {
-        // Add each instance folder as a button
-        bool firstButton = true;
-        for (const InstanceFolderInfo &folder : instanceFolders) {
-            QPushButton *btn = createFolderNavButton(folder.name, folder.path, firstButton);
-            if (firstButton) {
-                m_currentFolderPath = folder.path;
-                firstButton = false;
-            }
-            m_instanceFolderButtons.append(btn);
-        }
-    }
-
-    // Add all folder buttons to layout
-    for (QPushButton *btn : m_instanceFolderButtons) {
-        m_folderButtonsLayout->addWidget(btn);
-    }
-
-    // 刷新分类按钮（分类可能已变化）
-    rebuildCategoryButtons();
-
-    // 入场动画：与其他子导航栏一致的交错淡入
-    animateFolderEntrance();
-
-    // 初始化滑动高亮位置（延迟到下次事件循环以确保 geometry 就绪）
-    if (!m_instanceFolderButtons.isEmpty()) {
-        QPushButton *checkedBtn = nullptr;
-        for (QPushButton *btn : m_instanceFolderButtons) {
-            if (btn->isChecked()) {
-                checkedBtn = btn;
-                break;
-            }
-        }
-        if (checkedBtn) {
-            QTimer::singleShot(0, this, [this, checkedBtn]() {
-                slideHighlightTo(checkedBtn);
-            });
-        }
-    }
-}
-
-QPushButton *InstanceSelectPage::createFolderNavButton(const QString &name, const QString &path, bool checked)
-{
-    QPushButton *btn = new QPushButton(name);
-    btn->setObjectName("instanceFolderNavBtn");
-    btn->setFixedHeight(34);
-    btn->setCheckable(true);
-    btn->setChecked(checked);
-    btn->setCursor(Qt::PointingHandCursor);
-    btn->setIconSize(QSize(16, 16));
-    btn->setProperty("folderPath", path);
-    btn->setProperty("iconPath", ":/Images/Icons/nav_folder.svg");
-    btn->setIcon(loadColoredIcon(":/Images/Icons/nav_folder.svg",
-                                 checked ? m_iconSelectedColor : m_iconNormalColor));
-
-    connect(btn, &QPushButton::clicked, this, [this, btn]() {
-        setSelectedFolder(btn);
-    });
-
-    return btn;
 }
 
 QString InstanceSelectPage::folderDisplayName(const QString &path)
@@ -561,95 +367,138 @@ InstanceInfo InstanceSelectPage::getInstanceInfo(const QFileInfo &instanceInfo)
 
 void InstanceSelectPage::loadInstances()
 {
-    // 检查文件夹是否有变化
-    QDir instancesDir(m_currentFolderPath + "/versions");
-    if (!instancesDir.exists()) {
-        m_instances.clear();
-        return;
-    }
-    
-    // 检查文件夹的最后修改时间
-    QFileInfo dirInfo(instancesDir.path());
-    QDateTime folderModified = dirInfo.lastModified();
-    if (m_folderLastModifiedMap.contains(m_currentFolderPath) && 
-        folderModified == m_folderLastModifiedMap[m_currentFolderPath] &&
-        m_folderInstancesMap.contains(m_currentFolderPath)) {
-        // 文件夹未修改，使用缓存的实例列表
-        m_instances = m_folderInstancesMap[m_currentFolderPath];
-        return;
-    }
-    
-    // 文件夹已修改，重新加载
     m_instances.clear();
-    
-    // 只遍历一级目录，不遍历嵌套子目录
-    QDirIterator it(instancesDir.path(), QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::NoIteratorFlags);
-    while (it.hasNext()) {
-        QString instancePath = it.next();
-        QFileInfo instanceInfo(instancePath);
-        QString instanceName = instanceInfo.fileName();
-        
-        // 排除常见的非实例目录
-        if (instanceName.startsWith(".") || // 隐藏目录
-            instanceName == "assets" || // 资源目录
-            instanceName == "libraries" || // 库目录
-            instanceName == "logs" || // 日志目录
-            instanceName == "crash-reports" || // 崩溃报告目录
-            instanceName == "saves" || // 存档目录
-            instanceName == "mods" || // 模组目录
-            instanceName == "config" || // 配置目录
-            instanceName == "resourcepacks") { // 资源包目录
-            continue;
-        }
-        
-        // Check if this is a valid Minecraft instance
-        // 参考 HMCL 做法：只需 JSON 文件存在即可识别为实例
-        // Forge 等加载器通过 inheritsFrom 继承原版 jar，不需要单独 jar 文件
-        bool isValidInstance = false;
-        QFile versionJsonFile(instancePath + "/" + instanceName + ".json");
-        
-        if (versionJsonFile.exists())
-        {
-            isValidInstance = true;
-        }
-        else
-        {
-            // 回退：版本隔离时，JSON 文件名可能与目录名不同
-            // 扫描目录中的 .json 文件，检查是否包含有效的 "id" 字段
-            QDirIterator jsonIt(instancePath, {"*.json"}, QDir::Files, QDirIterator::NoIteratorFlags);
-            while (jsonIt.hasNext())
+    m_instanceFolderPaths.clear();
+    m_folderDisplayNames.clear();
+    m_folderOrder.clear();
+
+    auto scanFolder = [this](const QString &folderPath) {
+        QList<QFileInfo> result;
+        QDir instancesDir(folderPath + "/versions");
+        if (!instancesDir.exists())
+            return result;
+
+        // 只遍历一级目录，不遍历嵌套子目录
+        QDirIterator it(instancesDir.path(), QDir::Dirs | QDir::NoDotAndDotDot,
+                        QDirIterator::NoIteratorFlags);
+        while (it.hasNext()) {
+            const QString instancePath = it.next();
+            QFileInfo instanceInfo(instancePath);
+            const QString instanceName = instanceInfo.fileName();
+
+            // 排除常见的非实例目录
+            if (instanceName.startsWith(".") || // 隐藏目录
+                instanceName == "assets" || // 资源目录
+                instanceName == "libraries" || // 库目录
+                instanceName == "logs" || // 日志目录
+                instanceName == "crash-reports" || // 崩溃报告目录
+                instanceName == "saves" || // 存档目录
+                instanceName == "mods" || // 模组目录
+                instanceName == "config" || // 配置目录
+                instanceName == "resourcepacks") { // 资源包目录
+                continue;
+            }
+
+            // Check if this is a valid Minecraft instance
+            // 参考 HMCL 做法：只需 JSON 文件存在即可识别为实例
+            // Forge 等加载器通过 inheritsFrom 继承原版 jar，不需要单独 jar 文件
+            bool isValidInstance = false;
+            QFile versionJsonFile(instancePath + "/" + instanceName + ".json");
+
+            if (versionJsonFile.exists())
             {
-                jsonIt.next();
-                QFile fallbackFile(jsonIt.filePath());
-                if (fallbackFile.open(QIODevice::ReadOnly))
+                isValidInstance = true;
+            }
+            else
+            {
+                // 回退：版本隔离时，JSON 文件名可能与目录名不同
+                // 扫描目录中的 .json 文件，检查是否包含有效的 "id" 字段
+                QDirIterator jsonIt(instancePath, {"*.json"}, QDir::Files, QDirIterator::NoIteratorFlags);
+                while (jsonIt.hasNext())
                 {
-                    QByteArray data = fallbackFile.readAll();
-                    fallbackFile.close();
-                    
-                    QJsonParseError parseError;
-                    QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
-                    if (parseError.error == QJsonParseError::NoError && doc.isObject())
+                    jsonIt.next();
+                    QFile fallbackFile(jsonIt.filePath());
+                    if (fallbackFile.open(QIODevice::ReadOnly))
                     {
-                        QJsonObject obj = doc.object();
-                        if (obj.contains("id") && obj["id"].isString() && !obj["id"].toString().isEmpty())
+                        QByteArray data = fallbackFile.readAll();
+                        fallbackFile.close();
+
+                        QJsonParseError parseError;
+                        QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+                        if (parseError.error == QJsonParseError::NoError && doc.isObject())
                         {
-                            isValidInstance = true;
-                            break;
+                            QJsonObject obj = doc.object();
+                            if (obj.contains("id") && obj["id"].isString() && !obj["id"].toString().isEmpty())
+                            {
+                                isValidInstance = true;
+                                break;
+                            }
                         }
                     }
                 }
             }
+
+            if (isValidInstance)
+                result.append(instanceInfo);
         }
-        
-        if (isValidInstance)
-        {
+        return result;
+    };
+
+    QList<InstanceFolderInfo> folders = SettingsManager::instance()->getInstanceFolders();
+    if (folders.isEmpty()) {
+        // 未配置实例文件夹时的兜底：移动端用应用数据目录，桌面端跟随启动器目录
+        const QString defaultPath = SettingsManager::defaultInstanceFolderPath();
+        QDir(defaultPath).mkpath(".");
+        SettingsManager::instance()->addInstanceFolder(tr("默认 .minecraft"), defaultPath, true);
+        InstanceFolderInfo info;
+        info.name = tr("默认 .minecraft");
+        info.path = defaultPath;
+        info.isDefault = true;
+        folders.append(info);
+    }
+
+    QSet<QString> seenFolders;
+    QSet<QString> seenInstances;
+    for (const InstanceFolderInfo &folder : folders) {
+        const QString folderPath = QDir(folder.path).absolutePath();
+        const QString key = normalizedFolderKey(folderPath);
+        if (seenFolders.contains(key))
+            continue;
+        seenFolders.insert(key);
+
+        // 按设置里的顺序分组；没填名字时退回目录名（.minecraft 用父目录名）
+        m_folderOrder.append(folderPath);
+        m_folderDisplayNames.insert(folderPath, folder.name.trimmed().isEmpty()
+            ? folderDisplayName(folderPath) : folder.name.trimmed());
+
+        QDir instancesDir(folderPath + "/versions");
+        if (!instancesDir.exists()) {
+            m_folderInstancesMap[folderPath] = QList<QFileInfo>();
+            m_folderLastModifiedMap[folderPath] = QDateTime();
+            continue;
+        }
+
+        const QDateTime folderModified = QFileInfo(instancesDir.path()).lastModified();
+        QList<QFileInfo> instances;
+        if (m_folderInstancesMap.contains(folderPath)
+            && m_folderLastModifiedMap.value(folderPath) == folderModified) {
+            instances = m_folderInstancesMap.value(folderPath);
+        } else {
+            instances = scanFolder(folderPath);
+            m_folderInstancesMap[folderPath] = instances;
+            m_folderLastModifiedMap[folderPath] = folderModified;
+        }
+
+        // 同一个实例被多个目录包含时只显示一次（先绑定的目录优先）
+        for (const QFileInfo &instanceInfo : instances) {
+            const QString instancePath = instanceInfo.absoluteFilePath();
+            if (seenInstances.contains(instancePath))
+                continue;
+            seenInstances.insert(instancePath);
             m_instances.append(instanceInfo);
+            m_instanceFolderPaths.insert(instancePath, folderPath);
         }
     }
-    
-    // 更新缓存
-    m_folderInstancesMap[m_currentFolderPath] = m_instances;
-    m_folderLastModifiedMap[m_currentFolderPath] = folderModified;
 }
 
 void InstanceSelectPage::rebuildInstanceCards()
@@ -660,14 +509,143 @@ void InstanceSelectPage::rebuildInstanceCards()
     while (QLayoutItem *item = m_masonryLayout->takeAt(0))
         delete item;
 
+    // 按加载器 / 游戏版本分组
+    if (m_groupMode == GroupNone) {
+        for (const QFileInfo &instanceInfo : m_instances) {
+            addInstanceCard(instanceInfo, m_instanceListWidget);
+            if (m_viewMode == ContentViewSwitch::Masonry)
+                addMasonryInstanceCard(instanceInfo);
+        }
+        startAsyncSizeCalculation();
+        return;
+    }
+
+    struct GroupEntry {
+        QFileInfo fileInfo;
+        InstanceInfo info;
+    };
+    QMap<QString, QList<GroupEntry>> groups;
+    QMap<QString, QString> groupTitles;
     for (const QFileInfo &instanceInfo : m_instances) {
-        if (!matchesCategory(instanceInfo.absoluteFilePath()))
+        const InstanceInfo info = getInstanceInfo(instanceInfo);
+        QString label;
+        QString groupKey;
+        if (m_groupMode == GroupLoader) {
+            label = info.loaderType.isEmpty() ? tr("未知") : info.loaderType;
+            groupKey = QStringLiteral("loader:") + label;
+        } else if (m_groupMode == GroupVersion) {
+            label = info.versionNumber.isEmpty() ? tr("未知版本") : info.versionNumber;
+            groupKey = QStringLiteral("version:") + label;
+        } else {
+            const QString folderPath = m_instanceFolderPaths.value(instanceInfo.absoluteFilePath());
+            label = m_folderDisplayNames.value(folderPath);
+            if (label.isEmpty())
+                label = folderPath.isEmpty() ? tr("未知") : folderDisplayName(folderPath);
+            groupKey = QStringLiteral("folder:") + folderPath;
+        }
+        groupTitles.insert(groupKey, label);
+        groups[groupKey].append({instanceInfo, info});
+    }
+
+    QStringList groupKeys = groups.keys();
+    const bool byVersion = (m_groupMode == GroupVersion);
+    const bool byFolder = (m_groupMode == GroupFolder);
+    const QString vanillaLabel = tr("原版");
+    const QString unknownLoader = tr("未知");
+    const QString unknownVersion = tr("未知版本");
+    std::sort(groupKeys.begin(), groupKeys.end(), [&](const QString &a, const QString &b) {
+        if (byFolder) {
+            // 实例目录按设置里的绑定顺序排列，没记录到的放最后
+            const int leftOrder = m_folderOrder.indexOf(a.mid(7));
+            const int rightOrder = m_folderOrder.indexOf(b.mid(7));
+            if (leftOrder != rightOrder) {
+                if (leftOrder < 0)
+                    return false;
+                if (rightOrder < 0)
+                    return true;
+                return leftOrder < rightOrder;
+            }
+            return naturalLess(groupTitles.value(a), groupTitles.value(b));
+        }
+
+        const QString left = a.section(':', 1);
+        const QString right = b.section(':', 1);
+        if (byVersion) {
+            // 认不出版本的放最后，其余按 1.12.2 → 1.16.1 的自然顺序排
+            const bool leftUnknown = (left == unknownVersion);
+            const bool rightUnknown = (right == unknownVersion);
+            if (leftUnknown != rightUnknown)
+                return !leftUnknown;
+        } else {
+            // 原版在前，未知在后；Fabric / Forge / NeoForge 等按名称自然排
+            const bool leftVanilla = (left == vanillaLabel);
+            const bool rightVanilla = (right == vanillaLabel);
+            if (leftVanilla != rightVanilla)
+                return leftVanilla;
+            const bool leftUnknown = (left == unknownLoader);
+            const bool rightUnknown = (right == unknownLoader);
+            if (leftUnknown != rightUnknown)
+                return !leftUnknown;
+        }
+        return naturalLess(left, right);
+    });
+
+    for (const QString &groupKey : groupKeys) {
+        QList<GroupEntry> &entries = groups[groupKey];
+        std::sort(entries.begin(), entries.end(), [](const GroupEntry &a, const GroupEntry &b) {
+            const QString nameA = a.info.displayName.isEmpty()
+                ? a.fileInfo.fileName() : a.info.displayName;
+            const QString nameB = b.info.displayName.isEmpty()
+                ? b.fileInfo.fileName() : b.info.displayName;
+            if (nameA.compare(nameB, Qt::CaseInsensitive) == 0)
+                return naturalLess(a.fileInfo.fileName(), b.fileInfo.fileName());
+            return naturalLess(nameA, nameB);
+        });
+
+        const QString title = groupTitles.value(groupKey);
+        addInstanceGroupHeader(groupKey, title, entries.size());
+        if (m_collapsedGroups.contains(groupKey))
             continue;
-        addInstanceCard(instanceInfo, m_instanceListWidget);
-        if (m_viewMode == ContentViewSwitch::Masonry)
-            addMasonryInstanceCard(instanceInfo);
+
+        for (const GroupEntry &entry : entries) {
+            addInstanceCard(entry.fileInfo, m_instanceListWidget);
+            if (m_viewMode == ContentViewSwitch::Masonry)
+                addMasonryInstanceCard(entry.fileInfo);
+        }
     }
     startAsyncSizeCalculation();
+}
+
+/* 分组标题：折叠箭头 + 分组名 + 数量胶囊，点击整行收起 / 展开 */
+void InstanceSelectPage::addInstanceGroupHeader(const QString &groupKey,
+                                                const QString &title, int count)
+{
+    const bool collapsed = m_collapsedGroups.contains(groupKey);
+    InstanceGroupHeader::add(m_instanceListWidget, groupKey, title, count, collapsed,
+                             [this, groupKey]() {
+        // 列表重建会删掉当前按钮，延后到本次点击事件结束后再重建，避免在信号栈里销毁发送者
+        QTimer::singleShot(0, this, [this, groupKey]() {
+            const int scrollPos = m_instanceListWidget->verticalScrollBar()->value();
+            if (m_collapsedGroups.contains(groupKey))
+                m_collapsedGroups.remove(groupKey);
+            else
+                m_collapsedGroups.insert(groupKey);
+            updateInstanceList();
+            m_instanceListWidget->verticalScrollBar()->setValue(scrollPos);
+        });
+    }, tr("展开分组"), tr("收起分组"));
+}
+
+void InstanceSelectPage::onGroupModeChanged(int index)
+{
+    if (!m_groupCombo || index < 0)
+        return;
+    const int mode = m_groupCombo->itemData(index).toInt();
+    if (mode < GroupNone || mode > GroupFolder)
+        return;
+    m_groupMode = static_cast<GroupMode>(mode);
+    SettingsManager::instance()->setProperty(kGroupModeKey, mode);
+    updateInstanceList();
 }
 
 /* 瀑布流实例卡片（contentCard 样式） */
@@ -779,13 +757,6 @@ QWidget *InstanceSelectPage::buildMasonryInstanceCard(const QFileInfo &instanceI
     else
         sizeChip->setText(QString("%1 B").arg(data.sizeBytes));
     chipsLayout->addWidget(sizeChip);
-    const QString category = SettingsManager::instance()->getInstanceCategory(instanceInfo.absoluteFilePath());
-    if (!category.isEmpty()) {
-        auto *categoryChip = CardMetaLabel::makeMasonryChip(
-            CardMetaIcons::category(), category, chipsWidget);
-        categoryChip->setProperty("categoryChip", true);
-        chipsLayout->addWidget(categoryChip);
-    }
     chipsLayout->addStretch();
     bv->addWidget(chipsWidget);
 
@@ -854,8 +825,6 @@ void InstanceSelectPage::rebuildMasonryCards()
     while (QLayoutItem *item = m_masonryLayout->takeAt(0))
         delete item;
     for (const QFileInfo &instanceInfo : m_instances) {
-        if (!matchesCategory(instanceInfo.absoluteFilePath()))
-            continue;
         addMasonryInstanceCard(instanceInfo);
     }
     startAsyncSizeCalculation();
@@ -867,6 +836,9 @@ void InstanceSelectPage::onViewModeChanged(ContentViewSwitch::ViewMode mode)
     ContentViewSwitch::savePersisted("instance_select", mode);
     if (m_viewStack)
         m_viewStack->setCurrentIndex(mode == ContentViewSwitch::List ? 0 : 1);
+    // 分组头是列表视图的样式；瀑布流里不显示分组下拉，避免误以为分组没生效
+    if (m_groupCombo)
+        m_groupCombo->setVisible(mode == ContentViewSwitch::List);
     if (mode == ContentViewSwitch::Masonry)
         rebuildMasonryCards();
 }
@@ -1028,14 +1000,6 @@ void InstanceSelectPage::addInstanceCard(const QFileInfo &instanceInfo, QListWid
     if (instanceData.sizeBytes < 0)
         m_instanceSizeLabels[instanceInfo.absoluteFilePath()] = sizeChip;
 
-    const QString category = SettingsManager::instance()->getInstanceCategory(instanceInfo.absoluteFilePath());
-    if (!category.isEmpty()) {
-        auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(),
-                                               category, chipsWidget);
-        categoryChip->setProperty("categoryChip", true);
-        chipsLayout->addWidget(categoryChip);
-    }
-
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);
     mainLayout->addLayout(infoLayout, 1);
@@ -1102,7 +1066,6 @@ void InstanceSelectPage::onDeleteInstanceClicked(const QString &instancePath)
     if (reply == AppMessageBox::Yes) {
         QDir dir(instancePath);
         if (dir.removeRecursively()) {
-            SettingsManager::instance()->setInstanceCategory(instancePath, QString());
             loadInstances();
             updateInstanceList();
         } else {
@@ -1114,6 +1077,8 @@ void InstanceSelectPage::onDeleteInstanceClicked(const QString &instancePath)
 void InstanceSelectPage::onInstanceItemClicked(QListWidgetItem *item)
 {
     QString instancePath = item->data(Qt::UserRole).toString();
+    if (instancePath.isEmpty())
+        return;
     emit instanceSelected(instancePath);
     emit backToMainRequested();
 }
@@ -1186,9 +1151,6 @@ void InstanceSelectPage::showInstanceContextMenu(const QString &instancePath, co
     QAction *copyNameAction = copyMenu->addAction(tr("实例名称"));
     QAction *copyPathAction = copyMenu->addAction(tr("实例路径"));
 
-    QMenu *categoryMenu = menu.addMenu(tr("移动分类"));
-    buildCategoryMenu(categoryMenu, instancePath);
-
     QAction *exportAction = menu.addAction(icon(":/Images/Icons/export.svg"), tr("导出整合包"));
     menu.addSeparator();
     QAction *deleteAction = menu.addAction(icon(":/Images/Icons/delete.svg", QColor("#F44336")),
@@ -1245,26 +1207,14 @@ void InstanceSelectPage::showInstanceContextMenu(const QString &instancePath, co
     }
 }
 
-// 实例文件夹路径的比较键：统一为绝对路径（正斜杠、无冗余段），
-// Windows 上文件系统不区分大小写，故再忽略大小写，
-// 避免 D:/A/.minecraft 与 d:\A\.minecraft 被当成两个文件夹重复绑定
-static QString instanceFolderKey(const QString &path)
+void InstanceSelectPage::onBindInstanceFolderClicked()
 {
-    const QString key = QDir(path).absolutePath();
-#ifdef Q_OS_WIN
-    return key.toLower();
-#else
-    return key;
-#endif
-}
-
-void InstanceSelectPage::onBindFolderClicked()
-{
-    QString folderPath = QFileDialog::getExistingDirectory(this, tr("选择 Minecraft 文件夹"), QCoreApplication::applicationDirPath());
+    SettingsManager *settings = SettingsManager::instance();
+    QString folderPath = QFileDialog::getExistingDirectory(
+        this, tr("选择 Minecraft 文件夹"), settings->getDefaultInstancePath());
     if (folderPath.isEmpty())
         return;
 
-    // 统一路径格式，避免与设置中已存路径因分隔符/结尾差异导致重复
     QString folderKey = QDir(folderPath).absolutePath();
 
     // 兼容 PCL2/HMCL 用户习惯：选中 .minecraft 的上层目录时，
@@ -1280,33 +1230,23 @@ void InstanceSelectPage::onBindFolderClicked()
         }
     }
 
-    // Check if folder is valid (contains versions directory)
-    QDir folderDir(folderKey);
-    if (!folderDir.exists("versions")) {
+    if (!QDir(folderKey).exists("versions")) {
         NotificationManager::showError(this, tr("所选文件夹不是有效的 Minecraft 文件夹，缺少 versions 目录！"));
         return;
     }
 
-    // 已绑定过则直接选中已有按钮，避免重复添加
-    const QString newKey = instanceFolderKey(folderKey);
-    for (QPushButton *btn : m_instanceFolderButtons) {
-        if (instanceFolderKey(btn->property("folderPath").toString()) == newKey) {
-            setSelectedFolder(btn);
+    const QString newKey = normalizedFolderKey(folderKey);
+    for (const InstanceFolderInfo &folder : settings->getInstanceFolders()) {
+        if (normalizedFolderKey(folder.path) == newKey) {
             NotificationManager::showInfo(this, tr("该文件夹已绑定"));
             return;
         }
     }
 
     const QString folderName = folderDisplayName(folderKey);
-
-    // Save to SettingsManager（内部会做路径去重）
-    SettingsManager::instance()->addInstanceFolder(folderName, folderKey, false);
-
-    // 添加侧边栏按钮并选中
-    QPushButton *newBtn = createFolderNavButton(folderName, folderKey, false);
-    m_instanceFolderButtons.append(newBtn);
-    m_folderButtonsLayout->addWidget(newBtn);
-    setSelectedFolder(newBtn);
+    settings->addInstanceFolder(folderName, folderKey, false);
+    reloadFolders();
+    NotificationManager::showSuccess(this, tr("已绑定实例文件夹「%1」").arg(folderName));
 }
 
 void InstanceSelectPage::onInstallNewInstanceClicked()
@@ -1444,348 +1384,4 @@ void InstanceSelectPage::onLaunchGameClicked(const QString& instancePath)
     // 交由 MainWindow 统一处理：显示任务卡片 + 启动游戏
     // 避免页面内直接调用 launchGame 导致与 MainWindow 的启动逻辑重复
     emit launchGameRequested(instancePath);
-}
-
-void InstanceSelectPage::setSelectedFolder(QPushButton *target)
-{
-    if (!target) return;
-
-    // 清除所有按钮的选中状态与图标颜色
-    for (QPushButton *btn : m_instanceFolderButtons) {
-        btn->setChecked(false);
-        QString iconPath = btn->property("iconPath").toString();
-        if (!iconPath.isEmpty()) {
-            btn->setIcon(loadColoredIcon(iconPath, m_iconNormalColor));
-        }
-    }
-
-    // 设置目标按钮选中 + 切换图标为选中色
-    target->setChecked(true);
-    QString iconPath = target->property("iconPath").toString();
-    if (!iconPath.isEmpty()) {
-        target->setIcon(loadColoredIcon(iconPath, m_iconSelectedColor));
-    }
-
-    // 滑动高亮到目标按钮
-    slideHighlightTo(target);
-
-    // 更新当前文件夹路径并重新加载实例列表
-    m_currentFolderPath = target->property("folderPath").toString();
-    loadInstances();
-    updateInstanceList();
-}
-
-void InstanceSelectPage::slideHighlightTo(QPushButton *target)
-{
-    if (!target || !m_folderHighlight) return;
-
-    // 按钮是 m_folderButtonsWidget 的子控件，geometry 是相对其父级的坐标；
-    // 高亮条挂在 m_leftWidget 下，需换算到 m_leftWidget 坐标系，否则高亮会跑偏
-    QRect endRect(target->mapTo(m_leftWidget, QPoint(0, 0)), target->size());
-    // 按钮刚创建时 geometry 可能尚未就绪，延迟到下一次事件循环重试，
-    // 确保高亮定位准确（调用方无需关心时序）
-    if (!endRect.isValid() || endRect.width() <= 0) {
-        QPushButton *btnPtr = target;
-        QTimer::singleShot(0, this, [this, btnPtr]() { slideHighlightTo(btnPtr); });
-        return;
-    }
-
-    m_folderHighlight->setVisible(true);
-
-    auto *anim = new QPropertyAnimation(m_folderHighlight, "geometry");
-    anim->setDuration(250);
-    anim->setStartValue(m_folderHighlight->geometry());
-    anim->setEndValue(endRect);
-    anim->setEasingCurve(QEasingCurve::OutCubic);
-    anim->start(QAbstractAnimation::DeleteWhenStopped);
-}
-
-void InstanceSelectPage::animateFolderEntrance()
-{
-    if (m_instanceFolderButtons.isEmpty()) return;
-
-    auto *group = new QSequentialAnimationGroup(this);
-
-    for (QPushButton *btn : m_instanceFolderButtons) {
-        auto *effect = new QGraphicsOpacityEffect(btn);
-        effect->setOpacity(0.0);
-        btn->setGraphicsEffect(effect);
-
-        auto *anim = new QPropertyAnimation(effect, "opacity");
-        anim->setDuration(120);
-        anim->setStartValue(0.0);
-        anim->setEndValue(1.0);
-        anim->setEasingCurve(QEasingCurve::OutCubic);
-
-        group->addPause(25);
-        group->addAnimation(anim);
-    }
-
-    connect(group, &QSequentialAnimationGroup::finished, this, [this]() {
-        for (QPushButton *btn : m_instanceFolderButtons) {
-            if (btn) {
-                btn->setGraphicsEffect(nullptr);
-            }
-        }
-    });
-
-    group->start(QAbstractAnimation::DeleteWhenStopped);
-}
-
-QIcon InstanceSelectPage::loadColoredIcon(const QString &path, const QColor &color) const
-{
-    return IconHelper::loadColoredIcon(path, color, 16);
-}
-
-/* ============ 实例分类 ============ */
-
-void InstanceSelectPage::initCategorySection()
-{
-    if (!m_allCategoryBtn) {
-        m_allCategoryBtn = new QPushButton(tr("全部"));
-        m_allCategoryBtn->setObjectName("instanceFolderNavBtn");
-        m_allCategoryBtn->setFixedHeight(34);
-        m_allCategoryBtn->setCheckable(true);
-        m_allCategoryBtn->setChecked(true);
-        m_allCategoryBtn->setCursor(Qt::PointingHandCursor);
-        m_allCategoryBtn->setIconSize(QSize(16, 16));
-        m_allCategoryBtn->setIcon(loadColoredIcon(":/Images/Icons/nav_general.svg", m_iconSelectedColor));
-        m_categoryButtonsLayout->addWidget(m_allCategoryBtn);
-        connect(m_allCategoryBtn, &QPushButton::clicked, this, [this]() {
-            setSelectedCategory(m_allCategoryBtn);
-        });
-    }
-    rebuildCategoryButtons();
-}
-
-void InstanceSelectPage::rebuildCategoryButtons()
-{
-    for (QPushButton *btn : m_categoryButtons) {
-        m_categoryButtonsLayout->removeWidget(btn);
-        delete btn;
-    }
-    m_categoryButtons.clear();
-
-    // 全部按钮状态与选中色同步
-    if (m_allCategoryBtn) {
-        const bool active = m_currentCategory.isEmpty();
-        m_allCategoryBtn->setChecked(active);
-        m_allCategoryBtn->setIcon(loadColoredIcon(":/Images/Icons/nav_general.svg",
-                                                  active ? m_iconSelectedColor : m_iconNormalColor));
-    }
-
-    const QStringList categories = SettingsManager::instance()->getInstanceCategories();
-    for (const QString &cat : categories) {
-        QPushButton *btn = new QPushButton(cat);
-        btn->setObjectName("instanceFolderNavBtn");
-        btn->setFixedHeight(34);
-        btn->setCheckable(true);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setIconSize(QSize(16, 16));
-        btn->setProperty("categoryName", cat);
-        btn->setProperty("iconPath", ":/Images/Icons/nav_folder.svg");
-        const bool active = (cat == m_currentCategory);
-        btn->setIcon(loadColoredIcon(":/Images/Icons/nav_folder.svg",
-                                     active ? m_iconSelectedColor : m_iconNormalColor));
-        btn->setChecked(active);
-        btn->setContextMenuPolicy(Qt::CustomContextMenu);
-
-        connect(btn, &QPushButton::clicked, this, [this, btn]() {
-            setSelectedCategory(btn);
-        });
-        connect(btn, &QPushButton::customContextMenuRequested, this, [this, btn](const QPoint &pos) {
-            QMenu menu(this);
-            menu.setStyleSheet(this->styleSheet());
-            QAction *renameAction = menu.addAction(tr("重命名分类"));
-            QAction *deleteAction = menu.addAction(tr("删除分类"));
-            deleteAction->setIcon(IconHelper::loadColoredIcon(":/Images/Icons/delete.svg", QColor("#F44336"), 16));
-            QAction *chosen = menu.exec(btn->mapToGlobal(pos));
-            if (chosen == renameAction) {
-                onRenameCategory(btn->property("categoryName").toString());
-            } else if (chosen == deleteAction) {
-                onDeleteCategory(btn->property("categoryName").toString());
-            }
-        });
-
-        m_categoryButtonsLayout->addWidget(btn);
-        m_categoryButtons.append(btn);
-    }
-
-    // 滑动高亮定位到当前选中的分类
-    QTimer::singleShot(0, this, [this]() {
-        if (!m_currentCategory.isEmpty()) {
-            for (QPushButton *btn : m_categoryButtons) {
-                if (btn->property("categoryName").toString() == m_currentCategory) {
-                    slideCategoryHighlightTo(btn);
-                    break;
-                }
-            }
-        } else if (m_allCategoryBtn) {
-            slideCategoryHighlightTo(m_allCategoryBtn);
-        }
-    });
-}
-
-void InstanceSelectPage::setSelectedCategory(QPushButton *target)
-{
-    if (!target) return;
-
-    for (QPushButton *btn : m_categoryButtons) {
-        btn->setChecked(false);
-        QString iconPath = btn->property("iconPath").toString();
-        if (!iconPath.isEmpty()) {
-            btn->setIcon(loadColoredIcon(iconPath, m_iconNormalColor));
-        }
-    }
-    if (m_allCategoryBtn && m_allCategoryBtn != target) {
-        m_allCategoryBtn->setChecked(false);
-        m_allCategoryBtn->setIcon(loadColoredIcon(":/Images/Icons/nav_general.svg", m_iconNormalColor));
-    }
-
-    target->setChecked(true);
-    m_currentCategory = target->property("categoryName").toString();
-
-    QString iconPath = target->property("iconPath").toString();
-    if (iconPath.isEmpty()) {
-        iconPath = ":/Images/Icons/nav_general.svg";
-    }
-    target->setIcon(loadColoredIcon(iconPath, m_iconSelectedColor));
-
-    slideCategoryHighlightTo(target);
-    updateInstanceList();
-}
-
-void InstanceSelectPage::slideCategoryHighlightTo(QPushButton *target)
-{
-    if (!target || !m_categoryHighlight) return;
-
-    // 分类按钮是 m_categoryButtonsWidget 的子控件，需换算到 m_leftWidget 坐标系
-    QRect endRect(target->mapTo(m_leftWidget, QPoint(0, 0)), target->size());
-    if (!endRect.isValid() || endRect.width() <= 0) {
-        QPushButton *btnPtr = target;
-        QTimer::singleShot(0, this, [this, btnPtr]() { slideCategoryHighlightTo(btnPtr); });
-        return;
-    }
-
-    m_categoryHighlight->setVisible(true);
-
-    auto *anim = new QPropertyAnimation(m_categoryHighlight, "geometry");
-    anim->setDuration(250);
-    anim->setStartValue(m_categoryHighlight->geometry());
-    anim->setEndValue(endRect);
-    anim->setEasingCurve(QEasingCurve::OutCubic);
-    anim->start(QAbstractAnimation::DeleteWhenStopped);
-}
-
-bool InstanceSelectPage::matchesCategory(const QString &instancePath) const
-{
-    if (m_currentCategory.isEmpty()) {
-        return true;
-    }
-    return SettingsManager::instance()->getInstanceCategory(instancePath) == m_currentCategory;
-}
-
-void InstanceSelectPage::buildCategoryMenu(QMenu *menu, const QString &instancePath)
-{
-    SettingsManager *sm = SettingsManager::instance();
-    const QString currentCat = sm->getInstanceCategory(instancePath);
-    const QStringList categories = sm->getInstanceCategories();
-
-    QAction *noneAction = menu->addAction(tr("未分类"));
-    noneAction->setCheckable(true);
-    noneAction->setChecked(currentCat.isEmpty());
-    for (const QString &cat : categories) {
-        QAction *act = menu->addAction(cat);
-        act->setCheckable(true);
-        act->setChecked(currentCat == cat);
-    }
-    menu->addSeparator();
-    menu->addAction(tr("新建分类..."));
-
-    const QList<QAction *> actions = menu->actions();
-    QAction *firstAction = actions.value(0);
-    QAction *lastAction = actions.value(actions.size() - 1);
-
-    connect(menu, &QMenu::triggered, this, [this, firstAction, lastAction, instancePath](QAction *action) {
-        if (action == firstAction) {
-            // 移入未分类
-            SettingsManager::instance()->setInstanceCategory(instancePath, QString());
-        } else if (action == lastAction) {
-            // 新建分类并移入
-            bool ok = false;
-            QString name = AppInputDialog::getItem(this, tr("新建分类"), tr("分类名称："),
-                                                   categoryNamePresets(), 0, true, &ok).trimmed();
-            if (ok && !name.isEmpty()) {
-                SettingsManager *sm2 = SettingsManager::instance();
-                if (sm2->getInstanceCategories().contains(name)) {
-                    NotificationManager::showError(this, tr("分类「%1」已存在").arg(name));
-                } else {
-                    sm2->addInstanceCategory(name);
-                    sm2->setInstanceCategory(instancePath, name);
-                    rebuildCategoryButtons();
-                }
-            }
-        } else {
-            SettingsManager::instance()->setInstanceCategory(instancePath, action->text());
-        }
-        updateInstanceList();
-    });
-}
-
-void InstanceSelectPage::onAddCategoryClicked()
-{
-    bool ok = false;
-    QString name = AppInputDialog::getItem(this, tr("新建分类"), tr("分类名称："),
-                                           categoryNamePresets(), 0, true, &ok).trimmed();
-    if (!ok || name.isEmpty()) {
-        return;
-    }
-    SettingsManager *sm = SettingsManager::instance();
-    if (sm->getInstanceCategories().contains(name)) {
-        NotificationManager::showError(this, tr("分类「%1」已存在").arg(name));
-        return;
-    }
-    sm->addInstanceCategory(name);
-    rebuildCategoryButtons();
-}
-
-void InstanceSelectPage::onRenameCategory(const QString &category)
-{
-    if (category.isEmpty()) return;
-
-    bool ok = false;
-    QString name = AppInputDialog::getText(this, tr("重命名分类"), tr("新分类名称："),
-                                           QLineEdit::Normal, category, &ok).trimmed();
-    if (!ok || name.isEmpty() || name == category) {
-        return;
-    }
-    SettingsManager *sm = SettingsManager::instance();
-    if (sm->getInstanceCategories().contains(name)) {
-        NotificationManager::showError(this, tr("分类「%1」已存在").arg(name));
-        return;
-    }
-    sm->renameInstanceCategory(category, name);
-    if (m_currentCategory == category) {
-        m_currentCategory = name;
-    }
-    rebuildCategoryButtons();
-    updateInstanceList();
-}
-
-void InstanceSelectPage::onDeleteCategory(const QString &category)
-{
-    if (category.isEmpty()) return;
-
-    AppMessageBox::StandardButton reply = AppMessageBox::question(this, tr("删除分类"),
-        tr("确定删除分类「%1」吗？\n该分类下的实例将变为未分类。").arg(category),
-        AppMessageBox::Yes | AppMessageBox::No);
-    if (reply != AppMessageBox::Yes) {
-        return;
-    }
-    SettingsManager::instance()->removeInstanceCategory(category);
-    if (m_currentCategory == category) {
-        m_currentCategory.clear();
-    }
-    rebuildCategoryButtons();
-    updateInstanceList();
 }

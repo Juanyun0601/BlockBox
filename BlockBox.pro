@@ -1,5 +1,13 @@
 QT       += core gui network concurrent svg
 
+# 插件 Mixin（JS 钩子）：用 Qt Qml 的 QJSEngine 在启动器进程里跑插件的 JS。
+# 鸿蒙版目前的 Qt 构建没有带 Qt Qml 模块，不链接它，运行时自动降级为空实现
+# （PluginMixinRuntime.cpp 里用 BLOCKBOX_HAS_MIXIN 开关）。
+!ohos {
+    QT += qml
+    DEFINES += BLOCKBOX_HAS_MIXIN
+}
+
 # Android/OHOS use OpenGL ES; QOpenGLWidget (QtOpenGLWidgets) also works over ES
 android: QT += opengl openglwidgets
 !android: QT += opengl openglwidgets
@@ -99,6 +107,7 @@ SOURCES += \
     components/SideBar.cpp \
     components/InterfaceEditBar.cpp \
     components/SystemTray.cpp \
+    components/TrayPopup.cpp \
     components/LaunchTaskCard.cpp \
 components/CustomCheckBox.cpp \
      components/CustomRadioButton.cpp \
@@ -375,6 +384,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     utils/DownloadTaskManager.cpp \
     utils/LocalSearchProvider.cpp \
     utils/SearchSuggestSource.cpp \
+    utils/SearchSuggestRemote.cpp \
     utils/DownloadUtils.cpp \
     utils/StartupProgressWidget.cpp \
     utils/AsyncInitializer.cpp \
@@ -528,6 +538,7 @@ pages/settings/SettingsAdvancedPage.cpp \
     pages/SkinEditorPage.cpp \
     utils/plugin/PluginZip.cpp \
     utils/plugin/PluginManager.cpp \
+    utils/plugin/PluginMixinRuntime.cpp \
     utils/plugin/PluginSafetyGuard.cpp \
     utils/plugin/ServerStatusChecker.cpp \
     components/CreatePluginDialog.cpp \
@@ -617,6 +628,8 @@ HEADERS += \
     components/SideBar.h \
     components/InterfaceEditBar.h \
     components/SystemTray.h \
+    components/TrayAction.h \
+    components/TrayPopup.h \
     components/LaunchTaskCard.h \
 components/CustomCheckBox.h \
      components/CustomRadioButton.h \
@@ -845,6 +858,7 @@ components/ProjectionBuildGuideDialog.h \
     utils/DownloadTaskManager.h \
     utils/LocalSearchProvider.h \
     utils/SearchSuggestSource.h \
+    utils/SearchSuggestRemote.h \
     utils/SearchSuggestTypes.h \
     utils/search/SearchMatch.h \
     utils/DownloadUtils.h \
@@ -1052,6 +1066,7 @@ pages/ProjectionManagePage.h \
     utils/plugin/PluginInfo.h \
     utils/plugin/PluginZip.h \
     utils/plugin/PluginManager.h \
+    utils/plugin/PluginMixinRuntime.h \
     utils/plugin/PluginSafetyGuard.h \
     utils/plugin/ServerStatusChecker.h \
     components/CreatePluginDialog.h \
@@ -1286,6 +1301,11 @@ android: {
     BBEXEC_SO = $$PWD/android/native/bbexec/$${ANDROID_ABIS}/libbbexec.so
     exists($$BBEXEC_SO) {
         ANDROID_EXTRA_LIBS += $$BBEXEC_SO
+    }
+    # 分进程游戏进程的原生库（:game 进程里的 GameActivity 用）：起嵌入式 JVM + SDL 修正
+    BBGAME_SO = $$PWD/android/native/bbgame/$${ANDROID_ABIS}/libbbgame.so
+    exists($$BBGAME_SO) {
+        ANDROID_EXTRA_LIBS += $$BBGAME_SO
     }
     exists($$BOAT_SHIM_SO) {
         ANDROID_EXTRA_LIBS += $$BOAT_SHIM_SO

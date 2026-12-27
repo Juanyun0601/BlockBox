@@ -1,17 +1,17 @@
 /**
  * @file   SystemTray.cpp
- * @brief  系统托盘图标与托盘菜单实现
+ * @brief  系统托盘图标与托盘快捷菜单实现
  * @author BlockBox Team
  * @date   2026-11-25
  */
 #include "components/SystemTray.h"
 
-#include <QAction>
 #include <QApplication>
+#include <QCursor>
 #include <QIcon>
-#include <QMenu>
 #include <QSystemTrayIcon>
 
+#include "components/TrayPopup.h"
 #include "utils/AppVersion.h"
 
 namespace {
@@ -27,6 +27,8 @@ SystemTray::SystemTray(QObject *parent)
     if (!QSystemTrayIcon::isSystemTrayAvailable())
         return;
 
+    qRegisterMetaType<TrayAction>("TrayAction");
+
     m_trayIcon = new QSystemTrayIcon(this);
 
     QIcon icon(QString::fromLatin1(kTrayIconPath));
@@ -34,14 +36,14 @@ SystemTray::SystemTray(QObject *parent)
         icon = QApplication::windowIcon();
     m_trayIcon->setIcon(icon);
 
-    buildMenu();
-
-    // 左键单击 / 双击托盘图标 = 把窗口叫回来；右键由系统弹上面那份菜单
+    // 左键单击 / 双击托盘图标 = 把窗口叫回来；右键 = 弹出自绘快捷菜单
     connect(m_trayIcon, &QSystemTrayIcon::activated, this,
             [this](QSystemTrayIcon::ActivationReason reason) {
                 if (reason == QSystemTrayIcon::Trigger
                     || reason == QSystemTrayIcon::DoubleClick) {
                     emit showWindowRequested();
+                } else if (reason == QSystemTrayIcon::Context) {
+                    showPopup();
                 }
             });
     // 点通知本体同样把窗口叫回来（下载完成、提醒这类通知点一下就能看详情）
@@ -56,8 +58,9 @@ SystemTray::~SystemTray()
     if (m_trayIcon)
         m_trayIcon->hide();
 
-    // QMenu 属于控件体系，挂不到本 QObject 当父对象，只能自己回收
-    delete m_menu;
+    // 弹窗是独立的顶层窗口（无父控件），只能自己回收
+    delete m_popup;
+    m_popup = nullptr;
 }
 
 bool SystemTray::isAvailable()
@@ -90,31 +93,81 @@ void SystemTray::showBalloon(const QString &title, const QString &body, int msec
     m_trayIcon->showMessage(title, body, QSystemTrayIcon::Information, msecs);
 }
 
+void SystemTray::setLaunchHint(const QString &hint)
+{
+    m_launchHint = hint;
+    if (m_popup)
+        m_popup->setLaunchHint(hint);
+}
+
+void SystemTray::setEditionLabel(const QString &label)
+{
+    m_editionLabel = label;
+    if (m_popup)
+        m_popup->setEditionLabel(label);
+}
+
 void SystemTray::retranslateUi()
 {
     if (!m_trayIcon)
         return;
 
-    m_showAction->setText(tr("显示主界面"));
-    m_settingsAction->setText(tr("打开设置"));
-    m_quitAction->setText(tr("退出方块盒子"));
-    m_trayIcon->setToolTip(tr("方块盒子 %1\n点击图标显示主界面").arg(AppVersion::current()));
+    if (m_popup)
+        m_popup->retranslateUi();
+    m_trayIcon->setToolTip(tr("方块盒子 %1\n左键显示主界面，右键打开快捷菜单")
+                               .arg(AppVersion::current()));
 }
 
-void SystemTray::buildMenu()
+void SystemTray::showPopup()
 {
-    m_menu = new QMenu();
+    if (!m_trayIcon)
+        return;
 
-    m_showAction = m_menu->addAction(QString());
-    connect(m_showAction, &QAction::triggered, this, &SystemTray::showWindowRequested);
+    if (!m_popup) {
+        m_popup = new TrayPopup();
+        connect(m_popup, &TrayPopup::actionRequested, this, &SystemTray::dispatchAction);
+        m_popup->retranslateUi();
+        m_popup->setEditionLabel(m_editionLabel);
+        m_popup->setLaunchHint(m_launchHint);
+        m_popup->refreshTheme();
+    }
 
-    m_settingsAction = m_menu->addAction(QString());
-    connect(m_settingsAction, &QAction::triggered, this, &SystemTray::openSettingsRequested);
+    // 托盘图标通常贴着任务栏：直接在鼠标位置旁弹出，弹窗自己会避开屏幕边缘
+    m_popup->popupAt(QCursor::pos());
+}
 
-    m_menu->addSeparator();
-
-    m_quitAction = m_menu->addAction(QString());
-    connect(m_quitAction, &QAction::triggered, this, &SystemTray::quitRequested);
-
-    m_trayIcon->setContextMenu(m_menu);
+void SystemTray::dispatchAction(TrayAction action)
+{
+    switch (action) {
+    case TrayAction::ShowWindow:
+        emit showWindowRequested();
+        break;
+    case TrayAction::LaunchGame:
+        emit launchGameRequested();
+        break;
+    case TrayAction::OpenInstanceManager:
+        emit openInstanceManagerRequested();
+        break;
+    case TrayAction::OpenResources:
+        emit openResourcesRequested();
+        break;
+    case TrayAction::OpenTaskList:
+        emit openTaskListRequested();
+        break;
+    case TrayAction::OpenAiAssistant:
+        emit openAiRequested();
+        break;
+    case TrayAction::OpenMemoryOptimize:
+        emit openMemoryOptimizeRequested();
+        break;
+    case TrayAction::OpenSettings:
+        emit openSettingsRequested();
+        break;
+    case TrayAction::CheckUpdates:
+        emit checkUpdatesRequested();
+        break;
+    case TrayAction::Quit:
+        emit quitRequested();
+        break;
+    }
 }

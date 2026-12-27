@@ -20,6 +20,8 @@
  *                  可用 {plugin.<键>} 引用，模型看不到值）
  *   ui.moreEntries（数组：在「更多」页添加的插件页面入口，见 PluginPageEntry；
  *                  需同时请求权限 "ui:page"，否则入口不会出现）
+ *   mixins        （字符串或数组：要加载的 JS Mixin 脚本，见 PluginInfo::mixins；
+ *                  需同时请求权限 "mixin"，否则宿主不会加载）
  */
 #ifndef PLUGININFO_H
 #define PLUGININFO_H
@@ -468,7 +470,15 @@ struct PluginInfo
     //   ui:style    修改启动器界面样式（声明 manifest.style 时必须请求）
     //   ui:page     在「更多」页添加插件自己的页面入口（声明 ui.moreEntries 时必须请求）
     //   ai:tool     让 AI 助手调用插件提供的工具（声明 aiTools 时必须请求）
+    //   mixin       在启动器进程内运行 JS 脚本、挂接启动器钩子（声明 mixins / JS entry 时必须请求）
     QStringList permissions;    // 请求的能力权限 token 列表
+
+    // —— 脚本 Mixin（manifest.mixins，可选）——
+    // 字符串或字符串数组，列出包内 .js 脚本（相对包根目录）。插件启用后宿主把这些
+    // 脚本放进内置 JS 引擎执行，脚本可通过 BlockBox.mixin(...) 挂接启动器钩子
+    // （类似 Fabric Mixin）。必须同时声明权限 "mixin"，否则不会加载。
+    // 另外，entry 以 .js 结尾时也会自动作为 Mixin 入口（与 mixins 合并、去重）。
+    QStringList mixins;
 
     // —— 扩展能力定义（可选）——
     QList<PluginSettingItem> settings;  // 设置项定义
@@ -509,6 +519,33 @@ struct PluginInfo
 
     /** 是否声明了插件私有变量（manifest.vars） */
     bool hasVars() const { return !vars.isEmpty(); }
+
+    /** 是否声明了 mixin 权限（未声明时 JS Mixin 脚本不会加载） */
+    bool hasMixinPermission() const
+    {
+        return permissions.contains(QStringLiteral("mixin"));
+    }
+
+    /**
+     * @brief 清单里声明的全部 Mixin 脚本（未做权限 / 路径合法性过滤）
+     *
+     * 返回顺序：entry 若是 .js 排在最前，其后按 manifest.mixins 的声明顺序。
+     * 只做去重，不检查文件是否存在；宿主加载前还会检查 mixin 权限与路径安全。
+     */
+    QStringList declaredMixinScripts() const
+    {
+        QStringList out;
+        const QString entryFile = entry.trimmed();
+        if (entryFile.endsWith(QStringLiteral(".js"), Qt::CaseInsensitive))
+            out.append(entryFile);
+        for (const QString &raw : mixins) {
+            const QString file = raw.trimmed();
+            if (file.isEmpty() || out.contains(file, Qt::CaseInsensitive))
+                continue;
+            out.append(file);
+        }
+        return out;
+    }
 
     /** 是否声明了 ui:page 权限（未声明时 ui.moreEntries 不会出现在更多页） */
     bool hasPagePermission() const

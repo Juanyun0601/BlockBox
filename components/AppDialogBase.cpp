@@ -1,5 +1,6 @@
 #include "AppDialogBase.h"
 
+#include <QAbstractScrollArea>
 #include <QApplication>
 #include <QEvent>
 #include <QHideEvent>
@@ -26,6 +27,25 @@ namespace {
 /// 所有存活的 AppDialogBase：安卓返回键需要找"当前最上层弹窗"来关闭，
 /// 覆盖层模式不是顶层窗口，topLevelWidgets() 找不到它们，只能自行登记。
 QList<AppDialogBase *> g_activeDialogs;
+
+/// 卡片内部是否自带滚动区（长文本、列表等）
+bool hasInnerScroll(QWidget *card)
+{
+    const QList<QAbstractScrollArea *> areas = card->findChildren<QAbstractScrollArea *>();
+    for (QAbstractScrollArea *area : areas) {
+        if (!area || area->objectName() == QLatin1String("appDialogCardScroll"))
+            continue;
+        // 只认可见的滚动区：隐藏的说明区等不算，卡片内容过长时仍保留外层兜底
+        if (!area->isVisibleTo(card))
+            continue;
+        // 横纵都禁用的滚动区不负责滚动
+        if (area->verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff
+            && area->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff)
+            continue;
+        return true;
+    }
+    return false;
+}
 } // namespace
 
 const QList<AppDialogBase *> &AppDialogBase::activeDialogs()
@@ -122,8 +142,10 @@ QWidget *AppDialogBase::findCardWidget() const
 void AppDialogBase::fitCardToScreen()
 {
     // 居中卡片兜底：无论子类把卡片设计成多大，都不能超过所在屏幕的可用范围。
-    // 移动端屏幕小，卡片被压回屏内后内容可能仍放不下，这里统一包一层垂直滚动区：
-    // 弹窗整体始终完整显示在屏幕内，卡内内容上下滚动查看。
+    // 移动端屏幕小，卡片被压回屏内后内容可能仍放不下，这里兜底处理：
+    // - 卡片自己已有滚动区（长文本、列表等）时，只让内层滚动，卡片收到可用范围内，
+    //   避免外层再包一层滚动区后出现两条滚动条；
+    // - 卡片没有任何内部滚动区时，才在外面包一层滚动区，让整张卡片内容可以上下滚动。
     // 桌面端内容放得下时滚动条不出现，外观与行为无任何变化。
     QWidget *card = findCardWidget();
     if (!card)
@@ -137,6 +159,19 @@ void AppDialogBase::fitCardToScreen()
     // resize 可以正常生效，卡片内部布局继续按缩小后的宽度自适应/滚动
     const QSize minSize = card->minimumSize();
     const QSize clamped = minSize.boundedTo(avail);
+
+    // 卡片内部已有滚动区：不套外层滚动区，卡片尺寸封在可用范围内，
+    // 由内部滚动区负责查看超出的内容，始终只保留一套滚动条
+    if (hasInnerScroll(card)) {
+        if (clamped != minSize)
+            card->setMinimumSize(clamped);
+        const QSize maxSize = card->maximumSize();
+        const QSize maxClamped(qMin(maxSize.width(), avail.width()),
+                               qMin(maxSize.height(), avail.height()));
+        if (maxClamped != maxSize)
+            card->setMaximumSize(maxClamped);
+        return;
+    }
 
     // 已经包过滚动区（重复 showEvent / 子类自带）：只继续压最小尺寸，不重复包
     const QList<QScrollArea *> scrolls =

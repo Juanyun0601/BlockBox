@@ -191,6 +191,8 @@ void SideBar::initUI()
             if (m_dropIndicator)
                 m_dropIndicator->hideLine();
         }
+        // 用户隐藏的入口在编辑态显示、普通态隐藏，切换模式后按新状态重排一次
+        refreshNavStructure();
     });
     if (m_scrollContent)
         m_scrollContent->setAcceptDrops(layoutStore->isEditMode());
@@ -947,9 +949,14 @@ void SideBar::renderParentItems()
     m_parentIconLabels.clear();
     m_parentTextLabels.clear();
 
+    UiLayoutStore *store = UiLayoutStore::instance();
+    const bool editMode = store->isEditMode();
+
     auto addItemButton = [this](int i)
     {
         const NavItem &item = m_parentItems[i];
+        const bool editHidden = UiLayoutStore::instance()->isEditMode()
+            && UiLayoutStore::instance()->isItemHidden(QStringLiteral("sidebar"), item.id);
 
         QPushButton *button = new QPushButton(m_scrollContent);
         button->setObjectName("parentNavButton");
@@ -957,6 +964,7 @@ void SideBar::renderParentItems()
         button->setProperty("parentIndex", i);
         button->setProperty("itemId", item.id);
         button->setProperty("iconPath", item.iconPath);
+        button->setProperty("editHidden", editHidden);
         button->setCursor(Qt::PointingHandCursor);
         button->setToolTip(item.text);
 
@@ -969,6 +977,7 @@ void SideBar::renderParentItems()
         textLabel->setObjectName("parentNavTextLabel");
         textLabel->setProperty("sidebarExpanded",
                                m_displayMode == SidebarDisplayMode::Expanded);
+        textLabel->setProperty("sidebarHidden", editHidden);
 
         if (m_displayMode == SidebarDisplayMode::Expanded)
         {
@@ -1032,11 +1041,16 @@ void SideBar::renderParentItems()
     }
 
     QSet<int> rendered;
-    const QStringList visualOrder = UiLayoutStore::instance()->sidebarOrder();
+    auto isUserHidden = [&](int index) {
+        return store->isItemHidden(QStringLiteral("sidebar"), m_parentItems[index].id);
+    };
+    const QStringList visualOrder = store->sidebarOrder();
     for (const QString &id : visualOrder)
     {
         const int i = idToIndex.value(id, -1);
         if (i < 0 || m_parentItems[i].hideInSidebar || rendered.contains(i))
+            continue;
+        if (isUserHidden(i) && !editMode)
             continue;
         addItemButton(i);
         rendered.insert(i);
@@ -1044,6 +1058,8 @@ void SideBar::renderParentItems()
     for (int i = 0; i < m_parentItems.size(); ++i)
     {
         if (m_parentItems[i].hideInSidebar || rendered.contains(i))
+            continue;
+        if (isUserHidden(i) && !editMode)
             continue;
         addItemButton(i);
         rendered.insert(i);
@@ -1362,6 +1378,8 @@ void SideBar::refreshNavIcons()
 
         bool isSelected = button->isChecked();
         QColor color = isSelected ? m_iconSelectedColor : m_iconNormalColor;
+        if (button->property("editHidden").toBool())
+            color = QColor(148, 163, 184, 130);
 
         if (i < m_parentIconLabels.size() && m_parentIconLabels[i])
         {

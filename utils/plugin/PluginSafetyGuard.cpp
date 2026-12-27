@@ -41,6 +41,7 @@ const PermissionDef kPermissionDefs[] = {
     { "ui:style",   QT_TRANSLATE_NOOP("QObject", "修改启动器界面样式（仅外观）"), RiskLow },
     { "ui:page",    QT_TRANSLATE_NOOP("QObject", "在「更多」页添加插件入口"),     RiskLow },
     { "ai:tool",    QT_TRANSLATE_NOOP("QObject", "让 AI 助手调用插件提供的工具"), RiskMedium },
+    { "mixin",      QT_TRANSLATE_NOOP("QObject", "用脚本修改启动器行为（Mixin 钩子）"), RiskHigh },
 };
 
 /** 危险模式表：pattern / 说明 / 是否高危 */

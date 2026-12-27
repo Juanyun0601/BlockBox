@@ -41,6 +41,11 @@ InterfaceEditBar::InterfaceEditBar(QWidget *parent)
     m_crossBtn->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_crossBtn);
 
+    m_hideBtn = new QPushButton(this);
+    m_hideBtn->setObjectName(QStringLiteral("uiEditBarBtn"));
+    m_hideBtn->setCursor(Qt::PointingHandCursor);
+    layout->addWidget(m_hideBtn);
+
     m_doneBtn = new QPushButton(tr("完成"), this);
     m_doneBtn->setObjectName(QStringLiteral("uiEditBarDone"));
     m_doneBtn->setCursor(Qt::PointingHandCursor);
@@ -49,6 +54,10 @@ InterfaceEditBar::InterfaceEditBar(QWidget *parent)
     connect(m_prevBtn, &QPushButton::clicked, this, [this]() { applyMove(-1); });
     connect(m_nextBtn, &QPushButton::clicked, this, [this]() { applyMove(1); });
     connect(m_crossBtn, &QPushButton::clicked, this, [this]() { applyMoveToOther(); });
+    connect(m_hideBtn, &QPushButton::clicked, this, []() {
+        UiLayoutStore *store = UiLayoutStore::instance();
+        store->setSelectedHidden(!store->isSelectedHidden());
+    });
     connect(m_doneBtn, &QPushButton::clicked, this, []() {
         UiLayoutStore::instance()->setEditMode(false);
     });
@@ -87,6 +96,7 @@ void InterfaceEditBar::updateFromSelection()
         m_prevBtn->setEnabled(false);
         m_nextBtn->setEnabled(false);
         m_crossBtn->setVisible(false);
+        m_hideBtn->setVisible(false);
     } else {
         m_contextLabel->setText(store->selectionLabel());
 
@@ -108,6 +118,14 @@ void InterfaceEditBar::updateFromSelection()
             m_crossBtn->setEnabled(store->canMoveSelectedToOtherContainer());
         } else {
             m_crossBtn->setVisible(false);
+        }
+
+        if (store->canToggleSelectedHidden()) {
+            m_hideBtn->setText(store->isSelectedHidden() ? tr("显示") : tr("隐藏"));
+            m_hideBtn->setVisible(true);
+            m_hideBtn->setEnabled(true);
+        } else {
+            m_hideBtn->setVisible(false);
         }
     }
 

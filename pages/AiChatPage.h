@@ -29,6 +29,7 @@
 #include "utils/mod/ModData.h"
 
 class AiAskUserDialog;
+class UiDropIndicator;
 
 class QComboBox;
 class QFrame;
@@ -98,7 +99,8 @@ public:
      * @param loader  实例加载器名称
      *
      * 主侧边栏 AI 页与 InstanceAssistantWindow 均调用此方法注入实例上下文。
-     * 实例路径非空时，「引用」对话框可列出该实例的模组/资源包/光影包/投影。
+     * 实例路径非空时，「引用」对话框可列出该实例的模组/资源包/光影包/投影，
+     * 同时同步给工作模式 AI，供 get_current_instance 工具查看当前实例位置。
      */
     void setInstanceContext(const QString &path, const QString &version, const QString &loader);
 
@@ -230,6 +232,13 @@ private:
     void rebuildConvButtonsForMode();          ///< 按当前模式重建左侧对话按钮列表
     QList<int> filteredConvIndices() const;    ///< 当前模式下可见对话在 m_conversations 中的索引
     void switchToMode(int mode);               ///< 切换聊天/工作模式
+    /** 把指定对话拖到当前模式可见列表的第 insertionIndex 个位置，并保存顺序 */
+    void reorderConversation(const QString &convId, const QStringList &visibleIds,
+                             int insertionIndex);
+    /** 左侧对话列表的拖拽落点处理 */
+    bool handleConvDrop(QEvent *event);
+    /** 按 m_currentConvIndex 统一刷新对话按钮的选中态、图标和滑动高亮 */
+    void applyConvButtonSelection();
 
     /**
      * @brief 工作模式发送前确认社区人机验证
@@ -579,6 +588,10 @@ private:
     QWidget *m_convContainer;
     QVBoxLayout *m_convLayout;
     QList<QPushButton *> m_convButtons;
+    UiDropIndicator *m_convDropIndicator = nullptr;
+    QPointer<QPushButton> m_convDragPressButton;
+    QPoint m_convDragPressGlobalPos;
+    bool m_convDragSuppressClick = false;
     QPushButton *m_newConvBtn;
     QLabel *m_convEmptyHint;        ///< 对话列表空提示（暂无历史对话）
     QWidget *m_selectionHighlight;   ///< 选中态滑动背景

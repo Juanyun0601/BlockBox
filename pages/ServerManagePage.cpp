@@ -116,7 +116,7 @@ void ServerManagePage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // 顶部筛选卡：行1=搜索+分类，行2=排序+统计（与其他本地资源页两行统一；
     // 服务器为 JSON 条目，无大小/时间/禁用态数据，故不放假的状态/时间/大小筛选）
@@ -190,7 +190,7 @@ void ServerManagePage::initUI()
     m_scrollArea->setFrameShape(QFrame::NoFrame);
     m_cardContainer = new QWidget();
     m_cardGridLayout = new QGridLayout(m_cardContainer);
-    m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+    m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
     m_cardGridLayout->setSpacing(8);
     m_scrollArea->setWidget(m_cardContainer);
     mainLayout->addWidget(m_scrollArea, 1);

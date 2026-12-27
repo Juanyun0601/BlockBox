@@ -506,6 +506,9 @@ void SubNavPanel::buildContentForParent(int parentIndex)
 
     UiLayoutStore *store = UiLayoutStore::instance();
     const QString mode = modeKey();
+    const QString hiddenScope = QStringLiteral("subnav/") + m_currentParentId
+                                + QLatin1Char('/') + mode;
+    const bool editMode = store->isEditMode();
     store->setSubnavContext(m_currentParentId, mode, defaultIds);
     const QStringList savedIds = store->subnavOrder(m_currentParentId, mode, defaultIds);
 
@@ -554,7 +557,7 @@ void SubNavPanel::buildContentForParent(int parentIndex)
         m_contentLayout->addWidget(button);
     };
 
-    auto addItemButton = [this, parentIndex](const SubNavEntryInfo &e) {
+    auto addItemButton = [this, parentIndex](const SubNavEntryInfo &e, bool editHidden) {
         QPushButton *button = new QPushButton(e.text, m_scrollContent);
         button->setObjectName(QStringLiteral("subNavButton"));
         button->setFixedHeight(40);
@@ -564,6 +567,7 @@ void SubNavPanel::buildContentForParent(int parentIndex)
         button->setProperty("iconPath", e.iconPath);
         button->setProperty("iconIsSvg", e.iconIsSvg);
         button->setProperty("editEntryId", e.id);
+        button->setProperty("editHidden", editHidden);
         button->setProperty("editEntryKind", QStringLiteral("item"));
         button->setProperty("editEntryText", e.text);
         button->setProperty("editSectionText", e.sectionText);
@@ -584,12 +588,37 @@ void SubNavPanel::buildContentForParent(int parentIndex)
         m_contentLayout->addWidget(button);
     };
 
-    for (const SubNavEntryInfo &e : ordered)
+    for (int oi = 0; oi < ordered.size(); ++oi)
     {
+        const SubNavEntryInfo &e = ordered.at(oi);
         if (e.isSection)
+        {
+            if (!editMode)
+            {
+                // 普通模式下如果这个分组下的条目全被隐藏，分组标题也一起收起
+                bool anyVisible = false;
+                for (int j = oi + 1; j < ordered.size(); ++j)
+                {
+                    if (ordered.at(j).isSection)
+                        break;
+                    if (!store->isItemHidden(hiddenScope, ordered.at(j).id))
+                    {
+                        anyVisible = true;
+                        break;
+                    }
+                }
+                if (!anyVisible)
+                    continue;
+            }
             addSectionButton(e);
+        }
         else
-            addItemButton(e);
+        {
+            const bool hidden = store->isItemHidden(hiddenScope, e.id);
+            if (hidden && !editMode)
+                continue;
+            addItemButton(e, hidden && editMode);
+        }
     }
 
     m_contentLayout->addStretch();

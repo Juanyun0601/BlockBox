@@ -1420,120 +1420,139 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
                 }
             }
 
-            // ── 画布：把 Activity 上的 Surface 交给窗口层 ──
-            // 窗口层（libglfw.so）不建系统窗口，它用启动器给的 ANativeWindow；
-            // 这个 Surface 由 BlockBoxActivity.showGameSurface() 叠在界面上。
+        // ── 分进程：游戏在 :game 进程的 GameActivity（SDLActivity 子类）里跑 ──
+        // 启动器（Qt 界面）留在主进程；游戏（嵌入式 JVM + SDL3）在独立进程里，
+        // GL / ART 线程状态彻底分开：游戏崩了也不会带走启动器，界面重绘也不打架。
+        {
+            const QString argsPath = gameDir + QStringLiteral("/.bbexec_args");
             {
-                QJniEnvironment jniEnv;
-                QJniObject activity = QNativeInterface::QAndroidApplication::context();
-                QJniObject surface =
-                    activity.callObjectMethod("showGameSurface", "()Landroid/view/Surface;");
-                ANativeWindow* window = nullptr;
-                if (jniEnv.jniEnv() != nullptr && surface.isValid()) {
-                    window = ANativeWindow_fromSurface(jniEnv.jniEnv(), surface.object());
-                }
-                // libboat.so 也照样喂一份：有些图形层包里的 glfw 走 boat 桥
-                void* boat = dlopen("libboat.so", RTLD_NOW);
-                if (boat != nullptr && window != nullptr) {
-                    auto setWindow = reinterpret_cast<void (*)(ANativeWindow*)>(
-                        dlsym(boat, "bb_boat_set_native_window"));
-                    if (setWindow != nullptr) {
-                        setWindow(window);
+                QFile f(argsPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                    QTextStream out(&f);
+                    for (const std::string& option : spec.vmOptions) {
+                        out << QString::fromStdString(option) << QLatin1Char('\n');
                     }
-                }
-                if (window == nullptr) {
-                    post(QStringLiteral("没能拿到游戏画布（SurfaceView 未就绪）"));
-                } else if (!AndroidGraphicsLayer::attachWindow(window)) {
-                    post(QStringLiteral("画布交给窗口层失败：图形层里的窗口接口对不上（图形层版本过旧？）"));
-                } else {
-                    post(QStringLiteral("游戏画布已交给窗口层（%1x%2）")
-                             .arg(ANativeWindow_getWidth(window))
-                             .arg(ANativeWindow_getHeight(window)));
-                }
-                // ANativeWindow_fromSurface 给的是一份新引用，窗口层与 libboat 各自 acquire 过，这里还掉
-                if (window != nullptr) {
-                    ANativeWindow_release(window);
+                    out << QString::fromStdString(spec.classPath) << QLatin1Char('\n');
                 }
             }
+            const QString appArgsPath = gameDir + QStringLiteral("/.bbexec_appargs");
+            {
+                QFile f(appArgsPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                    QTextStream out(&f);
+                    for (const std::string& arg : spec.appArgs) {
+                        out << QString::fromStdString(arg) << QLatin1Char('\n');
+                    }
+                }
+            }
+            const QString envPath = gameDir + QStringLiteral("/.bbgame_env");
+            {
+                QFile f(envPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                    QTextStream out(&f);
+                    for (const QString& entry : AndroidGraphicsLayer::environment(graphicsLayer)) {
+                        out << entry << QLatin1Char('\n');
+                    }
+                }
+            }
+            const QString exitFile = gameDir + QStringLiteral("/.bbgame_exit");
+            QFile::remove(exitFile);
+            const QString jvmSo = QString::fromStdString(spec.jdkRoot)
+                + QStringLiteral("/lib/server/libjvm.so");
+            const QString mainClass = QString::fromStdString(spec.mainClass);
 
-            post(QStringLiteral("安卓端改用进程内 JVM 启动：%1")
-                     .arg(QString::fromStdString(spec.mainClass)));
+            post(QStringLiteral("分进程：拉起游戏进程（:game）…"));
+            QMetaObject::invokeMethod(
+                this,
+                [this, jvmSo, argsPath, mainClass, appArgsPath, envPath, exitFile]() {
+                    QJniEnvironment jni;
+                    if (!jni.jniEnv()) {
+                        qWarning() << "[AndroidLaunch] 分进程: 没有 JNIEnv";
+                        return;
+                    }
+                    QJniObject activity = QNativeInterface::QAndroidApplication::context();
+                    QJniObject jvm = QJniObject::fromString(jvmSo);
+                    QJniObject args = QJniObject::fromString(argsPath);
+                    QJniObject mc = QJniObject::fromString(mainClass);
+                    QJniObject appArgs = QJniObject::fromString(appArgsPath);
+                    QJniObject env = QJniObject::fromString(envPath);
+                    QJniObject exitF = QJniObject::fromString(exitFile);
+                    activity.callMethod<void>(
+                        "startGameProcess",
+                        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+                        "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                        jvm.object(), args.object(), mc.object(),
+                        appArgs.object(), env.object(), exitF.object());
+                    qWarning() << "[AndroidLaunch] 分进程: startActivity 已发出";
+                },
+                Qt::QueuedConnection);
 
-            bb::harmony::JvmHost host;
-            // 分两步：先只建虚拟机，再用独立的 URLClassLoader 按 classpath 装载主类。
-            // 直接 FindClass 走系统类加载器，在安卓上会因为 classpath 里有相对/特殊项
-            // 而「找不到主类」（实测过）；RunClass 这条路在桌面回归里验证过。
-            const std::string gameMainClass = spec.mainClass;
-            spec.mainClass.clear();
-            m_androidJvm.store(&host);
-            bb::harmony::JvmHostReport report = host.Start(spec);
-            if (host.IsRunning() && !gameMainClass.empty()) {
-                // 安卓是进程内跑游戏、画在启动器窗口上，没有独立窗口可等：
-                // JVM 起来了就按「启动成功」上报，悬浮键位、时长统计、任务卡都靠这个信号。
-                // 注意 RunClass 会一直阻塞到游戏退出，所以上报要在它之前发。
-                m_gameStartedSuccessfully = true;
+            m_gameStartedSuccessfully = true;
+            QMetaObject::invokeMethod(
+                this,
+                [this]() {
+                    m_status = Running;
+                    emit launchStatusChanged(m_status);
+                    emit launchProgressChanged(100, QStringLiteral("游戏进程已启动"));
+                    emit launchDetailAdded(QStringLiteral("游戏已交给 :game 进程"));
+                    emit gameStarted();
+                },
+                Qt::QueuedConnection);
+
+            // 等游戏结束：轮询退出标记 + :game 进程是否还在
+            int exitCode = 0;
+            bool exitSeen = false;
+            for (int i = 0; i < 7200; ++i) {
+                QThread::msleep(500);
+                QFile ef(exitFile);
+                if (ef.exists() && ef.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    exitCode = ef.readAll().trimmed().toInt();
+                    exitSeen = true;
+                    break;
+                }
+                QJniEnvironment jni;
+                if (!jni.jniEnv()) {
+                    continue;
+                }
+                QJniObject activity = QNativeInterface::QAndroidApplication::context();
+                const bool running = activity.callMethod<jboolean>("isGameProcessRunning");
+                if (!running) {
+                    // 给退出标记一点时间落地（main() 返回后才会写）
+                    QThread::msleep(1200);
+                    QFile ef2(exitFile);
+                    if (ef2.exists() && ef2.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        exitCode = ef2.readAll().trimmed().toInt();
+                        exitSeen = true;
+                    }
+                    break;
+                }
+            }
+            qWarning() << "[AndroidLaunch] 分进程: 游戏结束 seen=" << exitSeen
+                       << "code=" << exitCode;
+            if (exitSeen) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, exitCode]() {
+                        m_status = Stopped;
+                        emit gameStopped(exitCode);
+                        emit launchStatusChanged(m_status);
+                    },
+                    Qt::QueuedConnection);
+            } else {
                 QMetaObject::invokeMethod(
                     this,
                     [this]() {
-                        m_status = Running;
-                        emit launchStatusChanged(m_status);
-                        emit launchProgressChanged(100, QStringLiteral("游戏启动成功！"));
-                        emit launchDetailAdded(QStringLiteral("游戏已开始加载（进程内 JVM）"));
-                        emit gameStarted();
-                    },
-                    Qt::QueuedConnection);
-                report = host.RunClass(spec.classPath, gameMainClass, spec.appArgs);
-            }
-            qWarning() << "[AndroidLaunch] JVM 结果 ok=" << report.ok
-                       << "stage=" << QString::fromStdString(report.stage)
-                       << "java=" << QString::fromStdString(report.javaVersion)
-                       << "detail=" << QString::fromStdString(report.detail);
-            if (!report.ok) {
-                const QString detail = QString::fromStdString(report.stage + ": " + report.detail);
-                // 启动失败要把画布收起来：它盖在界面上会吃掉所有点击（之前就踩过）
-                {
-                    QJniEnvironment hideEnv;
-                    if (hideEnv.jniEnv() != nullptr) {
-                        QJniObject activity = QNativeInterface::QAndroidApplication::context();
-                        activity.callMethod<void>("hideGameSurface");
-                    }
-                }
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, detail]() {
-                        if (m_userCancelled) {
-                            m_status = Stopped;
-                            emit launchStatusChanged(m_status);
-                            return;
-                        }
-                        m_errorMessage = QStringLiteral("游戏启动失败: %1").arg(detail);
+                        m_errorMessage = QStringLiteral("游戏进程异常退出（没有留下退出标记）");
                         m_status = Failed;
                         emit launchStatusChanged(m_status);
                         emit gameCrashed(m_errorMessage);
                     },
                     Qt::QueuedConnection);
-                return;
             }
-            QMetaObject::invokeMethod(
-                this,
-                [this]() {
-                    m_status = Stopped;
-                    emit gameStopped(0);
-                    emit launchStatusChanged(m_status);
-                },
-                Qt::QueuedConnection);
-            // 游戏正常退出也要把画布收起来，否则那块 Surface 会一直盖在界面上
-            {
-                QJniEnvironment hideEnv;
-                if (hideEnv.jniEnv() != nullptr) {
-                    QJniObject activity = QNativeInterface::QAndroidApplication::context();
-                    activity.callMethod<void>("hideGameSurface");
-                }
-            }
-            m_androidJvm.store(nullptr);
-        });
-        gameThread->start();
-        emit launchDetailAdded(QStringLiteral("游戏在主进程内启动（安卓无法 exec java）..."));
+        }
+    });
+    gameThread->start();
+    emit launchDetailAdded(QStringLiteral("分进程：游戏在 :game 进程中启动"));
     }
 #else
     m_gameProcess->start(javaPath, args);

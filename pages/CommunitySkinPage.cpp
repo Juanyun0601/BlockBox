@@ -30,12 +30,14 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSurfaceFormat>
+#include <QTimer>
 #include <QUrlQuery>
 #include <QVBoxLayout>
 
 #include "components/ContentViewSwitch.h"
 #include "components/ForumKit.h"
 #include "components/MasonryContentCard.h"
+#include "components/SearchSuggestPopup.h"
 #include "components/Skin3DWidget.h"
 #include "../layouts/FlowLayout.h"
 #include "../layouts/MasonryLayout.h"
@@ -43,6 +45,7 @@
 #include "utils/IconHelper.h"
 #include "utils/SkinDownloader.h"
 #include "utils/ThemeManager.h"
+#include "utils/SearchSuggestSource.h"
 
 namespace {
 
@@ -112,7 +115,7 @@ void CommunitySkinPage::buildUi()
 
     auto *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // ── 顶部：搜索 / 排序 / 模型筛选（与其他在线资源列表页同款玻璃态卡片） ──
     auto *filterCard = new QWidget(this);
@@ -206,7 +209,7 @@ void CommunitySkinPage::buildUi()
     auto *content = new QWidget(m_scroll);
     content->setAttribute(Qt::WA_StyledBackground, false);
     auto *contentLayout = new QVBoxLayout(content);
-    contentLayout->setContentsMargins(14, 0, 14, 0);
+    contentLayout->setContentsMargins(14, 6, 14, 0);
     contentLayout->setSpacing(8);
 
     m_statusLabel = ForumKit::makeMuted(content);
@@ -281,6 +284,82 @@ void CommunitySkinPage::applyPageFilter(const QString &query)
     m_searchEdit->setText(query);
     m_query = query.trimmed();
     loadPage(1);
+}
+
+void CommunitySkinPage::onSearchCommitted()
+{
+    m_query = m_searchEdit->text().trimmed();
+    if (!m_query.isEmpty())
+        rememberSearchKeyword(m_query);
+    loadPage(1);
+}
+
+void CommunitySkinPage::rememberSearchKeyword(const QString &keyword)
+{
+    m_recentSearches =
+        SearchSuggest::rememberKeyword(QStringLiteral("content/searchRecent/skin"), keyword, 8);
+}
+
+void CommunitySkinPage::setupSearchSuggestions()
+{
+    if (!m_searchEdit || m_suggest)
+        return;
+
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchEdit);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setText(text);
+        m_searchEdit->setFocus();
+        onSearchCommitted();
+    });
+    connect(m_suggest, &SearchSuggestPopup::suggestionRequested, this,
+            &CommunitySkinPage::refreshSearchSuggestions);
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(90);
+    connect(m_suggestTimer, &QTimer::timeout, this,
+            &CommunitySkinPage::refreshSearchSuggestions);
+    connect(m_searchEdit, &QLineEdit::textEdited, this, [this](const QString &) {
+        if (m_suggestTimer)
+            m_suggestTimer->start();
+    });
+}
+
+void CommunitySkinPage::refreshSearchSuggestions()
+{
+    if (!m_suggest || !m_searchEdit)
+        return;
+
+    const QString text = m_searchEdit->text().trimmed();
+    if (!m_searchEdit->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    m_recentSearches =
+        SearchSuggest::recentKeywords(QStringLiteral("content/searchRecent/skin"), 8);
+
+    if (text.isEmpty()) {
+        const QVector<SearchSuggestEntry> idle =
+            SearchSuggest::buildIdleContentEntries(m_recentSearches,
+                                                   QStringLiteral("skin"), 10);
+        m_suggest->showEntries(idle, QString());
+        return;
+    }
+
+    QStringList loadedTitles;
+    loadedTitles.reserve(m_skins.size());
+    for (const SkinLibraryItem &item : m_skins) {
+        if (!item.name.trimmed().isEmpty())
+            loadedTitles.append(item.name.trimmed());
+    }
+
+    const QVector<SearchSuggestEntry> entries = SearchSuggest::buildContentEntries(
+        text, m_recentSearches, loadedTitles, nullptr, 8);
+    m_suggest->showEntries(entries, text);
 }
 
 bool CommunitySkinPage::eventFilter(QObject *watched, QEvent *event)

@@ -10,6 +10,7 @@
 #include "components/FavoriteFolderDialog.h"
 #include "components/MasonryContentCard.h"
 #include "components/NotificationManager.h"
+#include "components/SearchSuggestPopup.h"
 #include "components/ShareToFriendDialog.h"
 #include "utils/ForumAccountService.h"
 #include "utils/FavoritesManager.h"
@@ -20,6 +21,7 @@
 #include "utils/mod/CurseForgeAPI.h"
 #include "utils/mod/ModData.h"
 #include "utils/mod/SearchQueryResolver.h"
+#include "utils/SearchSuggestSource.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -84,7 +86,7 @@ void BedrockContentPage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // 顶部搜索/筛选条：微透明玻璃态卡片
     QWidget *filterCard = new QWidget(this);
@@ -115,6 +117,9 @@ void BedrockContentPage::initUI()
     connect(searchBtn, &QPushButton::clicked, this, &BedrockContentPage::onSearchTriggered);
 
     cardLayout->addLayout(searchLayout);
+
+    // 联想词：点到搜索框显示历史搜索 / 猜你想搜，输入后显示候选
+    setupSearchSuggestions();
 
     // 中文搜索提示：说明当前关键词被翻译成了哪个英文名
     m_searchHint = new QLabel(filterCard);
@@ -192,11 +197,11 @@ void BedrockContentPage::initUI()
     m_cardContainer->setObjectName("modCardContainer");
     if (m_viewMode == ContentViewSwitch::List) {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     } else {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
     m_scrollArea->setWidget(m_cardContainer);
     mainLayout->addWidget(m_scrollArea, 1);
@@ -331,9 +336,82 @@ void BedrockContentPage::loadInitialContent()
 void BedrockContentPage::onSearchTriggered()
 {
     m_currentQuery = m_searchEdit->text().trimmed();
+    if (m_suggest)
+        m_suggest->dismiss();
+    if (!m_currentQuery.isEmpty())
+        rememberSearchKeyword(m_currentQuery);
     m_currentPage = 0;
     m_allMods.clear();
     performSearch(false);
+}
+
+void BedrockContentPage::rememberSearchKeyword(const QString &keyword)
+{
+    m_recentSearches =
+        SearchSuggest::rememberKeyword(QStringLiteral("content/searchRecent/bedrock"), keyword, 8);
+}
+
+void BedrockContentPage::setupSearchSuggestions()
+{
+    if (!m_searchEdit || m_suggest)
+        return;
+
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchEdit);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setText(text);
+        m_searchEdit->setFocus();
+        onSearchTriggered();
+    });
+    connect(m_suggest, &SearchSuggestPopup::suggestionRequested, this,
+            &BedrockContentPage::refreshSearchSuggestions);
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(90);
+    connect(m_suggestTimer, &QTimer::timeout, this,
+            &BedrockContentPage::refreshSearchSuggestions);
+    connect(m_searchEdit, &QLineEdit::textEdited, this, [this](const QString &) {
+        if (m_suggestTimer)
+            m_suggestTimer->start();
+    });
+}
+
+void BedrockContentPage::refreshSearchSuggestions()
+{
+    if (!m_suggest || !m_searchEdit)
+        return;
+
+    const QString text = m_searchEdit->text().trimmed();
+    if (!m_searchEdit->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    m_recentSearches =
+        SearchSuggest::recentKeywords(QStringLiteral("content/searchRecent/bedrock"), 8);
+
+    if (text.isEmpty()) {
+        const QVector<SearchSuggestEntry> idle =
+            SearchSuggest::buildIdleContentEntries(m_recentSearches,
+                                                   QStringLiteral("bedrock"), 10);
+        m_suggest->showEntries(idle, QString());
+        return;
+    }
+
+    QStringList loadedTitles;
+    loadedTitles.reserve(m_cardInfos.size());
+    for (const ModInfo &info : m_cardInfos) {
+        const QString title = info.chineseName.isEmpty() ? info.name : info.chineseName;
+        if (!title.isEmpty())
+            loadedTitles.append(title);
+    }
+
+    const QVector<SearchSuggestEntry> entries = SearchSuggest::buildContentEntries(
+        text, m_recentSearches, loadedTitles, m_queryResolver, 8);
+    m_suggest->showEntries(entries, text);
 }
 
 void BedrockContentPage::onCategoryChanged(int)
@@ -771,11 +849,11 @@ void BedrockContentPage::rebuildCards()
     if (m_cardFlowLayout) { delete m_cardFlowLayout; m_cardFlowLayout = nullptr; }
     if (m_viewMode == ContentViewSwitch::List) {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     } else {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
 
     for (const ModInfo &info : infos)

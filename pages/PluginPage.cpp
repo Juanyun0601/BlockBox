@@ -56,6 +56,7 @@
 #include "utils/ThemeManager.h"
 #include "utils/links/LinkRouter.h"
 #include "utils/plugin/PluginManager.h"
+#include "utils/plugin/PluginMixinRuntime.h"
 #include "utils/plugin/PluginZip.h"
 #include "utils/plugin/ServerStatusChecker.h"
 
@@ -80,6 +81,7 @@ PluginPage::PluginPage(QWidget *parent)
     , m_detailDesc(nullptr)
     , m_detailPath(nullptr)
     , m_detailStyle(nullptr)
+    , m_detailMixins(nullptr)
     , m_detailWarn(nullptr)
     , m_enableBtn(nullptr)
     , m_settingsBtn(nullptr)
@@ -298,6 +300,13 @@ void PluginPage::initUI()
     m_detailMoreEntries->setWordWrap(true);
     m_detailMoreEntries->setVisible(false);
     cardLayout->addWidget(m_detailMoreEntries);
+
+    // Mixin 脚本提示（manifest.mixins / JS entry）
+    m_detailMixins = new QLabel(detailCard);
+    m_detailMixins->setObjectName(QStringLiteral("pluginDetailStyle"));
+    m_detailMixins->setWordWrap(true);
+    m_detailMixins->setVisible(false);
+    cardLayout->addWidget(m_detailMixins);
 
     // 操作按钮行（固定靠左，不随页面切换右移）
     QHBoxLayout *detailBtnRow = new QHBoxLayout();
@@ -1139,6 +1148,48 @@ void PluginPage::updateDetailView(const PluginInfo &info)
         }
     } else if (m_detailMoreEntries) {
         m_detailMoreEntries->setVisible(false);
+    }
+
+    // 插件 Mixin 脚本（manifest.mixins / .js entry，需声明 mixin 权限才会加载）
+    {
+        // 没写 mixins 的插件不因模板自带的 main.js 入口弹警告；
+        // 声明了 mixin 权限时把 .js entry 也算进展示数量
+        const QStringList declaredMixins = info.hasMixinPermission()
+            ? info.declaredMixinScripts()
+            : info.mixins;
+        if (declaredMixins.isEmpty()) {
+            m_detailMixins->setVisible(false);
+        } else {
+            QString mixinText;
+            if (!info.hasMixinPermission()) {
+                mixinText = tr("⚠ 本插件声明了 %1 个 Mixin 脚本，但清单未声明 mixin 权限，脚本不会加载")
+                                .arg(declaredMixins.size());
+            } else if (!enabled) {
+                mixinText = tr("◆ 本插件提供 %1 个 Mixin 脚本（插件已停用，未加载）")
+                                .arg(declaredMixins.size());
+            } else if (!PluginMixinRuntime::instance()->available()) {
+                mixinText = tr("◆ 本插件提供 %1 个 Mixin 脚本（当前平台不支持 Mixin，未加载）")
+                                .arg(declaredMixins.size());
+            } else {
+                const bool loaded = PluginMixinRuntime::instance()->isPluginLoaded(info.id);
+                const QString error = PluginMixinRuntime::instance()->lastError(info.id);
+                if (!loaded && !error.isEmpty()) {
+                    mixinText = tr("⚠ Mixin 脚本加载失败：%1").arg(error);
+                } else if (!loaded) {
+                    mixinText = tr("◆ 本插件提供 %1 个 Mixin 脚本（尚未加载）")
+                                    .arg(declaredMixins.size());
+                } else if (!error.isEmpty()) {
+                    mixinText = tr("⚠ 本插件已加载 %1 个 Mixin 脚本，但运行时出错：%2")
+                                    .arg(declaredMixins.size())
+                                    .arg(error);
+                } else {
+                    mixinText = tr("◆ 已加载 %1 个 Mixin 脚本（可修改启动器行为与界面）")
+                                    .arg(declaredMixins.size());
+                }
+            }
+            m_detailMixins->setText(mixinText);
+            m_detailMixins->setVisible(true);
+        }
     }
 
     // 启用/停用按钮

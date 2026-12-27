@@ -9,6 +9,7 @@
  */
 #include <QApplication>
 #include <QColor>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QDir>
@@ -31,8 +32,10 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 #include <QWidget>
@@ -161,6 +164,15 @@ QPushButton *findButton(QWidget *page, const QString &text)
 
 int main(int argc, char *argv[])
 {
+    // 探针结束时会还原分组设置，避免把用户正在用的配置留在测试状态
+    QTemporaryDir settingsDir;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    QSettings probeSettings(QStringLiteral("BlockBox"), QStringLiteral("BlockBox"));
+    const QString groupModeKey = QStringLiteral("rust_instance_select/groupMode");
+    const bool hadGroupMode = probeSettings.contains(groupModeKey);
+    const QVariant oldGroupMode = probeSettings.value(groupModeKey);
+
     QApplication app(argc, argv);
     ThemeManager::setTheme(&app, ThemeManager::LightTheme);
     QCoreApplication::processEvents();
@@ -207,17 +219,50 @@ int main(int argc, char *argv[])
         spin(250);
     }
 
-    // 分类筛选
-    if (QPushButton *categoryBtn = findButton(&page, QStringLiteral("创作"))) {
-        categoryBtn->click();
-        spin(300);
-        std::printf("分类「创作」下实例数=%d\n", list ? list->count() : -1);
+    // 分组显示：默认按版本，切到按分类后应出现「生存 / 创作 / 未分类」三个可折叠标题
+    QComboBox *groupCombo = page.findChild<QComboBox *>(QStringLiteral("instanceGroupCombo"));
+    int headerBtnCount = 0;
+    for (QPushButton *btn : page.findChildren<QPushButton *>(QStringLiteral("instanceGroupHeaderBtn")))
+        if (btn->isVisible())
+            ++headerBtnCount;
+    std::printf("分组下拉=%d 默认按版本分组标题数=%d 列表总行数=%d\n",
+                groupCombo != nullptr, headerBtnCount, list ? list->count() : -1);
+    std::fflush(stdout);
+
+    if (groupCombo) {
+        groupCombo->setCurrentIndex(groupCombo->findData(2)); // 按分类
+        spin(350);
+        int categoryHeaderCount = 0;
+        for (QPushButton *btn : page.findChildren<QPushButton *>(
+                 QStringLiteral("instanceGroupHeaderBtn")))
+            if (btn->isVisible())
+                ++categoryHeaderCount;
+        std::printf("按分类分组标题数=%d 列表总行数=%d\n", categoryHeaderCount,
+                    list ? list->count() : -1);
         std::fflush(stdout);
-        page.grab().save(outDir + QStringLiteral("/rust_inst_05_category.png"));
-    }
-    if (QPushButton *allBtn = findButton(&page, QStringLiteral("全部实例"))) {
-        allBtn->click();
-        spin(250);
+        page.grab().save(outDir + QStringLiteral("/rust_inst_05_group_category.png"));
+
+        // 折叠第一个分组：标题还在，该组卡片隐藏
+        QPushButton *firstHeaderBtn = nullptr;
+        for (QPushButton *btn : page.findChildren<QPushButton *>(
+                 QStringLiteral("instanceGroupHeaderBtn"))) {
+            if (btn->isVisible()) {
+                firstHeaderBtn = btn;
+                break;
+            }
+        }
+        if (firstHeaderBtn && list) {
+            const int before = list->count();
+            firstHeaderBtn->click();
+            spin(350);
+            std::printf("折叠首组后列表行数=%d（之前 %d）\n", list->count(), before);
+            std::fflush(stdout);
+            page.grab().save(outDir + QStringLiteral("/rust_inst_05_group_collapsed.png"));
+        }
+
+        // 恢复不分组，后续右键 / 批量 / 复制测试按平铺实例操作
+        groupCombo->setCurrentIndex(groupCombo->findData(0)); // 不分组
+        spin(300);
     }
 
     // 空结果状态
@@ -231,7 +276,8 @@ int main(int argc, char *argv[])
 
     // 右键菜单：确认条目齐、版本子菜单里有本机已装的两个版本
     if (list && list->count() > 0) {
-        const QPoint local(80, 40);
+        QListWidgetItem *rowItem = list->item(0);
+        const QPoint local = list->visualItemRect(rowItem).center();
         const QPoint global = list->viewport()->mapToGlobal(local);
         bool menuSeen = false;
         QTimer::singleShot(250, [&menuSeen]() {
@@ -738,6 +784,12 @@ int main(int argc, char *argv[])
         spin(450);
         page.grab().save(outDir + QStringLiteral("/rust_inst_04_masonry.png"));
     }
+
+    if (hadGroupMode)
+        probeSettings.setValue(groupModeKey, oldGroupMode);
+    else
+        probeSettings.remove(groupModeKey);
+    probeSettings.sync();
 
     std::printf("探针完成，截图在 %s\n", qUtf8Printable(QDir::toNativeSeparators(outDir)));
     std::fflush(stdout);

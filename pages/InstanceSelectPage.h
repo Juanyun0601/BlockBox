@@ -24,12 +24,14 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QResizeEvent>
 #include <QScrollArea>
+#include <QSet>
 #include <QShowEvent>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QWidget>
 class FlowLayout;
+class QComboBox;
 class QStackedWidget;
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -58,7 +60,7 @@ public:
     void initUI();
     void loadInstances();
     void updateInstanceList();
-    /** 实例文件夹在外部被改动（例如迁移向导刚导入）后重新拉取左侧文件夹与实例卡片 */
+    /** 实例文件夹在外部被改动（例如迁移向导刚导入）后重新拉取实例卡片 */
     void reloadFolders();
     void onViewModeChanged(ContentViewSwitch::ViewMode mode);
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -73,7 +75,6 @@ public:
 
 protected:
     void showEvent(QShowEvent *event) override;
-    void resizeEvent(QResizeEvent *event) override;
 
 signals:
     void backToMainRequested();
@@ -89,13 +90,10 @@ signals:
 public slots:
     void onInstanceItemClicked(QListWidgetItem *item);
     void onInstanceContextMenu(const QPoint &pos);
-    void onBindFolderClicked();
+    void onBindInstanceFolderClicked();
     void onInstallNewInstanceClicked();
     void onDownloadModpackClicked();
     void onImportModpackClicked();
-    void onAddCategoryClicked();
-    void onRenameCategory(const QString &category);
-    void onDeleteCategory(const QString &category);
     
     // Launcher related slots
     void onLaunchStatusChanged(int status);
@@ -111,9 +109,7 @@ private:
     /** 统一的实例右键菜单（列表卡 / 瀑布流卡共用），globalPos 为屏幕坐标 */
     void showInstanceContextMenu(const QString &instancePath, const QPoint &globalPos);
 
-    void initLeftSidebar();
     void initRightMainBar();
-    void initInstanceFolders();
     void initLauncher();
     void addInstanceCard(const QFileInfo &instanceInfo, QListWidget *listWidget);
     void addMasonryInstanceCard(const QFileInfo &instanceInfo);
@@ -124,60 +120,24 @@ private:
     static QMap<QString, qint64> calculateSizesStatic(const QStringList &instancePaths);
     void startAsyncSizeCalculation();
 
-    // 左侧导航栏：统一选中逻辑（含图标颜色切换 + 滑动高亮）
-    void setSelectedFolder(QPushButton *target);
-    void slideHighlightTo(QPushButton *target);
-    // 统一创建"实例文件夹"导航按钮（初始化与绑定文件夹共用）
-    QPushButton *createFolderNavButton(const QString &name, const QString &path, bool checked);
-    // 从文件夹路径推导侧边栏显示名（.minecraft 用其父目录名）
+    // 实例列表：按加载器 / 游戏版本 / 实例目录分组（可折叠）
+    enum GroupMode { GroupNone = 0, GroupLoader, GroupVersion, GroupFolder };
+    void addInstanceGroupHeader(const QString &groupKey, const QString &title, int count);
+    void onGroupModeChanged(int index);
+    // 从文件夹路径推导显示名（.minecraft 用其父目录名）
     static QString folderDisplayName(const QString &path);
-    void animateFolderEntrance();
-    QIcon loadColoredIcon(const QString &path, const QColor &color) const;
-
-    // 左侧导航栏分类区
-    void initCategorySection();
-    void rebuildCategoryButtons();
-    void setSelectedCategory(QPushButton *target);
-    void slideCategoryHighlightTo(QPushButton *target);
-    void buildCategoryMenu(QMenu *menu, const QString &instancePath);
-    bool matchesCategory(const QString &instancePath) const;
-
-    // 左侧导航栏悬浮气泡：重新计算几何（页面尺寸变化时调用）
-    void updateLeftBubbleGeometry();
-
-    // 左侧导航悬浮气泡参数
-    static constexpr int kBubbleWidth = 200;   // 气泡固定宽度
-    static constexpr int kBubbleMargin = 10;   // 气泡与页面边缘间距
 
     // UI components
     QHBoxLayout *m_mainLayout;
-
-    // Left sidebar
-    QVBoxLayout *m_leftLayout;
-    QWidget *m_leftWidget;
-    QWidget *m_folderHighlight;
-    QColor m_iconNormalColor;
-    QColor m_iconSelectedColor;
-
-    QList<QPushButton *> m_instanceFolderButtons;
-    QPushButton *m_bindFolderBtn;
-
-    // 分类区
-    QWidget *m_folderButtonsWidget;
-    QVBoxLayout *m_folderButtonsLayout;
-    QWidget *m_categoryButtonsWidget;
-    QVBoxLayout *m_categoryButtonsLayout;
-    QPushButton *m_allCategoryBtn;
-    QPushButton *m_addCategoryBtn;
-    QWidget *m_categoryHighlight;
-    QList<QPushButton *> m_categoryButtons;
-    QString m_currentCategory;
 
     // Right main bar
     QVBoxLayout *m_rightLayout;
     
     // Right top section
     QHBoxLayout *m_topLayout;
+    QComboBox *m_groupCombo = nullptr;
+    GroupMode m_groupMode = GroupLoader;
+    QSet<QString> m_collapsedGroups;
     QPushButton *m_installNewInstanceBtn;
     QPushButton *m_downloadModpackBtn;
     QPushButton *m_importModpackBtn;
@@ -193,10 +153,12 @@ private:
     int m_viewMode;   // 0=列表式, 1=瀑布流
     
     // Data
-    QString m_currentFolderPath;
     bool m_instancesLoaded = false;
     QString m_currentAccountName = "Player";
     QList<QFileInfo> m_instances;
+    QMap<QString, QString> m_instanceFolderPaths; // 实例路径 -> 所属实例文件夹
+    QMap<QString, QString> m_folderDisplayNames;  // 实例文件夹 -> 显示名
+    QStringList m_folderOrder;                    // 按设置顺序保存的实例文件夹
     GameLauncher *m_gameLauncher;
     
     // 缓存

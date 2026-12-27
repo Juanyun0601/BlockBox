@@ -3,6 +3,7 @@
 
 #include <QWidget>
 #include <QString>
+#include <QStringList>
 #include <QMap>
 #include <QList>
 #include <QVector>
@@ -23,6 +24,8 @@ class CurseForgeAPI;
 class SearchQueryResolver;
 class BlurLoadingOverlay;
 class FlowLayout;
+class SearchSuggestPopup;
+class QTimer;
 
 struct ModInfo;
 
@@ -106,11 +109,18 @@ private:
     void populateCategoryCombo();
     /** 刷新「下载到实例」下拉（实例可能新建/删除，进入页面时重读） */
     void repopulateInstanceCombo();
+    /** 搜索框联想词：点到空框看历史 / 猜你想搜，输入后看候选 */
+    void setupSearchSuggestions();
+    void refreshSearchSuggestions();
+    void rememberSearchKeyword(const QString &keyword);
 
     QString selectedClassId() const;
     QString selectedSortField() const;
 
     QLineEdit *m_searchEdit = nullptr;
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
+    QStringList m_recentSearches;
     QComboBox *m_categoryCombo = nullptr;
     QComboBox *m_sortCombo = nullptr;
     QComboBox *m_instanceCombo = nullptr;

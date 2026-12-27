@@ -10,9 +10,12 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QScreen>
+#include <QSet>
 #include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
 
+#include "utils/SearchSuggestRemote.h"
 #include "utils/ThemeManager.h"
 
 namespace {
@@ -20,9 +23,19 @@ namespace {
 /** 阴影留白：卡片四边的投影要在窗口里画得下，否则会被窗口边缘裁掉 */
 constexpr int kShadowMargin = 10;
 /** 一次最多给几条：再多就盖住结果区，反而不好看 */
-constexpr int kMaxRows = 8;
+constexpr int kMaxRows = 10;
+/** 本地联想给到这么多条就算够用，不再联网补充 */
+constexpr int kRemoteTargetRows = 8;
+/** 输入停顿多久后再去问外部接口，避免每敲一个字就发一次请求 */
+constexpr int kRemoteDebounceMs = 260;
 /** 弹窗与输入框之间的缝隙 */
 constexpr int kGap = 6;
+
+/** 去重用的归一化：忽略大小写与全角 / 半角差异 */
+QString suggestionKey(const QString &text)
+{
+    return text.trimmed().normalized(QString::NormalizationForm_KC).toLower();
+}
 
 } // namespace
 
@@ -63,6 +76,31 @@ SearchSuggestPopup::SearchSuggestPopup(QWidget *owner)
         connect(tm, &ThemeManager::themeChanged, this, [this](ThemeManager::ThemeType) { applyStyling(); });
         connect(tm, &ThemeManager::themeColorChanged, this, [this](const QString &) { applyStyling(); });
     }
+
+    // 本地候选不够时，延后一小会儿去外部联想词接口补几条
+    m_remote = new SearchSuggestRemote(this);
+    m_remoteTimer = new QTimer(this);
+    m_remoteTimer->setSingleShot(true);
+    m_remoteTimer->setInterval(kRemoteDebounceMs);
+    connect(m_remoteTimer, &QTimer::timeout, this, [this]() {
+        if (!m_remote || !m_edit)
+            return;
+        const QString query = m_prefix.trimmed();
+        if (query.isEmpty() || query != m_remoteQuery)
+            return;
+        if (m_edit->text().trimmed() != query)
+            return;
+        if (!m_edit->hasFocus() || !m_edit->isVisible())
+            return;
+        if (m_localEntries.size() >= kRemoteTargetRows)
+            return;
+        m_remoteRequested = true;
+        m_remote->request(query);
+    });
+    connect(m_remote, &SearchSuggestRemote::suggestionsReady, this,
+            [this](const QString &query, const QStringList &suggestions) {
+                onRemoteSuggestions(query, suggestions);
+            });
 }
 
 SearchSuggestPopup::~SearchSuggestPopup() = default;
@@ -73,6 +111,14 @@ void SearchSuggestPopup::attachTo(QLineEdit *edit)
         return;
     if (m_edit)
         m_edit->removeEventFilter(this);
+
+    // 换了一个输入框：上一轮的外部联想不再适用
+    stopRemote();
+    m_remoteEntries.clear();
+    m_remoteQuery.clear();
+    m_prefix.clear();
+    m_localEntries.clear();
+    m_dismissed = true;
 
     m_edit = edit;
     if (!m_edit)
@@ -103,6 +149,14 @@ void SearchSuggestPopup::applyStyling()
         "QWidget#searchSuggestRow[active=\"true\"] {"
         "  background-color: @BG_HOVER@;"
         "}"
+        "QLabel#searchSuggestSection {"
+        "  background: transparent;"
+        "  border: none;"
+        "  color: @TEXT_TERTIARY@;"
+        "  font-size: 11px;"
+        "  font-weight: 600;"
+        "  padding: 7px 8px 3px 8px;"
+        "}"
         "QLabel#searchSuggestText {"
         "  background: transparent;"
         "  border: none;"
@@ -120,28 +174,142 @@ void SearchSuggestPopup::applyStyling()
 
 void SearchSuggestPopup::showEntries(const QVector<SearchSuggestEntry> &entries, const QString &prefix)
 {
-    if (!m_edit || entries.isEmpty() || !m_edit->isVisible() || !m_edit->hasFocus()) {
+    if (!m_edit || !m_edit->isVisible() || !m_edit->hasFocus()) {
         dismiss();
         return;
     }
 
+    const QString query = prefix.trimmed();
+    if (query.isEmpty() && entries.isEmpty()) {
+        dismiss();
+        return;
+    }
+
+    const bool queryChanged = (m_remoteQuery != query);
+    m_dismissed = false;
+    m_hideForPendingRemote = false;
     m_prefix = prefix;
-    m_entries = entries.mid(0, kMaxRows);
+    m_localEntries = entries.mid(0, kMaxRows);
+
+    if (queryChanged) {
+        stopRemote();
+        m_remoteEntries.clear();
+        m_remoteQuery = query;
+    }
+
+    if (query.isEmpty()) {
+        // 空输入展示的是历史搜索 / 猜你想搜，不调用外部联想
+        m_remoteEntries.clear();
+        m_remoteQuery.clear();
+    } else if (m_localEntries.size() >= kRemoteTargetRows) {
+        // 本地已经够用：不用联网，之前补上的网络候选也让位给本地
+        stopRemote();
+        m_remoteEntries.clear();
+    } else if (m_remoteEntries.isEmpty()) {
+        const QStringList cached = m_remote ? m_remote->cached(query) : QStringList();
+        if (!cached.isEmpty()) {
+            m_remoteEntries = makeRemoteEntries(cached);
+        } else if (!m_remoteRequested && m_remoteTimer && !m_remoteTimer->isActive()) {
+            m_remoteTimer->start();
+        }
+    }
+
+    refreshDisplay();
+}
+
+void SearchSuggestPopup::dismiss()
+{
+    m_dismissed = true;
+    m_hideForPendingRemote = false;
+    m_remoteEntries.clear();
+    stopRemote();
+    m_entries.clear();
+    m_active = -1;
+    if (isVisible())
+        hide();   // 行控件在 hideEvent 里一起收掉
+}
+
+void SearchSuggestPopup::stopRemote()
+{
+    if (m_remoteTimer)
+        m_remoteTimer->stop();
+    if (m_remote)
+        m_remote->cancel();
+    m_remoteRequested = false;
+}
+
+QVector<SearchSuggestEntry> SearchSuggestPopup::makeRemoteEntries(const QStringList &words) const
+{
+    QVector<SearchSuggestEntry> out;
+    for (const QString &word : words) {
+        const QString trimmed = word.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        SearchSuggestEntry entry;
+        entry.text = trimmed;
+        entry.display = trimmed;
+        entry.section = tr("网络联想");
+        out.append(entry);
+    }
+    return out;
+}
+
+void SearchSuggestPopup::onRemoteSuggestions(const QString &query, const QStringList &suggestions)
+{
+    if (query != m_remoteQuery)
+        return;
+    m_remoteRequested = false;
+    if (m_dismissed || !m_edit || !m_edit->hasFocus() || !m_edit->isVisible())
+        return;
+    if (m_prefix.trimmed() != query || m_edit->text().trimmed() != query)
+        return;
+    if (m_localEntries.size() >= kRemoteTargetRows)
+        return;
+
+    m_remoteEntries = makeRemoteEntries(suggestions);
+    refreshDisplay();
+}
+
+void SearchSuggestPopup::refreshDisplay()
+{
+    QVector<SearchSuggestEntry> merged = m_localEntries;
+    if (!m_prefix.trimmed().isEmpty() && merged.size() < kRemoteTargetRows
+        && !m_remoteEntries.isEmpty()) {
+        QSet<QString> seen;
+        for (const SearchSuggestEntry &entry : merged)
+            seen.insert(suggestionKey(entry.text));
+
+        for (const SearchSuggestEntry &entry : m_remoteEntries) {
+            if (merged.size() >= kRemoteTargetRows)
+                break;
+            const QString key = suggestionKey(entry.text);
+            if (key.isEmpty() || seen.contains(key))
+                continue;
+            seen.insert(key);
+            merged.append(entry);
+        }
+    }
+
+    m_entries = merged.mid(0, kMaxRows);
     m_active = -1;
 
+    if (m_entries.isEmpty()) {
+        // 本地一条都没有、正在等网络结果：先收起来，等结果回来再展示。
+        // 这里不能走 dismiss()，否则在途结果会被当成已经取消。
+        m_hideForPendingRemote = true;
+        if (isVisible())
+            hide();
+        else
+            clearRows();
+        return;
+    }
+
+    m_hideForPendingRemote = false;
     rebuildRows();
     // 先摆好位置再显示，避免弹窗先在左上角闪一下再跳过来
     reposition();
     if (!isVisible())
         show();
-}
-
-void SearchSuggestPopup::dismiss()
-{
-    m_entries.clear();
-    m_active = -1;
-    if (isVisible())
-        hide();   // 行控件在 hideEvent 里一起收掉
 }
 
 bool SearchSuggestPopup::isOpen() const
@@ -153,9 +321,21 @@ void SearchSuggestPopup::rebuildRows()
 {
     clearRows();
 
+    QString currentSection;
     for (int i = 0; i < m_entries.size(); ++i) {
         const SearchSuggestEntry &entry = m_entries.at(i);
         const QString mainText = entry.display.isEmpty() ? entry.text : entry.display;
+
+        // 分组标题只占一行小字，不参与 ↑↓ 选择：m_rows 仍然和 m_entries 一一对应
+        if (!entry.section.isEmpty() && entry.section != currentSection) {
+            auto *sectionLabel = new QLabel(entry.section, m_card);
+            sectionLabel->setObjectName(QStringLiteral("searchSuggestSection"));
+            sectionLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+            m_rowsLayout->addWidget(sectionLabel);
+            currentSection = entry.section;
+        } else if (entry.section.isEmpty()) {
+            currentSection.clear();
+        }
 
         auto *row = new QWidget(m_card);
         row->setObjectName(QStringLiteral("searchSuggestRow"));
@@ -190,12 +370,14 @@ void SearchSuggestPopup::rebuildRows()
 
 void SearchSuggestPopup::clearRows()
 {
-    for (QWidget *row : m_rows) {
-        if (!row)
-            continue;
-        m_rowsLayout->removeWidget(row);
-        row->removeEventFilter(this);
-        row->deleteLater();
+    // 行控件与分组标题都挂在同一个布局里：整块摘掉，避免标题残留在后续候选前面
+    while (QLayoutItem *item = m_rowsLayout->takeAt(0)) {
+        if (QWidget *widget = item->widget()) {
+            widget->removeEventFilter(this);
+            widget->hide();
+            widget->deleteLater();
+        }
+        delete item;
     }
     m_rows.clear();
     m_active = -1;
@@ -328,6 +510,42 @@ bool SearchSuggestPopup::eventFilter(QObject *watched, QEvent *event)
             dismiss();
             break;
         }
+        case QEvent::FocusIn:
+            // 键盘切进来：补「历史搜索 + 猜你想搜」。点击时焦点可能还没切过来，
+            // 所以延后一拍再问，页面才能判断 hasFocus；已经在显示时不用重来。
+            if (!isOpen() && !m_requestPending) {
+                m_requestPending = true;
+                QTimer::singleShot(0, this, [this]() {
+                    m_requestPending = false;
+                    if (m_edit && m_edit->hasFocus())
+                        emit suggestionRequested();
+                });
+            }
+            break;
+        case QEvent::MouseButtonPress:
+            // 点搜索框：即使焦点先落在别处、或上一次按 Esc 收起了，也重新展示一次；
+            // 紧接着的 FocusIn 会被上面的 pending 标记合并掉，不会连续刷两遍
+            if (!m_requestPending) {
+                m_requestPending = true;
+                QTimer::singleShot(0, this, [this]() {
+                    m_requestPending = false;
+                    if (m_edit && m_edit->hasFocus())
+                        emit suggestionRequested();
+                });
+            }
+            break;
+        case QEvent::KeyPress:
+            // 弹窗开着时方向键 / 回车 / Esc 先归弹窗；页面不用再自己挂事件过滤器
+            if (handleKeyPress(static_cast<QKeyEvent *>(event)))
+                return true;
+            // 正等外部结果、弹窗还没显示出来时，Esc 也算取消这一轮联想
+            if (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape
+                && (m_remoteRequested || (m_remoteTimer && m_remoteTimer->isActive()))) {
+                stopRemote();
+                m_remoteEntries.clear();
+                m_dismissed = true;
+            }
+            break;
         case QEvent::Resize:
         case QEvent::Move:
             if (isVisible())
@@ -360,6 +578,12 @@ void SearchSuggestPopup::hideEvent(QHideEvent *event)
 {
     m_active = -1;
     clearRows();
+    if (!m_hideForPendingRemote) {
+        // 用户点外面 / 按 Esc / 页面切走把弹窗收了：迟到的网络结果不能再弹回来
+        m_dismissed = true;
+        m_remoteEntries.clear();
+        stopRemote();
+    }
     QWidget::hideEvent(event);
 }
 

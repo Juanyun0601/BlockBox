@@ -76,7 +76,8 @@ MorePage::MorePage(QWidget *parent)
     });
     connect(store, &UiLayoutStore::selectionChanged, this, &MorePage::applyEditHighlights);
     connect(store, &UiLayoutStore::editModeChanged, this, [this](bool enabled) {
-        applyEditHighlights();
+        rebuildEntryCards();
+        rebuildPluginCards();
         if (m_entryCardsHost)
             m_entryCardsHost->setAcceptDrops(enabled);
         if (!enabled) {
@@ -167,9 +168,13 @@ void MorePage::rebuildEntryCards()
     clearFlow(m_entryFlow);
 
     UiLayoutStore *store = UiLayoutStore::instance();
+    const bool editMode = store->isEditMode();
     for (const QString &id : store->moreOrder()) {
         const UiLayoutStore::Meta meta = store->metaFor(id);
         if (meta.title.isEmpty())
+            continue;
+        const bool userHidden = store->isItemHidden(QStringLiteral("more"), id);
+        if (userHidden && !editMode)
             continue;
 
         QColor color1(meta.color1);
@@ -185,6 +190,7 @@ void MorePage::rebuildEntryCards()
         auto *card = PublishKit::makeChoiceCard(
             m_entryCardsHost, meta.title, meta.description, color1, color2, iconPath, 340, 126);
         card->setProperty("uiEditId", id);
+        card->setProperty("editHidden", userHidden && editMode);
         card->installEventFilter(this);
         const QString cardId = id;
         card->onClick = [this, cardId]() {
@@ -226,12 +232,16 @@ void MorePage::rebuildPluginCards()
 
     UiLayoutStore *store = UiLayoutStore::instance();
     PluginManager *pm = PluginManager::instance();
+    const bool editMode = store->isEditMode();
     int visibleCount = 0;
 
     for (const PluginPageEntry &entry : m_pluginEntries) {
         const QString cardId = UiLayoutStore::pluginEntryId(entry.pluginId, entry.id);
         // 被搬到左栏的插件入口不再在这里重复显示
         if (store->isInSidebar(cardId))
+            continue;
+        const bool userHidden = store->isItemHidden(QStringLiteral("more"), cardId);
+        if (userHidden && !editMode)
             continue;
 
         const PluginInfo info = pm->pluginById(entry.pluginId);
@@ -255,6 +265,7 @@ void MorePage::rebuildPluginCards()
         auto *card = PublishKit::makeChoiceCard(
             m_pluginCardsHost, entry.title, desc, color1, color2, iconPath, 340, 126);
         card->setProperty("uiEditId", cardId);
+        card->setProperty("editHidden", userHidden && editMode);
         const QString pluginId = entry.pluginId;
         const QString entryId = entry.id;
         card->onClick = [this, pluginId, entryId, cardId]() {

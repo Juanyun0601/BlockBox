@@ -8,6 +8,7 @@
 #ifndef RUSTRESOURCESPAGE_H
 #define RUSTRESOURCESPAGE_H
 
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
@@ -19,6 +20,8 @@ class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class SearchSuggestPopup;
+class QTimer;
 
 class RustResourcesPage : public QWidget
 {
@@ -49,6 +52,10 @@ private:
     void openSelectedPage();
     void installLocalFile();
     void updateButtons();
+    /** 搜索框联想词：点到空框看历史 / 猜你想搜，输入后看候选 */
+    void setupSearchSuggestions();
+    void refreshSearchSuggestions();
+    void rememberSearchKeyword(const QString &keyword);
 
     HorizonModsService::Kind serviceKind() const;
     /** 当前分类对应的内容类型键（mod / resourcepack / shader / datapack / modpack） */
@@ -64,6 +71,9 @@ private:
     QLabel *m_title = nullptr;
     QLabel *m_subtitle = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
+    QStringList m_recentSearches;
     QComboBox *m_sourceCombo = nullptr;
     QPushButton *m_searchBtn = nullptr;
     QLabel *m_status = nullptr;

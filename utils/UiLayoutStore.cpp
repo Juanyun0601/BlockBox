@@ -16,6 +16,7 @@ const char *const kTopbarOrderKey = "uiLayout/topbarOrder";
 const char *const kHomeCardOrderKey = "uiLayout/homeCardOrder";
 const char *const kHomeSmallPrefix = "uiLayout/homeSmall/";
 const char *const kSubnavPrefix = "uiLayout/subnav/";
+const char *const kHiddenPrefix = "uiLayout/hidden/";
 
 QString subnavOrderKey(const QString &parentId, const QString &mode)
 {
@@ -832,6 +833,105 @@ QString UiLayoutStore::selectionLabel() const
     if (m_selectionKind == QLatin1String("homeSmall"))
         return tr("首页 · %1 · %2").arg(homeSmallCardTitle(m_selectionParent), title);
     return title;
+}
+
+QStringList UiLayoutStore::hiddenItems(const QString &scopeKey) const
+{
+    if (scopeKey.isEmpty())
+        return {};
+    const QStringList raw =
+        SettingsManager::instance()->getProperty(QString::fromLatin1(kHiddenPrefix) + scopeKey)
+            .toStringList();
+    return deduped(raw);
+}
+
+bool UiLayoutStore::isItemHidden(const QString &scopeKey, const QString &id) const
+{
+    if (scopeKey.isEmpty() || id.isEmpty())
+        return false;
+    return hiddenItems(scopeKey).contains(id);
+}
+
+void UiLayoutStore::setItemHidden(const QString &scopeKey, const QString &id, bool hidden)
+{
+    if (scopeKey.isEmpty() || id.isEmpty())
+        return;
+    QStringList list = hiddenItems(scopeKey);
+    const bool contains = list.contains(id);
+    if (hidden) {
+        if (contains)
+            return;
+        list.append(id);
+    } else {
+        if (!contains)
+            return;
+        list.removeAll(id);
+    }
+    SettingsManager::instance()->setProperty(
+        QString::fromLatin1(kHiddenPrefix) + scopeKey, list);
+    emit layoutChanged(layoutScopeForHiddenKey(scopeKey));
+}
+
+QString UiLayoutStore::selectedHiddenScopeKey() const
+{
+    if (m_selectionKind == QLatin1String("sidebar"))
+        return QStringLiteral("sidebar");
+    if (m_selectionKind == QLatin1String("more"))
+        return QStringLiteral("more");
+    if (m_selectionKind == QLatin1String("topbar"))
+        return QStringLiteral("topbar");
+    if (m_selectionKind == QLatin1String("homeCard"))
+        return QStringLiteral("homeCard");
+    if (m_selectionKind == QLatin1String("homeSmall")) {
+        if (m_selectionParent.isEmpty())
+            return QString();
+        return QStringLiteral("homeSmall/") + m_selectionParent;
+    }
+    if (m_selectionKind == QLatin1String("subnav")) {
+        if (m_selectionId.startsWith(QLatin1String("section:"))
+            || m_selectionParent.isEmpty() || m_subnavContextMode.isEmpty())
+            return QString();
+        return QStringLiteral("subnav/") + m_selectionParent + QLatin1Char('/')
+               + m_subnavContextMode;
+    }
+    return QString();
+}
+
+QString UiLayoutStore::layoutScopeForHiddenKey(const QString &scopeKey)
+{
+    if (scopeKey == QLatin1String("sidebar") || scopeKey == QLatin1String("more")
+        || scopeKey == QLatin1String("topbar"))
+        return scopeKey;
+    if (scopeKey == QLatin1String("homeCard"))
+        return QStringLiteral("homeCards");
+    if (scopeKey.startsWith(QLatin1String("homeSmall/")))
+        return scopeKey;
+    if (scopeKey.startsWith(QLatin1String("subnav/")))
+        return QStringLiteral("subnav");
+    return scopeKey;
+}
+
+bool UiLayoutStore::canToggleSelectedHidden() const
+{
+    if (m_selectionKind.isEmpty() || m_selectionId.isEmpty())
+        return false;
+    if (m_selectionKind == QLatin1String("subnav")
+        && m_selectionId.startsWith(QLatin1String("section:")))
+        return false;
+    return !selectedHiddenScopeKey().isEmpty();
+}
+
+bool UiLayoutStore::isSelectedHidden() const
+{
+    const QString scopeKey = selectedHiddenScopeKey();
+    return !scopeKey.isEmpty() && isItemHidden(scopeKey, m_selectionId);
+}
+
+void UiLayoutStore::setSelectedHidden(bool hidden)
+{
+    if (!canToggleSelectedHidden())
+        return;
+    setItemHidden(selectedHiddenScopeKey(), m_selectionId, hidden);
 }
 
 UiLayoutStore::Meta UiLayoutStore::metaFor(const QString &id) const

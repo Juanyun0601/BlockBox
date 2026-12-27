@@ -7,10 +7,17 @@
 
 #include "AiService.h"
 
+#include <QApplication>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QUuid>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,10 +29,12 @@
 #include <QUrlQuery>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QMutexLocker>
 #include <QSet>
 #include <QHash>
 #include <QSharedPointer>
 #include <QTimer>
+#include <QWidget>
 #include <QPointer>
 #include <QtConcurrent>
 #include <QFutureWatcher>
@@ -55,7 +64,10 @@
 #include "utils/GameScreenshot.h"
 #include "utils/skill/SkillManager.h"
 #include "utils/plugin/PluginManager.h"
+#include "utils/plugin/PluginSafetyGuard.h"
 #include "utils/ForumContentService.h"
+
+#include "../platform.h"
 
 namespace {
 
@@ -2429,6 +2441,10 @@ void AiService::dispatchToolCall(const QJsonObject &toolCall)
     {
         future = QtConcurrent::run([this]() { return this->executeListInstances(); });
     }
+    else if (name == QStringLiteral("get_current_instance"))
+    {
+        future = QtConcurrent::run([this]() { return this->executeGetCurrentInstance(); });
+    }
     else if (name == QStringLiteral("check_loader_compatibility"))
     {
         future = QtConcurrent::run([this, args]() {
@@ -2641,6 +2657,22 @@ void AiService::dispatchToolCall(const QJsonObject &toolCall)
             return this->executeFindStructure(args);
         });
     }
+    else if (name.startsWith(QStringLiteral("fabric_mod_")) ||
+             name.startsWith(QStringLiteral("forge_mod_")) ||
+             name.startsWith(QStringLiteral("neoforge_mod_")))
+    {
+        // 内置模组编写工具（Fabric / Forge / NeoForge）：启动器自带脚本，不需要安装插件
+        future = QtConcurrent::run([this, args, name]() {
+            return this->executeModTool(name, args);
+        });
+    }
+    else if (name.startsWith(QStringLiteral("bb_plugin_")))
+    {
+        // 内置方块盒子插件编写工具：启动器自带脚本，不需要安装插件
+        future = QtConcurrent::run([this, args, name]() {
+            return this->executeBlockBoxPluginTool(name, args);
+        });
+    }
     else if (m_skillToolMap.contains(name))
     {
         // 技能（Skill）工具：通过 SkillManager 执行脚本或 HTTP 请求
@@ -2723,7 +2755,20 @@ void AiService::dispatchToolCall(const QJsonObject &toolCall)
             m_pendingToolImages.append(toolImages);
         }
 
-        continueWithToolResult(toolCallId, name, result);
+        // 写模组 / 写插件的指南和读文件结果比较长，放宽回填长度，
+        // 避免模型只看到前 4000 字。
+        const bool isGuideTool = (name == QLatin1String("bb_plugin_guide")
+                                  || name == QLatin1String("fabric_mod_guide")
+                                  || name == QLatin1String("forge_mod_guide"));
+        const bool isReadTool = (name == QLatin1String("bb_plugin_read")
+                                 || name == QLatin1String("fabric_mod_read")
+                                 || name == QLatin1String("forge_mod_read"));
+        int resultLimit = 4000;
+        if (isGuideTool)
+            resultLimit = 12000;
+        else if (isReadTool)
+            resultLimit = 16000;
+        continueWithToolResult(toolCallId, name, result, resultLimit);
     });
     watcher->setFuture(future);
 }
@@ -2764,6 +2809,10 @@ QString AiService::executeExternalTool(const QString &name, const QJsonObject &a
     if (name == QStringLiteral("list_instances"))
     {
         return executeListInstances();
+    }
+    if (name == QStringLiteral("get_current_instance"))
+    {
+        return executeGetCurrentInstance();
     }
     if (name == QStringLiteral("check_loader_compatibility"))
     {
@@ -2868,6 +2917,45 @@ QString AiService::executeExternalTool(const QString &name, const QJsonObject &a
 // ============================================================================
 // Agent 本地工具执行函数实现
 // ============================================================================
+
+void AiService::setInstanceContext(const QString &path, const QString &version,
+                                   const QString &loader)
+{
+    QMutexLocker locker(&m_instanceContextMutex);
+    m_currentInstancePath = path.trimmed();
+    m_currentInstanceVersion = version.trimmed();
+    m_currentInstanceLoader = loader.trimmed();
+}
+
+QString AiService::executeGetCurrentInstance()
+{
+    QString path;
+    QString version;
+    QString loader;
+    {
+        QMutexLocker locker(&m_instanceContextMutex);
+        path = m_currentInstancePath;
+        version = m_currentInstanceVersion;
+        loader = m_currentInstanceLoader;
+    }
+
+    if (path.isEmpty())
+    {
+        return QStringLiteral("当前没有选择实例。请先在方块盒子里选择一个实例，"
+                              "或使用 list_instances 查看本机所有实例目录与子实例位置。");
+    }
+
+    const QString instanceName = QDir(path).dirName();
+    QStringList lines;
+    lines.append(QStringLiteral("当前选择的实例: %1")
+                     .arg(instanceName.isEmpty() ? path : instanceName));
+    lines.append(QStringLiteral("实例位置: %1").arg(path));
+    lines.append(QStringLiteral("游戏版本: %1")
+                     .arg(version.isEmpty() ? QStringLiteral("未知") : version));
+    lines.append(QStringLiteral("加载器: %1")
+                     .arg(loader.isEmpty() ? QStringLiteral("原版 / 未知") : loader));
+    return lines.join('\n');
+}
 
 QString AiService::executeListInstances()
 {
@@ -5337,6 +5425,836 @@ QString AiService::executePluginAiTool(const QString &toolName, const QJsonObjec
         result = QStringLiteral("(工具执行完成，无输出)");
     }
     return result;
+}
+
+// ============================================================================
+// 内置模组编写工具（Fabric / Forge / NeoForge）
+// ============================================================================
+
+namespace {
+
+/// 需要从 Qt 资源释放到临时目录的文件（与 resources_data.qrc 中的条目保持一致）
+const char *const kModToolRuntimeFiles[] = {
+    "scripts/init.ps1",
+    "scripts/read.ps1",
+    "scripts/write.ps1",
+    "scripts/build.ps1",
+    "scripts/install.ps1",
+    "scripts/guide.ps1",
+    "scripts/forge_init.ps1",
+    "scripts/forge_guide.ps1",
+    "scripts/neoforge_init.ps1",
+    "scripts/neoforge_guide.ps1",
+    "scripts/lib/bb.ps1",
+    "scripts/lib/fabric.ps1",
+    "scripts/lib/scaffold.ps1",
+    "scripts/lib/forge.ps1",
+    "scripts/lib/neoforge.ps1",
+    "template/gradlew",
+    "template/gradlew.bat",
+    "template/LICENSE",
+    "template/gradle/wrapper/gradle-wrapper.jar",
+    "template/gradle/wrapper/gradle-wrapper.properties",
+    "neoforge_template/gradlew",
+    "neoforge_template/gradlew.bat",
+    "neoforge_template/LICENSE.txt",
+    "neoforge_template/gradle/wrapper/gradle-wrapper.jar",
+    "neoforge_template/gradle/wrapper/gradle-wrapper.properties",
+    "assets/icon.png",
+};
+
+/// 把内置脚本和工程模板释放到一个临时目录，返回临时目录；失败时 error 里是原因。
+QString extractModToolRuntime(QString *error)
+{
+    const QString root = QDir(QDir::tempPath()).filePath(
+        QStringLiteral("BlockBox/ai_fabric_mod_") +
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    if (!QDir().mkpath(root))
+    {
+        if (error) *error = QStringLiteral("无法创建临时目录：") + root;
+        return QString();
+    }
+
+    for (const char *relRaw : kModToolRuntimeFiles)
+    {
+        const QString rel = QString::fromLatin1(relRaw);
+        QFile src(QStringLiteral(":/resources/ai_fabric_mod/") + rel);
+        if (!src.open(QIODevice::ReadOnly))
+        {
+            if (error) *error = QStringLiteral("缺少内置资源：") + rel;
+            QDir(root).removeRecursively();
+            return QString();
+        }
+
+        const QString dstPath = QDir(root).filePath(rel);
+        const QString dstDir = QFileInfo(dstPath).absolutePath();
+        if (!QDir().mkpath(dstDir))
+        {
+            if (error) *error = QStringLiteral("无法创建目录：") + dstDir;
+            QDir(root).removeRecursively();
+            return QString();
+        }
+
+        QFile dst(dstPath);
+        if (!dst.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            if (error) *error = QStringLiteral("无法写入临时文件：") + dstPath;
+            QDir(root).removeRecursively();
+            return QString();
+        }
+
+        while (!src.atEnd())
+        {
+            const QByteArray chunk = src.read(64 * 1024);
+            if (chunk.isEmpty())
+                break;
+            if (dst.write(chunk) != chunk.size())
+            {
+                if (error) *error = QStringLiteral("写入临时文件失败：") + dstPath;
+                dst.close();
+                QDir(root).removeRecursively();
+                return QString();
+            }
+        }
+    }
+    return root;
+}
+
+// ============================================================================
+// 内置方块盒子插件编写工具（bb_plugin_*）
+// ============================================================================
+
+/// 需要从 Qt 资源释放的插件编写脚本（与 resources_data.qrc 中的条目保持一致）
+const char *const kBlockBoxPluginRuntimeFiles[] = {
+    "scripts/guide.ps1",
+    "scripts/init.ps1",
+    "scripts/read.ps1",
+    "scripts/write.ps1",
+    "scripts/check.ps1",
+    "scripts/build.ps1",
+    "scripts/lib/bb.ps1",
+    "scripts/lib/spec.ps1",
+    "scripts/lib/validate.ps1",
+};
+
+QString extractBlockBoxPluginRuntime(QString *error)
+{
+    const QString root = QDir(QDir::tempPath()).filePath(
+        QStringLiteral("BlockBox/ai_blockbox_plugin_") +
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    if (!QDir().mkpath(root))
+    {
+        if (error) *error = QStringLiteral("无法创建临时目录：") + root;
+        return QString();
+    }
+
+    for (const char *relRaw : kBlockBoxPluginRuntimeFiles)
+    {
+        const QString rel = QString::fromLatin1(relRaw);
+        QFile src(QStringLiteral(":/resources/ai_blockbox_plugin/") + rel);
+        if (!src.open(QIODevice::ReadOnly))
+        {
+            if (error) *error = QStringLiteral("缺少内置资源：") + rel;
+            QDir(root).removeRecursively();
+            return QString();
+        }
+
+        const QString dstPath = QDir(root).filePath(rel);
+        const QString dstDir = QFileInfo(dstPath).absolutePath();
+        if (!QDir().mkpath(dstDir))
+        {
+            if (error) *error = QStringLiteral("无法创建目录：") + dstDir;
+            QDir(root).removeRecursively();
+            return QString();
+        }
+
+        QFile dst(dstPath);
+        if (!dst.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            if (error) *error = QStringLiteral("无法写入临时文件：") + dstPath;
+            QDir(root).removeRecursively();
+            return QString();
+        }
+
+        while (!src.atEnd())
+        {
+            const QByteArray chunk = src.read(64 * 1024);
+            if (chunk.isEmpty())
+                break;
+            if (dst.write(chunk) != chunk.size())
+            {
+                if (error) *error = QStringLiteral("写入临时文件失败：") + dstPath;
+                dst.close();
+                QDir(root).removeRecursively();
+                return QString();
+            }
+        }
+    }
+    return root;
+}
+
+/// 运行一个内置的插件编写脚本，返回它的标准输出；失败时返回以“错误：”开头的说明
+QString runBlockBoxPluginScript(const QString &runtimeRoot, const QString &scriptPath,
+                                const QJsonObject &args, int timeoutSeconds,
+                                QProcessEnvironment env)
+{
+    env.insert(QStringLiteral("BB_APP_DIR"), QCoreApplication::applicationDirPath());
+
+    const QByteArray argsJson = QJsonDocument(args).toJson(QJsonDocument::Compact);
+    const QString argsFile = QDir(runtimeRoot).filePath(QStringLiteral("args.json"));
+    bool argsFileOk = false;
+    {
+        QFile argsOut(argsFile);
+        if (argsOut.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            const qint64 written = argsOut.write(argsJson);
+            argsOut.close();
+            argsFileOk = (written == argsJson.size());
+        }
+    }
+    if (argsFileOk)
+    {
+        env.remove(QStringLiteral("PLUGIN_ARGS"));
+        env.insert(QStringLiteral("PLUGIN_ARGS_FILE"), argsFile);
+    }
+    else
+    {
+        env.remove(QStringLiteral("PLUGIN_ARGS_FILE"));
+        env.insert(QStringLiteral("PLUGIN_ARGS"), QString::fromUtf8(argsJson));
+    }
+
+    QProcess proc;
+    proc.setProcessEnvironment(env);
+    proc.setWorkingDirectory(runtimeRoot);
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+
+    QStringList procArgs;
+    procArgs << QStringLiteral("-NoProfile")
+             << QStringLiteral("-NonInteractive")
+             << QStringLiteral("-ExecutionPolicy") << QStringLiteral("Bypass")
+             << QStringLiteral("-WindowStyle") << QStringLiteral("Hidden")
+             << QStringLiteral("-File") << QDir::toNativeSeparators(scriptPath);
+    proc.start(QStringLiteral("powershell"), procArgs);
+
+    if (!proc.waitForStarted(5000))
+    {
+        QDir(runtimeRoot).removeRecursively();
+        return QStringLiteral("错误：无法启动 PowerShell：") + proc.errorString();
+    }
+
+    const int timeoutMs = timeoutSeconds * 1000;
+    if (!proc.waitForFinished(timeoutMs))
+    {
+        const QString partialOut = QString::fromLocal8Bit(proc.readAllStandardOutput()).trimmed();
+        const QString partialErr = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
+        proc.kill();
+        proc.waitForFinished(3000);
+        QDir(runtimeRoot).removeRecursively();
+
+        QString message = QStringLiteral("错误：方块盒子插件编写工具执行超时（%1 秒）").arg(timeoutSeconds);
+        if (!partialErr.isEmpty()) message += QStringLiteral("\n") + partialErr;
+        if (!partialOut.isEmpty()) message += QStringLiteral("\n") + partialOut;
+        return message;
+    }
+
+    const QString out = QString::fromLocal8Bit(proc.readAllStandardOutput()).trimmed();
+    const QString errOut = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
+    const int exitCode = proc.exitCode();
+    QDir(runtimeRoot).removeRecursively();
+
+    if (exitCode != 0)
+    {
+        QString message = QStringLiteral("错误：脚本退出码 %1").arg(exitCode);
+        if (!errOut.isEmpty()) message += QStringLiteral("：") + errOut;
+        if (!out.isEmpty()) message += QStringLiteral("\n") + out;
+        return message;
+    }
+    if (out.isEmpty() && !errOut.isEmpty())
+        return errOut;
+    if (out.isEmpty())
+        return QStringLiteral("(工具执行完成，无输出)");
+    return out;
+}
+
+/// 读取插件工程 plugin.json 里的 id（读取失败返回空）
+QString readPluginProjectId(const QString &projectDir)
+{
+    QFile f(QDir(projectDir).filePath(QStringLiteral("plugin.json")));
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    QByteArray data = f.readAll();
+    if (data.startsWith(QByteArray("\xEF\xBB\xBF")))
+        data.remove(0, 3);
+    const QJsonDocument doc = QJsonDocument::fromJson(data);
+    if (!doc.isObject())
+        return QString();
+    return doc.object().value(QStringLiteral("id")).toString().trimmed();
+}
+
+/// 读取启动器数据目录下的一行状态文本（last_project / last_package）
+QString readPluginDataLine(const QString &pluginDataDir, const QString &fileName)
+{
+    QFile f(QDir(pluginDataDir).filePath(fileName));
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    QString line = QString::fromUtf8(f.readLine()).trimmed();
+    if (line.startsWith(QChar(0xFEFF)))
+        line.remove(0, 1);
+    if (line.size() >= 2 && line.startsWith(QLatin1Char('"')) && line.endsWith(QLatin1Char('"')))
+        line = line.mid(1, line.size() - 2);
+    return line;
+}
+
+/// 工程内最新一个源文件的修改时间（用来提醒插件包是不是旧的）
+QDateTime newestPluginSourceTime(const QString &projectDir)
+{
+    QDateTime newest;
+    QDirIterator it(projectDir, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+    {
+        it.next();
+        const QString rel = QDir(projectDir).relativeFilePath(it.filePath());
+        const QString lower = rel.toLower();
+        if (lower.startsWith(QStringLiteral(".git/"))
+            || lower.startsWith(QStringLiteral(".tmp/"))
+            || lower.endsWith(QStringLiteral(".blockbox")))
+        {
+            continue;
+        }
+        const QDateTime modified = it.fileInfo().lastModified();
+        if (modified.isValid() && (!newest.isValid() || modified > newest))
+            newest = modified;
+    }
+    return newest;
+}
+
+} // namespace
+
+QString AiService::executeModTool(const QString &toolName, const QJsonObject &args)
+{
+#ifndef Q_OS_WIN
+    Q_UNUSED(toolName)
+    Q_UNUSED(args)
+    return QStringLiteral("错误：内置 Fabric/Forge/NeoForge 模组编写目前只支持 Windows 版启动器。");
+#else
+    QString loader = QStringLiteral("fabric");
+    if (toolName.startsWith(QStringLiteral("forge_mod_")))
+        loader = QStringLiteral("forge");
+    else if (toolName.startsWith(QStringLiteral("neoforge_mod_")))
+        loader = QStringLiteral("neoforge");
+    QString scriptRel;
+    int timeoutSeconds = 60;
+
+    if (toolName == QStringLiteral("fabric_mod_init"))
+    {
+        scriptRel = QStringLiteral("scripts/init.ps1");
+        timeoutSeconds = 180;
+    }
+    else if (toolName == QStringLiteral("fabric_mod_guide"))
+    {
+        scriptRel = QStringLiteral("scripts/guide.ps1");
+        timeoutSeconds = 30;
+    }
+    else if (toolName == QStringLiteral("fabric_mod_read"))
+    {
+        scriptRel = QStringLiteral("scripts/read.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("fabric_mod_write"))
+    {
+        scriptRel = QStringLiteral("scripts/write.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("fabric_mod_build"))
+    {
+        scriptRel = QStringLiteral("scripts/build.ps1");
+        timeoutSeconds = 1650;
+    }
+    else if (toolName == QStringLiteral("fabric_mod_install"))
+    {
+        scriptRel = QStringLiteral("scripts/install.ps1");
+        timeoutSeconds = 120;
+    }
+    else if (toolName == QStringLiteral("forge_mod_init"))
+    {
+        scriptRel = QStringLiteral("scripts/forge_init.ps1");
+        timeoutSeconds = 300;
+    }
+    else if (toolName == QStringLiteral("forge_mod_guide"))
+    {
+        scriptRel = QStringLiteral("scripts/forge_guide.ps1");
+        timeoutSeconds = 30;
+    }
+    else if (toolName == QStringLiteral("forge_mod_read"))
+    {
+        scriptRel = QStringLiteral("scripts/read.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("forge_mod_write"))
+    {
+        scriptRel = QStringLiteral("scripts/write.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("forge_mod_build"))
+    {
+        scriptRel = QStringLiteral("scripts/build.ps1");
+        timeoutSeconds = 1650;
+    }
+    else if (toolName == QStringLiteral("forge_mod_install"))
+    {
+        scriptRel = QStringLiteral("scripts/install.ps1");
+        timeoutSeconds = 120;
+    }
+    else if (toolName == QStringLiteral("neoforge_mod_init"))
+    {
+        scriptRel = QStringLiteral("scripts/neoforge_init.ps1");
+        timeoutSeconds = 300;
+    }
+    else if (toolName == QStringLiteral("neoforge_mod_guide"))
+    {
+        scriptRel = QStringLiteral("scripts/neoforge_guide.ps1");
+        timeoutSeconds = 30;
+    }
+    else if (toolName == QStringLiteral("neoforge_mod_read"))
+    {
+        scriptRel = QStringLiteral("scripts/read.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("neoforge_mod_write"))
+    {
+        scriptRel = QStringLiteral("scripts/write.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("neoforge_mod_build"))
+    {
+        scriptRel = QStringLiteral("scripts/build.ps1");
+        timeoutSeconds = 4200;
+    }
+    else if (toolName == QStringLiteral("neoforge_mod_install"))
+    {
+        scriptRel = QStringLiteral("scripts/install.ps1");
+        timeoutSeconds = 120;
+    }
+    else
+    {
+        return QStringLiteral("错误：未知的模组编写工具：") + toolName;
+    }
+
+    QString error;
+    const QString runtimeRoot = extractModToolRuntime(&error);
+    if (runtimeRoot.isEmpty())
+    {
+        return QStringLiteral("错误：准备模组编写环境失败：") + error;
+    }
+
+    const QString scriptPath = QDir(runtimeRoot).filePath(scriptRel);
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // 参数走临时文件而不是环境变量：Windows 的环境变量有 32KB 上限，
+    // 写较大的 Java 源文件时会被截断。
+    const QByteArray argsJson = QJsonDocument(args).toJson(QJsonDocument::Compact);
+    const QString argsFile = QDir(runtimeRoot).filePath(QStringLiteral("args.json"));
+    bool argsFileOk = false;
+    {
+        QFile argsOut(argsFile);
+        if (argsOut.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            const qint64 written = argsOut.write(argsJson);
+            argsOut.close();
+            argsFileOk = (written == argsJson.size());
+        }
+    }
+    if (argsFileOk)
+    {
+        env.remove(QStringLiteral("PLUGIN_ARGS"));
+        env.insert(QStringLiteral("PLUGIN_ARGS_FILE"), argsFile);
+    }
+    else
+    {
+        env.remove(QStringLiteral("PLUGIN_ARGS_FILE"));
+        env.insert(QStringLiteral("PLUGIN_ARGS"), QString::fromUtf8(argsJson));
+    }
+    env.insert(QStringLiteral("BB_APP_DIR"), QCoreApplication::applicationDirPath());
+
+    // 内置工具的数据放在启动器数据目录下；脚本按 loader 区分
+    // ai_fabric_mod / ai_forge_mod / ai_neoforge_mod 三个目录。
+    const QString dataDir = Platform::getDataDirectory();
+    QDir().mkpath(QDir(dataDir).filePath(QStringLiteral("ai_fabric_mod")));
+    QDir().mkpath(QDir(dataDir).filePath(QStringLiteral("ai_forge_mod")));
+    QDir().mkpath(QDir(dataDir).filePath(QStringLiteral("ai_neoforge_mod")));
+    env.insert(QStringLiteral("BB_AI_MOD_DATA_ROOT"), dataDir);
+    // 兼容上一版只认旧变量名的服务器端脚本。
+    env.insert(QStringLiteral("BB_AI_FABRIC_DATA_ROOT"), dataDir);
+    env.insert(QStringLiteral("BB_AI_MOD_LOADER"), loader);
+
+    // 当前实例直接取 AI 服务内存里的值，不依赖 current_instance.txt 是否已经落盘
+    QString currentInstance;
+    {
+        QMutexLocker locker(&m_instanceContextMutex);
+        currentInstance = m_currentInstancePath;
+    }
+    if (!currentInstance.isEmpty())
+        env.insert(QStringLiteral("BB_CURRENT_INSTANCE"), currentInstance);
+
+    // 把启动器的工作区限制同步给脚本，脚本会拒绝范围外的工程目录和实例目录
+    if (m_workspaceRestriction.enabled)
+    {
+        env.insert(QStringLiteral("BB_AI_WORKSPACE_ENABLED"), QStringLiteral("1"));
+        env.insert(QStringLiteral("BB_AI_WORKSPACE_ALLOWED"),
+                   QString::fromUtf8(QJsonDocument(
+                       QJsonArray::fromStringList(m_workspaceRestriction.allowedDirectories))
+                       .toJson(QJsonDocument::Compact)));
+        env.insert(QStringLiteral("BB_AI_WORKSPACE_REJECTED"),
+                   QString::fromUtf8(QJsonDocument(
+                       QJsonArray::fromStringList(m_workspaceRestriction.rejectedDirectories))
+                       .toJson(QJsonDocument::Compact)));
+    }
+
+    QProcess proc;
+    proc.setProcessEnvironment(env);
+    proc.setWorkingDirectory(runtimeRoot);
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+
+    QStringList procArgs;
+    procArgs << QStringLiteral("-NoProfile")
+             << QStringLiteral("-NonInteractive")
+             << QStringLiteral("-ExecutionPolicy") << QStringLiteral("Bypass")
+             << QStringLiteral("-WindowStyle") << QStringLiteral("Hidden")
+             << QStringLiteral("-File") << QDir::toNativeSeparators(scriptPath);
+    proc.start(QStringLiteral("powershell"), procArgs);
+
+    if (!proc.waitForStarted(5000))
+    {
+        QDir(runtimeRoot).removeRecursively();
+        return QStringLiteral("错误：无法启动 PowerShell：") + proc.errorString();
+    }
+
+    const int timeoutMs = timeoutSeconds * 1000;
+    if (!proc.waitForFinished(timeoutMs))
+    {
+        const QString partialOut = QString::fromLocal8Bit(proc.readAllStandardOutput()).trimmed();
+        const QString partialErr = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
+        proc.kill();
+        proc.waitForFinished(3000);
+        QDir(runtimeRoot).removeRecursively();
+
+        QString message = QStringLiteral("错误：模组编写工具执行超时（%1 秒）").arg(timeoutSeconds);
+        if (!partialErr.isEmpty()) message += QStringLiteral("\n") + partialErr;
+        if (!partialOut.isEmpty()) message += QStringLiteral("\n") + partialOut;
+        return message;
+    }
+
+    const QString out = QString::fromLocal8Bit(proc.readAllStandardOutput()).trimmed();
+    const QString errOut = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
+    const int exitCode = proc.exitCode();
+    QDir(runtimeRoot).removeRecursively();
+
+    if (exitCode != 0)
+    {
+        QString message = QStringLiteral("错误：脚本退出码 %1").arg(exitCode);
+        if (!errOut.isEmpty()) message += QStringLiteral("：") + errOut;
+        if (!out.isEmpty()) message += QStringLiteral("\n") + out;
+        return message;
+    }
+    if (out.isEmpty() && !errOut.isEmpty())
+        return errOut;
+    if (out.isEmpty())
+        return QStringLiteral("(工具执行完成，无输出)");
+    return out;
+#endif
+}
+
+QString AiService::executeBlockBoxPluginTool(const QString &toolName, const QJsonObject &args)
+{
+#ifndef Q_OS_WIN
+    Q_UNUSED(toolName)
+    Q_UNUSED(args)
+    return QStringLiteral("错误：内置方块盒子插件编写目前只支持 Windows 版启动器。");
+#else
+    if (toolName == QStringLiteral("bb_plugin_install"))
+    {
+        return executeBlockBoxPluginInstall(args);
+    }
+
+    QString scriptRel;
+    int timeoutSeconds = 60;
+    if (toolName == QStringLiteral("bb_plugin_guide"))
+    {
+        scriptRel = QStringLiteral("scripts/guide.ps1");
+        timeoutSeconds = 30;
+    }
+    else if (toolName == QStringLiteral("bb_plugin_init"))
+    {
+        scriptRel = QStringLiteral("scripts/init.ps1");
+        timeoutSeconds = 180;
+    }
+    else if (toolName == QStringLiteral("bb_plugin_read"))
+    {
+        scriptRel = QStringLiteral("scripts/read.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("bb_plugin_write"))
+    {
+        scriptRel = QStringLiteral("scripts/write.ps1");
+        timeoutSeconds = 60;
+    }
+    else if (toolName == QStringLiteral("bb_plugin_check"))
+    {
+        scriptRel = QStringLiteral("scripts/check.ps1");
+        timeoutSeconds = 180;
+    }
+    else if (toolName == QStringLiteral("bb_plugin_build"))
+    {
+        scriptRel = QStringLiteral("scripts/build.ps1");
+        timeoutSeconds = 180;
+    }
+    else
+    {
+        return QStringLiteral("错误：未知的方块盒子插件编写工具：") + toolName;
+    }
+
+    QString error;
+    const QString runtimeRoot = extractBlockBoxPluginRuntime(&error);
+    if (runtimeRoot.isEmpty())
+    {
+        return QStringLiteral("错误：准备方块盒子插件编写环境失败：") + error;
+    }
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // 插件工程和最后一次构建记录放在启动器数据目录的 ai_blockbox_plugin 下
+    const QString dataDir = Platform::getDataDirectory();
+    QDir().mkpath(QDir(dataDir).filePath(QStringLiteral("ai_blockbox_plugin")));
+    env.insert(QStringLiteral("BB_AI_PLUGIN_DATA_ROOT"), dataDir);
+
+    // 把启动器的工作区限制同步给脚本，脚本会拒绝范围外的工程目录和输出路径
+    if (m_workspaceRestriction.enabled)
+    {
+        env.insert(QStringLiteral("BB_AI_WORKSPACE_ENABLED"), QStringLiteral("1"));
+        env.insert(QStringLiteral("BB_AI_WORKSPACE_ALLOWED"),
+                   QString::fromUtf8(QJsonDocument(
+                       QJsonArray::fromStringList(m_workspaceRestriction.allowedDirectories))
+                       .toJson(QJsonDocument::Compact)));
+        env.insert(QStringLiteral("BB_AI_WORKSPACE_REJECTED"),
+                   QString::fromUtf8(QJsonDocument(
+                       QJsonArray::fromStringList(m_workspaceRestriction.rejectedDirectories))
+                       .toJson(QJsonDocument::Compact)));
+    }
+
+    return runBlockBoxPluginScript(runtimeRoot, QDir(runtimeRoot).filePath(scriptRel),
+                                   args, timeoutSeconds, env);
+#endif
+}
+
+QString AiService::executeBlockBoxPluginInstall(const QJsonObject &args)
+{
+#ifndef Q_OS_WIN
+    Q_UNUSED(args)
+    return QStringLiteral("错误：内置方块盒子插件编写目前只支持 Windows 版启动器。");
+#else
+    const QString dataDir = Platform::getDataDirectory();
+    const QString pluginDataDir = QDir(dataDir).filePath(QStringLiteral("ai_blockbox_plugin"));
+    QDir().mkpath(pluginDataDir);
+
+    auto expandHome = [](QString p) -> QString {
+        p = p.trimmed();
+        if (p == QLatin1String("~"))
+            return QDir::homePath();
+        if (p.startsWith(QLatin1String("~/")) || p.startsWith(QLatin1String("~\\")))
+            return QDir::home().filePath(p.mid(2));
+        return p;
+    };
+
+    // 工程目录：优先 dir 参数，其次最近一次用过的工程
+    QString projectDir;
+    const QString dirArg = expandHome(args.value(QStringLiteral("dir")).toString());
+    if (!dirArg.isEmpty())
+    {
+        QString raw = dirArg;
+        if (QDir::isRelativePath(raw))
+            raw = QDir(pluginDataDir).filePath(QStringLiteral("projects/") + raw);
+        projectDir = QDir::cleanPath(QFileInfo(raw).absoluteFilePath());
+        if (!QDir(projectDir).exists())
+            return QStringLiteral("错误：工程目录不存在：") + projectDir;
+        if (!isPathAllowed(projectDir))
+            return QStringLiteral("错误：工作区限制：工程目录不在允许的范围内：") + projectDir;
+    }
+    else
+    {
+        projectDir = readPluginDataLine(pluginDataDir, QStringLiteral("last_project.txt"));
+        if (!projectDir.isEmpty())
+        {
+            projectDir = QDir::cleanPath(QFileInfo(projectDir).absoluteFilePath());
+            if (!QDir(projectDir).exists())
+            {
+                projectDir.clear();
+            }
+            else if (!isPathAllowed(projectDir))
+            {
+                return QStringLiteral("错误：工作区限制：工程目录不在允许的范围内：") + projectDir;
+            }
+        }
+    }
+
+    const QString projectId = projectDir.isEmpty() ? QString() : readPluginProjectId(projectDir);
+
+    // 找插件包：package 参数 > 工程同级的 <id>.BlockBox > 最近一次构建记录
+    QString packagePath;
+    const QString packageArg = expandHome(args.value(QStringLiteral("package")).toString());
+    if (!packageArg.isEmpty())
+    {
+        QString raw = packageArg;
+        if (QDir::isRelativePath(raw))
+        {
+            if (!projectDir.isEmpty())
+                raw = QDir(QFileInfo(projectDir).absolutePath()).filePath(raw);
+            else
+                raw = QDir(pluginDataDir).filePath(QStringLiteral("projects/") + raw);
+        }
+        packagePath = QDir::cleanPath(QFileInfo(raw).absoluteFilePath());
+    }
+    else if (!projectDir.isEmpty())
+    {
+        const QDir parent(QFileInfo(projectDir).absolutePath());
+        if (!projectId.isEmpty())
+        {
+            const QString candidate = parent.filePath(projectId + QStringLiteral(".BlockBox"));
+            if (QFileInfo(candidate).isFile())
+                packagePath = candidate;
+        }
+        if (packagePath.isEmpty())
+        {
+            const QString candidate = parent.filePath(QFileInfo(projectDir).fileName()
+                                                       + QStringLiteral(".BlockBox"));
+            if (QFileInfo(candidate).isFile())
+                packagePath = candidate;
+        }
+    }
+    else
+    {
+        packagePath = readPluginDataLine(pluginDataDir, QStringLiteral("last_package.txt"));
+    }
+
+    if (packagePath.isEmpty())
+    {
+        return QStringLiteral("错误：没有找到构建好的插件包：先调用 bb_plugin_build，或用 package 指定 .BlockBox 路径。");
+    }
+    const QFileInfo packageInfo(packagePath);
+    if (!packageInfo.isFile())
+        return QStringLiteral("错误：插件包不存在：") + packagePath;
+    if (packageInfo.suffix().compare(QStringLiteral("BlockBox"), Qt::CaseInsensitive) != 0)
+        return QStringLiteral("错误：插件包必须是 .BlockBox 文件：") + packagePath;
+    if (!isPathAllowed(packagePath))
+        return QStringLiteral("错误：工作区限制：插件包不在允许的范围内：") + packagePath;
+
+    PluginManager *pm = PluginManager::instance();
+    const QString pluginsDir = pm->pluginsDir();
+    if (!isPathAllowed(pluginsDir))
+        return QStringLiteral("错误：工作区限制：启动器插件目录不在允许的范围内：") + pluginsDir;
+
+    const PluginInfo info = pm->inspectPluginFile(packagePath);
+    if (!info.loaded)
+    {
+        return QStringLiteral("错误：插件包不是有效的方块盒子插件：")
+            + (info.loadError.isEmpty() ? QStringLiteral("无法读取 plugin.json") : info.loadError);
+    }
+    if (!projectId.isEmpty() && info.id != projectId)
+    {
+        return QStringLiteral("错误：工程 id（%1）和插件包 id（%2）不一致，可能装错了包；请重新 bb_plugin_build。")
+            .arg(projectId, info.id);
+    }
+
+    QStringList warnings;
+    if (!projectDir.isEmpty())
+    {
+        const QDateTime newest = newestPluginSourceTime(projectDir);
+        if (newest.isValid() && newest > packageInfo.lastModified())
+            warnings << QStringLiteral("插件包比工程源码旧，可能没有重新构建；建议先 bb_plugin_build 再安装。");
+    }
+
+    const QString scripts = pm->collectScriptsContent(packagePath);
+
+    bool trusted = false;
+    bool replaced = false;
+    QString installError;
+    QString installedPath;
+
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [&]() {
+        PluginManager *mgr = PluginManager::instance();
+        QWidget *parent = QApplication::activeWindow();
+        trusted = PluginSafetyGuard::confirmBeforeInstall(
+            parent, info.name, info.author, info.version, info.permissions,
+            PluginSafetyGuard::RiskMedium, QString(), scripts);
+        if (!trusted)
+            return;
+
+        const PluginInfo existing = mgr->pluginById(info.id);
+        if (!existing.filePath.isEmpty())
+        {
+            const QString target = existing.filePath;
+            const QString tmp = target + QStringLiteral(".ai-new");
+            QFile::remove(tmp);
+            if (!QFile::copy(packagePath, tmp))
+            {
+                installError = QStringLiteral("无法写入启动器插件目录：") + target;
+                return;
+            }
+            if (!QFile::remove(target))
+            {
+                QFile::remove(tmp);
+                installError = QStringLiteral("无法替换已有插件文件：") + target;
+                return;
+            }
+            if (!QFile::rename(tmp, target))
+            {
+                QFile::remove(tmp);
+                installError = QStringLiteral("替换插件文件失败：") + target;
+                return;
+            }
+            mgr->refresh();
+            installedPath = target;
+            replaced = true;
+        }
+        else
+        {
+            if (!mgr->importPlugin(packagePath, &installError))
+                return;
+            const PluginInfo added = mgr->pluginById(info.id);
+            installedPath = added.filePath;
+        }
+    }, Qt::BlockingQueuedConnection);
+
+    if (!trusted)
+    {
+        return QStringLiteral("未安装：用户没有信任这个插件。插件包仍在：%1；需要时可在插件页手动导入。")
+            .arg(packagePath);
+    }
+    if (installedPath.isEmpty())
+    {
+        return QStringLiteral("错误：插件安装失败：")
+            + (installError.isEmpty() ? QStringLiteral("未知错误") : installError);
+    }
+
+    QString out = QStringLiteral("已导入方块盒子插件\n\n");
+    out += QStringLiteral("插件：%1（%2）%3\n")
+               .arg(info.name, info.id,
+                    info.version.isEmpty() ? QString() : (QStringLiteral(" v") + info.version));
+    if (!info.author.isEmpty())
+        out += QStringLiteral("作者：%1\n").arg(info.author);
+    if (!info.permissions.isEmpty())
+        out += QStringLiteral("权限：%1\n").arg(info.permissions.join(QStringLiteral(", ")));
+    out += QStringLiteral("插件包：%1\n").arg(packagePath);
+    out += QStringLiteral("安装位置：%1\n").arg(installedPath);
+    if (replaced)
+        out += QStringLiteral("（同 id 的旧插件已被新包替换）\n");
+    if (!warnings.isEmpty())
+    {
+        out += QStringLiteral("\n提醒：\n");
+        for (const QString &w : warnings)
+            out += QStringLiteral("- %1\n").arg(w);
+    }
+    out += QStringLiteral("\n重启方块盒子后新插件才会完整生效；插件页可以启用、停用或删除它。");
+    return out;
+#endif
 }
 
 QString AiService::executeReadLitematic(const QJsonObject &args)

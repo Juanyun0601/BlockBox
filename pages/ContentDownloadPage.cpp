@@ -342,7 +342,7 @@ void ContentDownloadPage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // 顶部搜索/筛选条：微透明玻璃态卡片
     QWidget *filterCard = new QWidget(this);
@@ -493,11 +493,11 @@ void ContentDownloadPage::initUI()
     m_cardContainer->setObjectName("modCardContainer");
     if (m_viewMode == ContentViewSwitch::List) {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     } else {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
 
     m_scrollArea->setWidget(m_cardContainer);
@@ -1105,6 +1105,9 @@ void ContentDownloadPage::setupSearchSuggestions()
         m_searchEdit->setFocus();
         onSearchTriggered();
     });
+    // 点到搜索框（还没输入）时给「历史搜索 + 猜你想搜」
+    connect(m_suggest, &SearchSuggestPopup::suggestionRequested, this,
+            &ContentDownloadPage::refreshSearchSuggestions);
 
     m_suggestTimer = new QTimer(this);
     m_suggestTimer->setSingleShot(true);
@@ -1125,13 +1128,21 @@ void ContentDownloadPage::refreshSearchSuggestions()
         return;
 
     const QString text = m_searchEdit->text().trimmed();
-    if (text.isEmpty() || !m_searchEdit->hasFocus()) {
+    if (!m_searchEdit->hasFocus()) {
         m_suggest->dismiss();
         return;
     }
 
-    if (m_recentSearches.isEmpty())
-        m_recentSearches = SearchSuggest::recentKeywords(recentKeywordsKey(), 8);
+    m_recentSearches = SearchSuggest::recentKeywords(recentKeywordsKey(), 8);
+
+    // 还没输入：只展示历史搜索和猜你想搜，不因为空输入把弹窗关掉
+    if (text.isEmpty()) {
+        const QVector<SearchSuggestEntry> idle =
+            SearchSuggest::buildIdleContentEntries(m_recentSearches,
+                                                   categoryKeyForContent(m_contentType), 10);
+        m_suggest->showEntries(idle, QString());
+        return;
+    }
 
     QStringList loadedTitles;
     loadedTitles.reserve(m_cardInfos.size());
@@ -2273,11 +2284,11 @@ void ContentDownloadPage::rebuildCards()
     if (m_cardFlowLayout) { delete m_cardFlowLayout; m_cardFlowLayout = nullptr; }
     if (m_viewMode == ContentViewSwitch::List) {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     } else {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
 
     for (const ModInfo &info : infos)

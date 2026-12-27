@@ -1,6 +1,6 @@
 /**
  * @file   RustInstanceSelectPage.h
- * @brief  Rust 版（Horizon）实例管理页 — 布局与 Java / 基岩版实例页一致
+ * @brief  Rust 版（Horizon）实例管理页 — 布局与交互同步 Java / 基岩版实例页
  * @author BlockBox Team
  * @date   2026-12-06
  *
@@ -9,7 +9,7 @@
  *
  * 2026-12-13 起补齐了实例管理该有的东西：
  *   - 顶部搜索 + 排序（最近游玩 / 名称 / 创建时间 / 占用）
- *   - 左侧自定义分类，实例可以归入 / 移出分类
+ *   - 列表视图按游戏版本或分类分组、可折叠
  *   - 多选批量：一键备份所选实例的全部存档、批量删除
  *   - 复制实例（设置与存档一起复制到新实例，后台进行）
  *   - 每个实例单独升级 / 回滚 / 切换版本（下载交给 Rust 版控制台）
@@ -21,6 +21,7 @@
 
 #include <QFutureWatcher>
 #include <QMap>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
@@ -32,9 +33,9 @@ class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QMenu;
+class QPoint;
 class QProgressBar;
 class QPushButton;
-class QResizeEvent;
 class QShowEvent;
 class QStackedWidget;
 class QVBoxLayout;
@@ -81,11 +82,11 @@ signals:
 
 protected:
     void showEvent(QShowEvent *event) override;
-    void resizeEvent(QResizeEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void onViewModeChanged(ContentViewSwitch::ViewMode mode);
+    void onGroupModeChanged(int index);
     void onCreateInstanceClicked();
     void onOpenDataDirClicked();
     void onManagerChanged();
@@ -106,16 +107,22 @@ private:
         SortSize        ///< 占用空间
     };
 
+    enum GroupMode {
+        GroupNone = 0,  ///< 不分组
+        GroupVersion,   ///< 按游戏版本（实例绑定的 tag）
+        GroupCategory   ///< 按实例分类
+    };
+
     void initUI();
-    void initLeftSidebar();
     void initRightMainBar();
 
     void rebuildCards(bool skipSizeCalculation = false);
     void rebuildMasonry(bool skipSizeCalculation = false);
     void clearMasonry();
-    /** 按当前分类 / 搜索 / 排序整理出要显示的实例 */
+    /** 按搜索词筛选、按当前排序方式整理出要显示的实例 */
     QVector<HorizonInstance> filteredInstances() const;
     bool matchesSearch(const HorizonInstance &inst, const QString &keyword) const;
+    void addGroupHeader(const QString &groupKey, const QString &title, int count);
 
     void addListCard(const HorizonInstance &inst, QListWidget *listWidget);
     QWidget *buildMasonryCard(const HorizonInstance &inst, QWidget *parent);
@@ -135,15 +142,11 @@ private:
     /** 实例的「更多」/ 右键菜单统一入口 */
     void showInstanceMenu(const QString &id, const QPoint &globalPos);
 
-    // ── 左侧分类 ──
-    void rebuildCategoryButtons();
-    void setCategoryFilter(const QString &category);
+    // ── 分类管理（分组下拉框右键；把实例归入分类在卡片菜单里）──
     void onAddCategoryClicked();
     void onRenameCategory(const QString &category);
     void onDeleteCategory(const QString &category);
-    void showCategoryMenu(const QString &category, QPoint globalPos);
-    void updateHighlight();
-    void slideHighlightTo(QPushButton *target);
+    void showCategoryManageMenu(const QPoint &globalPos);
 
     // ── 批量管理 ──
     void setBatchMode(bool on);
@@ -160,27 +163,21 @@ private:
     QString stateText(const HorizonInstance &inst) const;
     QString sizeText(const QString &id) const;
     void startAsyncSizeCalculation();
-    void updateLeftBubbleGeometry();
 
     static QMap<QString, qint64> calculateSizesStatic(const QStringList &instanceIds);
     static QString copyInstanceDataStatic(const QString &sourceDir, const QString &targetDir);
     static QString backupInstancesStatic(const QStringList &instanceIds, int *backedUpWorlds);
 
     QHBoxLayout *m_mainLayout = nullptr;
-    QVBoxLayout *m_leftLayout = nullptr;
-    QWidget *m_leftWidget = nullptr;
-    QWidget *m_folderHighlight = nullptr;
-    QPushButton *m_allCategoryBtn = nullptr;
-    QWidget *m_categoryButtonsWidget = nullptr;
-    QVBoxLayout *m_categoryButtonsLayout = nullptr;
-    QList<QPushButton *> m_categoryButtons;
-
     QVBoxLayout *m_rightLayout = nullptr;
     QHBoxLayout *m_topLayout = nullptr;
     ContentViewSwitch *m_viewSwitch = nullptr;
+    QComboBox *m_groupCombo = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QComboBox *m_sortCombo = nullptr;
     QPushButton *m_batchBtn = nullptr;
+    GroupMode m_groupMode = GroupVersion;
+    QSet<QString> m_collapsedGroups;
     int m_viewMode = 0;
 
     QWidget *m_taskBanner = nullptr;
@@ -205,7 +202,6 @@ private:
     QFutureWatcher<QString> m_copyWatcher;
     QFutureWatcher<QString> m_backupWatcher;
 
-    QString m_currentCategory; ///< 空 = 全部；kUncategorized = 未分类
     QString m_searchQuery;
     int m_sortMode = SortRecent;
     bool m_batchMode = false;
@@ -213,9 +209,6 @@ private:
     QString m_copyTargetId;
     QString m_copyTargetName;
     int m_backupDone = 0;
-
-    static constexpr int kBubbleWidth = 200;
-    static constexpr int kBubbleMargin = 10;
 };
 
 #endif // RUSTINSTANCESELECTPAGE_H

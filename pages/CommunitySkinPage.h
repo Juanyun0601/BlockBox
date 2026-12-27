@@ -16,6 +16,7 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QPixmap>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
@@ -34,6 +35,8 @@ class QNetworkAccessManager;
 class QPushButton;
 class QScrollArea;
 class Skin3DWidget;
+class SearchSuggestPopup;
+class QTimer;
 
 class CommunitySkinPage : public QWidget
 {
@@ -69,6 +72,12 @@ private:
                               const QPixmap &modelPreview) const;
     void showStatus(const QString &text, bool error = false);
     void updatePager();
+    /** 按回车 / 点搜索 / 点联想词：应用关键字、记历史并重新加载 */
+    void onSearchCommitted();
+    /** 搜索框联想词：点到空框看历史 / 猜你想搜，输入后看候选 */
+    void setupSearchSuggestions();
+    void refreshSearchSuggestions();
+    void rememberSearchKeyword(const QString &keyword);
 
     // ── 网络小工具（与皮肤站整页 / 详情页同款逻辑） ──
     QString skinSiteBaseUrl() const;
@@ -82,6 +91,9 @@ private:
     QComboBox *m_modelCombo = nullptr;
     QLabel *m_statusLabel = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
+    QStringList m_recentSearches;
     QScrollArea *m_scroll = nullptr;
     QWidget *m_cardHost = nullptr;
     QGridLayout *m_gridLayout = nullptr;          ///< 列表式卡片布局（竖排）

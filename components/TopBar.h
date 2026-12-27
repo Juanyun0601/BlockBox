@@ -118,7 +118,8 @@ private:
     QWidget* createGameCard();
     QWidget* createWindowControlCard();
     QWidget* createEditionCard();
-    QWidget* createForumCard();
+    /** 账户卡片右侧的快捷区（系统消息 / 聊天），嵌在账户卡片里 */
+    QWidget* createForumQuickSection();
     void updateEditionCard();
     /** 按当前版本同步图标/文字/光晕/圆点（无动画终态） */
     void applyEditionVisual(GameEdition edition);
@@ -129,6 +130,8 @@ private:
     void rotateTitleText();
     /** 按「界面编辑」里保存的顺序重排左侧功能按钮（编辑按钮固定在最后） */
     void applyButtonOrder();
+    /** 应用功能按钮的隐藏状态（编辑态显示被隐藏项，普通态真正隐藏） */
+    void applyFunctionButtonVisibility();
     /** 编辑模式下点顶栏按钮：选中它，而不是执行原来的动作 */
     void handleFuncButtonClicked(const QString &id);
     void updateFuncButtonHighlight();
@@ -157,6 +160,8 @@ private:
     QPushButton *m_backButton;
     QPushButton *m_scrollToTopBtn;
     QPushButton *m_refreshBtn;
+    /** 返回键在正常使用时的请求可见性（由页面切换控制，隐藏状态另算） */
+    bool m_backButtonRequestedVisible = false;
     /** 界面编辑模式开关：固定在功能按钮行最右侧 */
     QPushButton *m_editBtn = nullptr;
     /** 扫码按钮：只有手机端（且构建带相机能力）才创建，桌面端恒为 nullptr */
@@ -209,8 +214,8 @@ private:
     QPushButton *m_instanceAssistantBtn;
     QPushButton *m_launchGameBtn;
 
-    // Right section - forum quick access card（系统消息 / 聊天）
-    QWidget *m_forumCard = nullptr;
+    // Right section - forum quick section（系统消息 / 聊天，位于账户卡片内）
+    QWidget *m_forumQuickSection = nullptr;
     QPushButton *m_forumNotifyBtn = nullptr;
     QPushButton *m_forumChatBtn = nullptr;
 

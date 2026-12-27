@@ -24,6 +24,8 @@
 #include <QDateTime>
 #include <QDebug>
 
+#include "utils/plugin/PluginMixinRuntime.h"
+
 #include "FileSystem.h"
 #include "ChecksumValidator.h"
 #include "MetaCacheSink.h"
@@ -111,6 +113,32 @@ void Download::startImpl()
         emit aborted(m_index_within_job);
         return;
     }
+
+    // 插件 Mixin：下载地址钩子，可换源 / 加镜像，也可以取消这次下载
+    if (PluginMixinRuntime::instance()->hasHandlers(QStringLiteral("download.url"))) {
+        QVariantMap downloadCtx;
+        downloadCtx.insert(QStringLiteral("url"), m_url.toString());
+        downloadCtx.insert(QStringLiteral("targetPath"), m_target_path);
+        downloadCtx = PluginMixinRuntime::instance()->call(QStringLiteral("download.url"),
+                                                           downloadCtx);
+        if (PluginMixinRuntime::isCancelled(downloadCtx)) {
+            m_status = Job_Failed;
+            emit failed(m_index_within_job);
+            return;
+        }
+        const QString newUrl = downloadCtx.value(QStringLiteral("url")).toString().trimmed();
+        if (!newUrl.isEmpty() && newUrl != m_url.toString()) {
+            const QUrl candidate(newUrl);
+            if (candidate.isValid()
+                && (candidate.scheme() == QLatin1String("http")
+                    || candidate.scheme() == QLatin1String("https"))) {
+                m_url = candidate;
+            } else {
+                qWarning() << "插件 Mixin 给的下载地址无效，继续用原地址：" << newUrl;
+            }
+        }
+    }
+
     QNetworkRequest request(m_url);
     m_status = m_sink->init(request);
     switch(m_status)

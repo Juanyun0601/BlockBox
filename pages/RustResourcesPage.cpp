@@ -20,18 +20,21 @@
 #include <QPushButton>
 #include <QUrl>
 #include <QStandardItemModel>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include "components/AppInputDialog.h"
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
+#include "components/SearchSuggestPopup.h"
 #include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonHealth.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
 #include "utils/horizon/HorizonSession.h"
 #include "utils/links/LinkRouter.h"
+#include "utils/SearchSuggestSource.h"
 
 namespace {
 
@@ -127,6 +130,9 @@ void RustResourcesPage::buildUi()
     searchRow->addWidget(m_searchBtn);
     layout->addLayout(searchRow);
 
+    // 联想词：点到搜索框显示历史搜索 / 猜你想搜，输入后显示候选
+    setupSearchSuggestions();
+
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("editionInfoText"));
     m_status->setWordWrap(true);
@@ -219,13 +225,83 @@ void RustResourcesPage::startSearch()
 
     m_status->setText(tr("正在搜索…"));
     m_searchBtn->setEnabled(false);
+    const QString keyword = m_searchEdit->text().trimmed();
+    if (!keyword.isEmpty())
+        rememberSearchKeyword(keyword);
     const QString source = m_sourceCombo
                                ? m_sourceCombo->currentData().toString()
                                : QStringLiteral("horizon");
-    HorizonModsService::instance()->search(serviceKind(), m_searchEdit->text().trimmed(),
+    HorizonModsService::instance()->search(serviceKind(), keyword,
                                            source.isEmpty()
                                                ? QStringLiteral("horizon")
                                                : source);
+}
+
+void RustResourcesPage::rememberSearchKeyword(const QString &keyword)
+{
+    m_recentSearches =
+        SearchSuggest::rememberKeyword(QStringLiteral("rust/searchRecent/") + kindKey(), keyword, 8);
+}
+
+void RustResourcesPage::setupSearchSuggestions()
+{
+    if (!m_searchEdit || m_suggest)
+        return;
+
+    m_suggest = new SearchSuggestPopup(this);
+    m_suggest->attachTo(m_searchEdit);
+    connect(m_suggest, &SearchSuggestPopup::entryActivated, this, [this](const QString &text) {
+        if (!m_searchEdit)
+            return;
+        m_searchEdit->setText(text);
+        m_searchEdit->setFocus();
+        startSearch();
+    });
+    connect(m_suggest, &SearchSuggestPopup::suggestionRequested, this,
+            &RustResourcesPage::refreshSearchSuggestions);
+
+    m_suggestTimer = new QTimer(this);
+    m_suggestTimer->setSingleShot(true);
+    m_suggestTimer->setInterval(90);
+    connect(m_suggestTimer, &QTimer::timeout, this,
+            &RustResourcesPage::refreshSearchSuggestions);
+    connect(m_searchEdit, &QLineEdit::textEdited, this, [this](const QString &) {
+        if (m_suggestTimer)
+            m_suggestTimer->start();
+    });
+}
+
+void RustResourcesPage::refreshSearchSuggestions()
+{
+    if (!m_suggest || !m_searchEdit)
+        return;
+
+    const QString text = m_searchEdit->text().trimmed();
+    if (!m_searchEdit->hasFocus()) {
+        m_suggest->dismiss();
+        return;
+    }
+
+    const QString historyKey = QStringLiteral("rust/searchRecent/") + kindKey();
+    m_recentSearches = SearchSuggest::recentKeywords(historyKey, 8);
+
+    if (text.isEmpty()) {
+        const QVector<SearchSuggestEntry> idle =
+            SearchSuggest::buildIdleContentEntries(m_recentSearches, kindKey(), 10);
+        m_suggest->showEntries(idle, QString());
+        return;
+    }
+
+    QStringList loadedTitles;
+    loadedTitles.reserve(m_items.size());
+    for (const HorizonModItem &item : m_items) {
+        if (!item.title.trimmed().isEmpty())
+            loadedTitles.append(item.title.trimmed());
+    }
+
+    const QVector<SearchSuggestEntry> entries = SearchSuggest::buildContentEntries(
+        text, m_recentSearches, loadedTitles, nullptr, 8);
+    m_suggest->showEntries(entries, text);
 }
 
 void RustResourcesPage::showResults(bool ok, const QVector<HorizonModItem> &items,

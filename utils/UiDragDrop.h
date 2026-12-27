@@ -33,7 +33,7 @@ namespace UiDragDrop
 {
 struct Payload
 {
-    QString kind;    // sidebar / more / topbar / homeCard / homeSmall / subnav
+    QString kind;    // sidebar / more / topbar / homeCard / homeSmall / subnav / aiConv
     QString id;      // 被拖拽项的稳定标识
     QString parent;  // homeSmall 时是所属大卡片的排序 key；subnav 时是父导航项 id
 };

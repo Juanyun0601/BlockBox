@@ -466,18 +466,86 @@ int main(int argc, char *argv[])
     const int toolCards = page->findChildren<QWidget *>(QStringLiteral("agentToolStepCard")).size();
     const int userBubbles = page->findChildren<QFrame *>(QStringLiteral("aiChatUserBubble")).size();
     const int aiBubbles = page->findChildren<QFrame *>(QStringLiteral("aiChatAiBubble")).size();
-    const int avatars = page->findChildren<QLabel *>(QStringLiteral("aiChatAiAvatar")).size();
+    const int aiHeaders = page->findChildren<QWidget *>(QStringLiteral("aiChatAiHeader")).size();
+    bool hasBrandLabel = false;
+    for (QLabel *label : page->findChildren<QLabel *>())
+    {
+        if (label->text() == QStringLiteral("BlockBox AI"))
+        {
+            hasBrandLabel = true;
+            break;
+        }
+    }
     const bool hasTaskCard = page->findChild<QFrame *>(QStringLiteral("taskListCard")) != nullptr;
-    const bool hasStepsCard = page->findChild<QFrame *>(QStringLiteral("agentStepsContainer")) != nullptr;
+    QFrame *stepsGroup = page->findChild<QFrame *>(QStringLiteral("agentStepsContainer"));
+    auto *stepsSummaryLabel = stepsGroup
+        ? stepsGroup->findChild<QLabel *>(QStringLiteral("agentStepsSummaryLabel"))
+        : nullptr;
+    auto *stepsSummaryRow = stepsGroup
+        ? stepsGroup->findChild<QPushButton *>(QStringLiteral("agentStepsSummaryRow"))
+        : nullptr;
+    int visibleToolCards = 0;
+    for (QWidget *card : page->findChildren<QWidget *>(QStringLiteral("agentToolStepCard")))
+    {
+        if (card->isVisible())
+        {
+            ++visibleToolCards;
+        }
+    }
+    const QString stepsSummaryText = stepsSummaryLabel ? stepsSummaryLabel->text() : QString();
 
-    fprintf(stderr, "[info] 工具步骤 %d 个，用户气泡 %d 个，AI 气泡 %d 个，AI 头像 %d 个\n",
-            toolCards, userBubbles, aiBubbles, avatars);
+    fprintf(stderr, "[info] 工具步骤 %d 个，用户气泡 %d 个，AI 气泡 %d 个，AI 头部 %d 个\n",
+            toolCards, userBubbles, aiBubbles, aiHeaders);
+    fprintf(stderr, "[info] 工具摘要：%s\n", qPrintable(stepsSummaryText));
     report("all 32 built-in tools rendered", toolCards == 32);
     report("user bubble rendered", userBubbles == 1);
     report("AI answer bubble rendered", aiBubbles == 1);
-    report("AI header avatar rendered", avatars == 1);
+    report("AI header removed", aiHeaders == 0);
+    report("BlockBox AI brand label removed", !hasBrandLabel);
     report("task list card rendered", hasTaskCard);
-    report("tool steps grouped card rendered", hasStepsCard);
+    report("tool steps grouped card rendered", stepsGroup != nullptr);
+    report("tool steps collapsed by default", visibleToolCards == 0);
+    report("tool summary row rendered", stepsSummaryRow != nullptr && stepsSummaryLabel != nullptr);
+    report("tool summary text", stepsSummaryText == QStringLiteral("已调用32个工具"));
+
+    // 摘要格式：已调用N个工具，修改N行代码，运行N行命令
+    {
+        auto makeCall = [](const QString &name, const QJsonObject &args) {
+            AgentToolCall call;
+            call.name = name;
+            call.arguments = QString::fromUtf8(
+                QJsonDocument(args).toJson(QJsonDocument::Compact));
+            return call;
+        };
+        QJsonObject writeArgs;
+        writeArgs["path"] = QStringLiteral("Test.java");
+        QStringList writeLines;
+        for (int i = 1; i <= 10; ++i)
+        {
+            writeLines << QStringLiteral("line %1").arg(i);
+        }
+        writeArgs["content"] = writeLines.join(QLatin1Char('\n'));
+        QJsonObject runArgs1;
+        runArgs1["command"] = QStringLiteral("echo 1\necho 2\necho 3");
+        QJsonObject runArgs2;
+        runArgs2["command"] = QStringLiteral("cd project\n./gradlew build");
+
+        QList<AgentToolCall> summaryCalls;
+        summaryCalls << makeCall(QStringLiteral("write_file"), writeArgs)
+                     << makeCall(QStringLiteral("run_command"), runArgs1)
+                     << makeCall(QStringLiteral("run_command"), runArgs2)
+                     << makeCall(QStringLiteral("read_file"), QJsonObject())
+                     << makeCall(QStringLiteral("web_search"), QJsonObject());
+        QWidget *summaryGroup = page->createAgentStepsWidget(summaryCalls);
+        auto *summaryLabel = summaryGroup
+            ? summaryGroup->findChild<QLabel *>(QStringLiteral("agentStepsSummaryLabel"))
+            : nullptr;
+        const QString summaryText = summaryLabel ? summaryLabel->text() : QString();
+        fprintf(stderr, "[info] 摘要格式样例：%s\n", qPrintable(summaryText));
+        report("tool summary format", summaryText
+               == QStringLiteral("已调用5个工具，修改10行代码，运行5行命令"));
+        delete summaryGroup;
+    }
 
     // 取回答标签，确认 Markdown 已经进入富文本而不是纯文本
     QLabel *answerLabel = nullptr;
@@ -514,9 +582,34 @@ int main(int argc, char *argv[])
         scrollToWidget(page, userBubble, -16);
     host->grab().save(QStringLiteral("probe_out/ai_style_01_run_top.png"));
 
-    QWidget *steps = page->findChild<QWidget *>(QStringLiteral("agentStepsContainer"));
-    scrollToWidget(page, steps, 0);
-    host->grab().save(QStringLiteral("probe_out/ai_style_02_tools.png"));
+    QWidget *steps = stepsGroup;
+    if (steps)
+    {
+        scrollToWidget(page, steps, 0);
+        host->grab().save(QStringLiteral("probe_out/ai_style_02_tools_collapsed.png"));
+    }
+
+    // 点击摘要行展开整串工具步骤；这是查看明细的入口
+    if (stepsSummaryRow)
+    {
+        stepsSummaryRow->click();
+    }
+    pump();
+    waitMs(200);
+    int expandedToolCards = 0;
+    for (QWidget *card : page->findChildren<QWidget *>(QStringLiteral("agentToolStepCard")))
+    {
+        if (card->isVisible())
+        {
+            ++expandedToolCards;
+        }
+    }
+    report("tool steps expand from summary", expandedToolCards == 32);
+    if (steps)
+    {
+        scrollToWidget(page, steps, 0);
+        host->grab().save(QStringLiteral("probe_out/ai_style_02_tools.png"));
+    }
 
     // 展开一个失败工具，看看详情面板和危险色
     for (QWidget *card : page->findChildren<QWidget *>(QStringLiteral("agentToolStepCard")))

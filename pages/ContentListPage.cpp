@@ -2,12 +2,9 @@
 #include "components/CardHoverReveal.h"
 #include "components/CardMetaLabel.h"
 #include "components/BlurLoadingOverlay.h"
-#include "components/FavoriteFolderDialog.h"
-#include "components/LocalCategoryDialog.h"
 #include "components/MasonryContentCard.h"
 #include "layouts/MasonryLayout.h"
 #include "utils/IconHelper.h"
-#include "utils/LocalCategoryManager.h"
 #include "utils/SettingsManager.h"
 #include "utils/ThemeManager.h"
 
@@ -23,12 +20,16 @@
 #include "components/AppMessageBox.h"
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QScrollBar>
 #include <QSpacerItem>
+#include <QTimer>
 #include <QUrl>
 #include <QtConcurrent>
 
 namespace {
+const char kGroupModeKey[] = "content_list/groupMode";
+
 // 递归统计目录总大小（世界等目录型资源用，供大小筛选/排序）
 qint64 dirTotalSize(const QString &path)
 {
@@ -41,6 +42,43 @@ qint64 dirTotalSize(const QString &path)
     }
     return total;
 }
+
+// 分组标题的折叠箭头随主题文字色实时取色
+class GroupChevron : public QWidget
+{
+public:
+    explicit GroupChevron(bool expanded, QWidget *parent = nullptr)
+        : QWidget(parent), m_expanded(expanded)
+    {
+        setFixedSize(16, 16);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QColor color(ThemeManager::instance()->currentTextColor());
+        color.setAlpha(170);
+        p.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF center = QRectF(rect()).center();
+        QPainterPath path;
+        if (m_expanded) {
+            path.moveTo(center.x() - 4, center.y() + 2);
+            path.lineTo(center.x(), center.y() - 2);
+            path.lineTo(center.x() + 4, center.y() + 2);
+        } else {
+            path.moveTo(center.x() - 4, center.y() - 2);
+            path.lineTo(center.x(), center.y() + 2);
+            path.lineTo(center.x() + 4, center.y() - 2);
+        }
+        p.drawPath(path);
+    }
+
+private:
+    bool m_expanded;
+};
 } // namespace
 
 ContentListPage::ContentListPage(ContentType contentType, QWidget *parent)
@@ -52,9 +90,6 @@ ContentListPage::ContentListPage(ContentType contentType, QWidget *parent)
     , m_timeCombo(nullptr)
     , m_sizeCombo(nullptr)
     , m_sortCombo(nullptr)
-    , m_categoryManager(nullptr)
-    , m_categoryCombo(nullptr)
-    , m_categoryManageBtn(nullptr)
     , m_refreshBtn(nullptr)
     , m_statsLabel(nullptr)
     , m_scrollArea(nullptr)
@@ -71,8 +106,6 @@ ContentListPage::ContentListPage(ContentType contentType, QWidget *parent)
     , m_sortMode(0)
     , m_isLoading(false)
 {
-    m_categoryManager = new LocalCategoryManager(this);
-    m_categoryManager->setResourceType(m_config.folderName);
     initUI();
     setupConnections();
     loadInstances();
@@ -88,7 +121,7 @@ void ContentListPage::initUI()
     mainLayout->setContentsMargins(20, 10, 20, 10);
     mainLayout->setSpacing(10);
 
-    // ---- 行1：实例选择 + 刷新 + 搜索 + 视图切换 + 分类 ----
+    // ---- 行1：实例选择 + 刷新 + 搜索 + 视图切换 + 分组 ----
     QHBoxLayout *topBar = new QHBoxLayout();
     topBar->setSpacing(8);
     QLabel *instLabel = new QLabel(tr("实例:"));
@@ -119,24 +152,28 @@ void ContentListPage::initUI()
     m_viewMode = static_cast<int>(m_viewSwitch->viewMode());
     topBar->addWidget(m_viewSwitch);
 
-    // 分类筛选（本地资源手动分类）
-    QLabel *categoryLabel = new QLabel(tr("分类:"));
-    categoryLabel->setObjectName("filterLabel");
-    topBar->addWidget(categoryLabel);
-    m_categoryCombo = new QComboBox();
-    m_categoryCombo->setObjectName("categoryCombo");
-    m_categoryCombo->setFixedHeight(32);
-    m_categoryCombo->setMinimumWidth(130);
-    m_categoryCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_categoryCombo->setMinimumContentsLength(5);
-    reloadCategoryCombo();
-    topBar->addWidget(m_categoryCombo);
-
-    m_categoryManageBtn = new QPushButton(tr("管理分类"));
-    m_categoryManageBtn->setObjectName("categoryManageBtn");
-    m_categoryManageBtn->setFixedHeight(32);
-    m_categoryManageBtn->setCursor(Qt::PointingHandCursor);
-    topBar->addWidget(m_categoryManageBtn);
+    // 分组方式：不分组 / 按启用状态（列表视图）
+    m_groupCombo = new QComboBox();
+    m_groupCombo->setObjectName("instanceGroupCombo");
+    m_groupCombo->setFixedHeight(32);
+    m_groupCombo->setMinimumWidth(118);
+    m_groupCombo->setToolTip(tr("按启用状态给本地资源分组"));
+    m_groupCombo->addItem(tr("不分组"), GroupNone);
+    m_groupCombo->addItem(tr("按启用状态"), GroupEnabled);
+    const int savedGroupMode = SettingsManager::instance()
+        ->getProperty(kGroupModeKey, static_cast<int>(GroupEnabled)).toInt();
+    m_groupMode = (savedGroupMode == GroupNone || savedGroupMode == GroupEnabled)
+        ? savedGroupMode : static_cast<int>(GroupEnabled);
+    for (int i = 0; i < m_groupCombo->count(); ++i)
+    {
+        if (m_groupCombo->itemData(i).toInt() == m_groupMode)
+        {
+            m_groupCombo->setCurrentIndex(i);
+            break;
+        }
+    }
+    m_groupCombo->setVisible(m_viewMode == ContentViewSwitch::List);
+    topBar->addWidget(m_groupCombo);
     mainLayout->addLayout(topBar);
 
     // ---- 行2：状态 / 时间 / 大小 / 排序 + 统计 ----
@@ -244,14 +281,8 @@ void ContentListPage::setupConnections()
             this, &ContentListPage::onSizeFilterChanged);
     connect(m_sortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &ContentListPage::onSortChanged);
-    connect(m_categoryCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &ContentListPage::onCategoryFilterChanged);
-    connect(m_categoryManageBtn, &QPushButton::clicked,
-            this, &ContentListPage::onCategoryManageClicked);
-    connect(m_categoryManager, &LocalCategoryManager::categoriesChanged,
-            this, &ContentListPage::onCategoriesChanged);
-    connect(m_categoryManager, &LocalCategoryManager::assignmentsChanged,
-            this, &ContentListPage::onAssignmentsChanged);
+    connect(m_groupCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &ContentListPage::onGroupModeChanged);
     connect(m_refreshBtn, &QPushButton::clicked, this, &ContentListPage::onRefreshClicked);
     connect(m_searchEdit, &QLineEdit::textChanged,
             this, &ContentListPage::onSearchTextChanged);
@@ -274,9 +305,6 @@ void ContentListPage::onInstanceChanged(int index)
 {
     Q_UNUSED(index);
     QString instancePath = m_instanceCombo->currentData().toString();
-    m_categoryManager->setInstancePath(instancePath);
-    m_currentCategoryId.clear();
-    reloadCategoryCombo();
     if (!instancePath.isEmpty())
     {
         refreshContentList();
@@ -594,21 +622,6 @@ QWidget *ContentListPage::createListCard(const ModInfo &info)
         chipsLayout->addWidget(loaderChip);
     }
 
-    // 分类标签（手动分类，默认隐藏，样式见 style.qss categoryChip="true"）
-    auto *categoryChip = new CardMetaLabel(CardMetaIcons::category(), QString(), chipsWidget);
-    categoryChip->setProperty("categoryChip", true);
-    const QString listCatName = m_categoryManager->categoryNameOf(info.fileName);
-    if (!listCatName.isEmpty())
-    {
-        categoryChip->setText(listCatName);
-        categoryChip->show();
-    }
-    else
-    {
-        categoryChip->hide();
-    }
-    chipsLayout->addWidget(categoryChip);
-
     chipsLayout->addStretch();
     infoLayout->addWidget(chipsWidget);
     mainLayout->addLayout(infoLayout, 1);
@@ -769,21 +782,6 @@ QWidget *ContentListPage::createMasonryCard(const ModInfo &info)
                 chipsLayout->insertWidget(chipsLayout->count() - 1, sizeChip);
             }
 
-            // 分类标签（手动分类，默认隐藏）
-            auto *categoryChip = CardMetaLabel::makeMasonryChip(
-                CardMetaIcons::category(), QString(), chipsWidget);
-            categoryChip->setProperty("categoryChip", true);
-            const QString catName = m_categoryManager->categoryNameOf(info.fileName);
-            if (!catName.isEmpty())
-            {
-                categoryChip->setText(catName);
-                categoryChip->show();
-            }
-            else
-            {
-                categoryChip->hide();
-            }
-            chipsLayout->insertWidget(chipsLayout->count() - 1, categoryChip);
         }
     }
 
@@ -803,6 +801,9 @@ void ContentListPage::onViewModeChanged(ContentViewSwitch::ViewMode mode)
 {
     m_viewMode = static_cast<int>(mode);
     ContentViewSwitch::savePersisted(viewPrefKey(), mode);
+    // 分组标题只用于列表视图；瀑布流保持原有卡片排布
+    if (m_groupCombo)
+        m_groupCombo->setVisible(mode == ContentViewSwitch::List);
     rebuildCards();
 }
 
@@ -924,7 +925,6 @@ void ContentListPage::onContentContextMenu(const QPoint &pos)
     menu.addSeparator();
     QAction *openFolderAction = menu.addAction(tr("打开文件位置"));
     QAction *copyPathAction = menu.addAction(tr("复制文件路径"));
-    appendCategoryMenu(&menu, fileName, filePath);
     menu.addSeparator();
     QAction *deleteAction = menu.addAction(tr("删除%1").arg(contentTypeName));
 
@@ -985,6 +985,7 @@ void ContentListPage::onContentContextMenu(const QPoint &pos)
 
 void ContentListPage::clearCards()
 {
+    clearGroupHeaders();
     for (QWidget *w : m_cardWidgets)
     {
         if (m_cardGridLayout)
@@ -1075,6 +1076,7 @@ void ContentListPage::applyFilter()
 
     const qint64 k10MB = 10LL * 1024 * 1024;
     const qint64 k100MB = 100LL * 1024 * 1024;
+    QVector<bool> visibleFlags;
 
     for (int i = 0; i < m_cardWidgets.size() && i < m_modList.mods.size(); ++i)
     {
@@ -1118,29 +1120,7 @@ void ContentListPage::applyFilter()
                 visible = false;
         }
 
-        // 分类筛选（手动分类 + 智能筛选哨兵值）
-        if (visible && !m_currentCategoryId.isEmpty())
-        {
-            if (m_currentCategoryId == QStringLiteral("__uncategorized__"))
-            {
-                visible = m_categoryManager->categoryOf(info.fileName).isEmpty();
-            }
-            else if (m_currentCategoryId == QStringLiteral("__recent__"))
-            {
-                visible = info.dateModified >= now.addDays(-7);
-            }
-            else if (m_currentCategoryId == QStringLiteral("__large__"))
-            {
-                visible = info.fileSize > k100MB;
-            }
-            else
-            {
-                visible = (m_categoryManager->categoryOf(info.fileName)
-                           == m_currentCategoryId);
-            }
-        }
-
-        m_cardWidgets[i]->setVisible(visible);
+        visibleFlags.append(visible);
 
         if (visible)
         {
@@ -1150,9 +1130,8 @@ void ContentListPage::applyFilter()
 
     QString displayName = m_config.displayName;
 
-    // 任一筛选（搜索/状态/分类/时间/大小）激活时显示筛选后的数量
-    const bool anyFilterActive = !m_currentCategoryId.isEmpty()
-        || !m_searchText.isEmpty()
+    // 任一筛选（搜索/状态/时间/大小）激活时显示筛选后的数量
+    const bool anyFilterActive = !m_searchText.isEmpty()
         || m_currentFilter != FilterAll
         || m_timeFilter != 0
         || m_sizeFilter != 0;
@@ -1187,6 +1166,8 @@ void ContentListPage::applyFilter()
     {
         showEmptyHint(false);
     }
+
+    layoutGroupedCards(visibleFlags);
 }
 
 bool ContentListPage::eventFilter(QObject *obj, QEvent *event)
@@ -1209,145 +1190,156 @@ bool ContentListPage::eventFilter(QObject *obj, QEvent *event)
     return QWidget::eventFilter(obj, event);
 }
 
-// ============================
-// 本地资源分类筛选
-// ============================
-
-void ContentListPage::reloadCategoryCombo()
+void ContentListPage::onGroupModeChanged(int index)
 {
-    if (!m_categoryCombo)
-    {
+    if (!m_groupCombo || index < 0)
         return;
-    }
-
-    m_categoryCombo->blockSignals(true);
-    m_categoryCombo->clear();
-    m_categoryCombo->addItem(tr("全部"), QString());
-    // 智能筛选：由文件属性直接判定，无需手动归类（本页无在线更新检查，不加"可更新"）
-    m_categoryCombo->addItem(tr("最近修改"), QStringLiteral("__recent__"));
-    m_categoryCombo->addItem(tr("大文件"), QStringLiteral("__large__"));
-    m_categoryCombo->insertSeparator(m_categoryCombo->count());
-    const QList<LocalResourceCategory> cats = m_categoryManager->categories();
-    for (const LocalResourceCategory &c : cats)
-    {
-        m_categoryCombo->addItem(c.name, c.id);
-    }
-    m_categoryCombo->addItem(tr("未分类"), QStringLiteral("__uncategorized__"));
-
-    // 尝试恢复之前选中的分类（可能已被删除，回退到“全部”）
-    int restore = 0;
-    if (!m_currentCategoryId.isEmpty())
-    {
-        for (int i = 0; i < m_categoryCombo->count(); ++i)
-        {
-            if (m_categoryCombo->itemData(i).toString() == m_currentCategoryId)
-            {
-                restore = i;
-                break;
-            }
-        }
-    }
-    m_categoryCombo->setCurrentIndex(restore);
-    m_currentCategoryId = m_categoryCombo->itemData(restore).toString();
-    m_categoryCombo->blockSignals(false);
-}
-
-void ContentListPage::onCategoryFilterChanged(int index)
-{
-    if (!m_categoryCombo)
-    {
+    const int mode = m_groupCombo->itemData(index).toInt();
+    if (mode != GroupNone && mode != GroupEnabled)
         return;
-    }
-    m_currentCategoryId = m_categoryCombo->itemData(index).toString();
+    m_groupMode = mode;
+    SettingsManager::instance()->setProperty(kGroupModeKey, mode);
     applyFilter();
 }
 
-void ContentListPage::onCategoryManageClicked()
+void ContentListPage::clearGroupHeaders()
 {
-    LocalCategoryDialog dialog(m_categoryManager, this);
-    dialog.exec();
-}
-
-void ContentListPage::onCategoriesChanged()
-{
-    reloadCategoryCombo();
-    refreshCardCategoryChips();
-    applyFilter();
-}
-
-void ContentListPage::onAssignmentsChanged()
-{
-    refreshCardCategoryChips();
-    applyFilter();
-}
-
-void ContentListPage::refreshCardCategoryChips()
-{
-    for (int i = 0; i < m_cardWidgets.size() && i < m_modList.mods.size(); ++i)
+    for (QWidget *header : m_groupHeaderWidgets)
     {
-        const QString fileName = m_modList.mods.at(i).fileName;
-        const QString catName = m_categoryManager->categoryNameOf(fileName);
-        const QList<QLabel *> labels = m_cardWidgets.at(i)->findChildren<QLabel *>();
-        for (QLabel *chip : labels)
-        {
-            if (!chip->property("categoryChip").toBool())
-            {
-                continue;
-            }
-            if (catName.isEmpty())
-            {
-                chip->clear();
-                chip->hide();
-            }
+        if (m_cardGridLayout)
+            m_cardGridLayout->removeWidget(header);
+        header->hide();
+        header->deleteLater();
+    }
+    m_groupHeaderWidgets.clear();
+}
+
+QWidget *ContentListPage::createGroupHeader(const QString &groupKey,
+                                            const QString &title, int count)
+{
+    const bool collapsed = m_collapsedGroups.contains(groupKey);
+
+    QWidget *host = new QWidget();
+    host->setObjectName("contentGroupHeader");
+    host->setFixedHeight(38);
+    host->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    QVBoxLayout *hostLayout = new QVBoxLayout(host);
+    hostLayout->setContentsMargins(0, 0, 0, 0);
+    hostLayout->setSpacing(0);
+
+    QPushButton *btn = new QPushButton(host);
+    btn->setObjectName("instanceGroupHeaderBtn");
+    btn->setFixedHeight(36);
+    btn->setFocusPolicy(Qt::NoFocus);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setToolTip(collapsed ? tr("展开分组") : tr("收起分组"));
+
+    QHBoxLayout *row = new QHBoxLayout(btn);
+    row->setContentsMargins(4, 0, 10, 0);
+    row->setSpacing(8);
+
+    GroupChevron *arrow = new GroupChevron(!collapsed, btn);
+    row->addWidget(arrow);
+
+    QLabel *titleLabel = new QLabel(title, btn);
+    titleLabel->setObjectName("instanceGroupHeaderTitle");
+    row->addWidget(titleLabel);
+
+    QLabel *countLabel = new QLabel(QString::number(count), btn);
+    countLabel->setObjectName("instanceGroupHeaderCount");
+    countLabel->setAlignment(Qt::AlignCenter);
+    countLabel->setFixedHeight(20);
+    countLabel->setMinimumWidth(22);
+    row->addWidget(countLabel);
+    row->addStretch();
+
+    for (QLabel *label : {titleLabel, countLabel})
+        label->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+
+    connect(btn, &QPushButton::clicked, this, [this, groupKey]() {
+        // 重建列表会删掉当前标题按钮，延后到点击事件结束后再处理
+        QTimer::singleShot(0, this, [this, groupKey]() {
+            const int scrollPos = m_scrollArea
+                ? m_scrollArea->verticalScrollBar()->value() : 0;
+            if (m_collapsedGroups.contains(groupKey))
+                m_collapsedGroups.remove(groupKey);
             else
-            {
-                chip->setText(catName);
-                chip->show();
-            }
-        }
-    }
+                m_collapsedGroups.insert(groupKey);
+            applyFilter();
+            if (m_scrollArea)
+                m_scrollArea->verticalScrollBar()->setValue(scrollPos);
+        });
+    });
+
+    hostLayout->addWidget(btn);
+    QFrame *line = new QFrame(host);
+    line->setObjectName("instanceGroupHeaderLine");
+    line->setFixedHeight(1);
+    hostLayout->addWidget(line);
+    return host;
 }
 
-void ContentListPage::appendCategoryMenu(QMenu *menu, const QString &fileName, const QString &filePath)
+void ContentListPage::layoutGroupedCards(const QVector<bool> &visible)
 {
-    // ── 设置分类子菜单 ──
-    QMenu *categoryMenu = menu->addMenu(tr("设置分类"));
-    const QString currentCat = m_categoryManager->categoryOf(fileName);
-    const QList<LocalResourceCategory> cats = m_categoryManager->categories();
-    for (const LocalResourceCategory &c : cats)
+    if (m_viewMode != ContentViewSwitch::List || !m_cardGridLayout)
     {
-        QAction *action = categoryMenu->addAction(c.name);
-        action->setCheckable(true);
-        action->setChecked(currentCat == c.id);
-        connect(action, &QAction::triggered, this,
-            [this, filePath, categoryId = c.id]() {
-                m_categoryManager->assignCategory(filePath, categoryId);
-            });
+        clearGroupHeaders();
+        for (int i = 0; i < m_cardWidgets.size(); ++i)
+            m_cardWidgets[i]->setVisible(i < visible.size() && visible[i]);
+        return;
     }
-    if (cats.isEmpty())
+
+    clearGroupHeaders();
+    while (QLayoutItem *item = m_cardGridLayout->takeAt(0))
+        delete item;
+
+    for (QWidget *card : m_cardWidgets)
+        card->setVisible(false);
+
+    int row = 0;
+    auto addCard = [&](int index) {
+        QWidget *card = m_cardWidgets.at(index);
+        card->setVisible(true);
+        m_cardGridLayout->addWidget(card, row++, 0);
+    };
+
+    if (m_groupMode == GroupEnabled)
     {
-        QAction *emptyAction = categoryMenu->addAction(tr("暂无分类"));
-        emptyAction->setEnabled(false);
+        auto addGroup = [&](bool enabled, const QString &groupKey, const QString &title) {
+            QList<int> positions;
+            const int count = qMin(m_cardWidgets.size(), m_modList.mods.size());
+            for (int i = 0; i < count; ++i)
+            {
+                if (i < visible.size() && visible.at(i)
+                    && m_modList.mods.at(i).enabled == enabled)
+                {
+                    positions.append(i);
+                }
+            }
+            if (positions.isEmpty())
+                return;
+            QWidget *header = createGroupHeader(groupKey, title, positions.size());
+            m_cardGridLayout->addWidget(header, row++, 0);
+            m_groupHeaderWidgets.append(header);
+            if (m_collapsedGroups.contains(groupKey))
+                return;
+            for (int index : positions)
+                addCard(index);
+        };
+
+        addGroup(true, QStringLiteral("enabled"), tr("已启用"));
+        addGroup(false, QStringLiteral("disabled"), tr("已禁用"));
     }
-    QAction *clearAction = categoryMenu->addAction(tr("清除分类"));
-    clearAction->setEnabled(!currentCat.isEmpty());
-    connect(clearAction, &QAction::triggered, this,
-        [this, filePath]() {
-            m_categoryManager->assignCategory(filePath, QString());
-        });
-    categoryMenu->addSeparator();
-    QAction *newCatAction = categoryMenu->addAction(tr("新建分类…"));
-    connect(newCatAction, &QAction::triggered, this,
-        [this, filePath]() {
-            FavoriteFolderDialog dialog(FavoriteFolderDialog::CreateMode, this);
-            dialog.setWindowTitle(tr("新建分类"));
-            dialog.setPresets(LocalCategoryManager::suggestedNames(m_categoryManager->resourceType()));
-            if (dialog.exec() != QDialog::Accepted)
-                return;
-            const QString name = dialog.folderName();
-            if (name.isEmpty())
-                return;
-            const QString newId = m_categoryManager->addCategory(name);
-            m_categoryManager->assignCategory(filePath, newId);
-        });
+    else
+    {
+        for (int i = 0; i < m_cardWidgets.size() && i < visible.size(); ++i)
+        {
+            if (visible.at(i))
+                addCard(i);
+        }
+    }
+
+    // 底部的弹簧吸收多余高度；否则少量卡片时每一行都会被撑高，上下间距会变得很大
+    m_cardGridLayout->addItem(
+        new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding), row, 0);
 }

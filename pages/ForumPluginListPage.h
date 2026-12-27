@@ -13,6 +13,7 @@
 #pragma once
 
 #include <QHash>
+#include <QStringList>
 #include <QWidget>
 
 #include "utils/ForumContentService.h"
@@ -24,6 +25,8 @@ class QVBoxLayout;
 class QHBoxLayout;
 class QPushButton;
 class QComboBox;
+class SearchSuggestPopup;
+class QTimer;
 
 class ForumPluginListPage : public QWidget
 {
@@ -59,12 +62,21 @@ private:
     void updatePager();
     /** 插件是否已经装在本地（按清单 id 判断） */
     bool isPluginInstalled(const ForumPluginInfo &plugin) const;
+    /** 按回车 / 点搜索 / 点联想词：应用关键字并记一条历史搜索 */
+    void onSearchCommitted();
+    /** 搜索框联想词：点到空框看历史 / 猜你想搜，输入后看候选 */
+    void setupSearchSuggestions();
+    void refreshSearchSuggestions();
+    void rememberSearchKeyword(const QString &keyword);
 
     QScrollArea *m_scroll = nullptr;
     QWidget *m_listHost = nullptr;
     QVBoxLayout *m_listLayout = nullptr;
     QLabel *m_statusLabel = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
+    QStringList m_recentSearches;
     QComboBox *m_sortCombo = nullptr;
     QPushButton *m_filterBtn = nullptr;
     QWidget *m_paginationBar = nullptr;

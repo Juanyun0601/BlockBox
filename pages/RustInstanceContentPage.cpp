@@ -211,7 +211,7 @@ RustInstanceContentPage::RustInstanceContentPage(Kind kind, QWidget *parent)
 {
     QVBoxLayout *outer = new QVBoxLayout(this);
     outer->setContentsMargins(20, 10, 20, 10);
-    outer->setSpacing(10);
+    outer->setSpacing(0);
 
     // ── 顶部筛选卡（和 Java 版实例资源页同一套控件）──
     QWidget *filterCard = new QWidget(this);
@@ -748,7 +748,7 @@ void RustInstanceContentPage::rebuildCards()
     m_cardContainer = new QWidget();
     if (m_viewMode == ContentViewSwitch::List) {
         QGridLayout *grid = new QGridLayout(m_cardContainer);
-        grid->setContentsMargins(14, 0, 14, 0);
+        grid->setContentsMargins(14, 6, 14, 0);
         grid->setSpacing(8);
         int row = 0;
         for (const Entry &entry : visible) {
@@ -760,7 +760,7 @@ void RustInstanceContentPage::rebuildCards()
         grid->setRowStretch(row, 1);
     } else {
         MasonryLayout *flow = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        flow->setContentsMargins(14, 0, 14, 0);
+        flow->setContentsMargins(14, 6, 14, 0);
         for (const Entry &entry : visible) {
             QWidget *card = buildMasonryCard(entry);
             m_cardWidgets.append(card);

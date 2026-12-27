@@ -109,6 +109,15 @@ public:
     /** 供悬浮编辑条显示“左栏 · 首页”“首页 · 资源下载 · 模组”这样的当前上下文 */
     QString selectionLabel() const;
 
+    // ── 隐藏/显示（只针对界面编辑里可编辑的项目，顺序位置保留）──
+    QStringList hiddenItems(const QString &scopeKey) const;
+    bool isItemHidden(const QString &scopeKey, const QString &id) const;
+    void setItemHidden(const QString &scopeKey, const QString &id, bool hidden);
+    /** 当前选中的项目是否支持隐藏（子导航的分组标题不支持） */
+    bool canToggleSelectedHidden() const;
+    bool isSelectedHidden() const;
+    void setSelectedHidden(bool hidden);
+
     // ── 展示元数据（标题 / 说明 / 图标 / 卡片配色）──
     Meta metaFor(const QString &id) const;
     /** 首页小按钮所在大卡片的标题：资源下载 / 常用网站 */
@@ -134,6 +143,9 @@ private:
                            const QStringList &visibleOrder);
     bool canMoveSidebarItem(const QString &id, int delta) const;
     bool canMoveMoreItem(const QString &id, int delta) const;
+    /** 当前选中项对应的隐藏列表 key；不支持隐藏时返回空 */
+    QString selectedHiddenScopeKey() const;
+    static QString layoutScopeForHiddenKey(const QString &scopeKey);
 
     bool m_editMode = false;
     QString m_selectionKind;

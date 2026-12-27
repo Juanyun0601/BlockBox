@@ -169,7 +169,7 @@ void InstanceFilePage::initUI()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(20, 10, 20, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setSpacing(0);
 
     // 顶部筛选卡：行1=搜索+视图切换+分类，行2=状态/时间/大小/排序（顶部最多两行）
     QWidget *filterCard = new QWidget(this);
@@ -289,13 +289,13 @@ void InstanceFilePage::initUI()
     if (m_viewMode == ContentViewSwitch::List)
     {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     }
     else
     {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
     m_scrollArea->setWidget(m_cardContainer);
     mainLayout->addWidget(m_scrollArea, 1);
@@ -1040,13 +1040,13 @@ void InstanceFilePage::rebuildCards()
     if (m_viewMode == ContentViewSwitch::List)
     {
         m_cardGridLayout = new QGridLayout(m_cardContainer);
-        m_cardGridLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardGridLayout->setContentsMargins(14, 6, 14, 0);
         m_cardGridLayout->setSpacing(8);
     }
     else
     {
         m_cardFlowLayout = new MasonryLayout(m_cardContainer, 0, 10, 10);
-        m_cardFlowLayout->setContentsMargins(14, 0, 14, 0);
+        m_cardFlowLayout->setContentsMargins(14, 6, 14, 0);
     }
 
     // 重新走分批创建，避免资源多时一次性重建卡顿

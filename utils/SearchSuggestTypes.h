@@ -15,6 +15,11 @@ struct SearchSuggestEntry
     QString text;      ///< 选中后填入搜索框的文本
     QString display;   ///< 列表里显示的主文本（空表示与 text 相同）
     QString hint;      ///< 右侧小字提示：最近搜索 / 当前列表 / 英文项目名…
+    /**
+     * 分组标题：非空时弹窗会在这一条前面插一条小标题（如「历史搜索」「猜你想搜」）。
+     * 空字符串表示不分组；分组只影响显示，不影响键盘选择。
+     */
+    QString section;
 };
 
 #endif // SEARCHSUGGESTTYPES_H

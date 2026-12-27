@@ -9,6 +9,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMutex>
 #include <QNetworkReply>
 #include <QObject>
 #include <QString>
@@ -271,6 +272,17 @@ public:
      * @return 权限级别（0-2）
      */
     int permissionMode() const { return m_permissionMode; }
+
+    // --- 当前实例上下文 ---
+    /**
+     * @brief 设置当前选择的实例上下文（供 get_current_instance 工具读取）
+     * @param path    实例路径（versions/{ver} 目录或 .minecraft 根目录）
+     * @param version 实例游戏版本
+     * @param loader  实例加载器名称（原版可传空）
+     *
+     * 由 AI 助手页面在切换当前实例时同步；线程安全，可在工具执行线程读取。
+     */
+    void setInstanceContext(const QString &path, const QString &version, const QString &loader);
 
 
     // --- 提示词优化 ---
@@ -658,6 +670,8 @@ private:
     QJsonObject currentDispatchedToolCall() const;
     /// 列出本机所有实例目录及子实例
     QString executeListInstances();
+    /// 当前选择的实例信息（名称/路径/版本/加载器）
+    QString executeGetCurrentInstance();
     /// 检查加载器兼容性（参数：loader, installed_loaders 数组）
     QString executeCheckLoaderCompatibility(const QJsonObject &args);
     /// 获取 Mojang 官方版本清单
@@ -760,6 +774,41 @@ private:
      * 插件被停用或未声明 ai:tool 权限时返回带 ERROR 前缀的错误说明。
      */
     QString executePluginAiTool(const QString& toolName, const QJsonObject& args);
+
+    // --- 内置模组编写工具（Fabric / Forge / NeoForge，不用装插件） ---
+    /**
+     * @brief 执行启动器内置的模组编写工具（在子线程中同步阻塞执行）
+     * @param toolName 工具名，fabric_mod_* / forge_mod_* / neoforge_mod_*（init / guide / read / write / build / install）
+     * @param args     工具参数 JSON 对象
+     * @return 脚本输出（失败时返回以“错误：”开头的说明）
+     *
+     * 从 :/resources/ai_fabric_mod/ 解包运行脚本到临时目录，用 PowerShell 执行，
+     * 再把参数文件、当前实例、工作区限制、加载器类型通过环境变量传给脚本。
+     * 目前仅在 Windows 上可用；其他平台返回明确的错误说明。
+     */
+    QString executeModTool(const QString& toolName, const QJsonObject& args);
+
+    // --- 内置方块盒子插件编写工具（不用装插件） ---
+    /**
+     * @brief 执行启动器内置的方块盒子插件编写工具（在子线程中同步阻塞执行）
+     * @param toolName 工具名，bb_plugin_guide / init / read / write / check / build / install
+     * @param args     工具参数 JSON 对象
+     * @return 脚本输出或安装结果（失败时返回以“错误：”开头的说明）
+     *
+     * 前 6 个工具从 :/resources/ai_blockbox_plugin/ 解包运行脚本到临时目录，用 PowerShell 执行；
+     * install 走 C++ 直接导入插件包，并在主线程弹出与手动导入相同的信任确认。
+     * 目前仅在 Windows 上可用；其他平台返回明确的错误说明。
+     */
+    QString executeBlockBoxPluginTool(const QString& toolName, const QJsonObject& args);
+
+    /**
+     * @brief 把构建好的 .BlockBox 导入启动器（bb_plugin_install）
+     * @param args 支持 dir（工程目录）和 package（.BlockBox 路径）
+     * @return 安装结果或用户拒绝 / 失败说明
+     *
+     * 会先弹出信任确认；同 id 的旧插件会被新包替换。不会关闭启动器。
+     */
+    QString executeBlockBoxPluginInstall(const QJsonObject& args);
 
     // --- 资源 API 同步化封装（子线程 QEventLoop 阻塞等待信号，超时 15s 兜底） ---
     /// 同步搜索 CurseForge；apiKey 缺失时 error 置为 "CURSEFORGE_API_KEY_MISSING"
@@ -970,6 +1019,10 @@ private:
 
     // --- 工作区限制 ---
     WorkspaceRestriction m_workspaceRestriction; ///< 工作区限制配置
+    mutable QMutex m_instanceContextMutex;       ///< 保护当前实例上下文的跨线程读取
+    QString m_currentInstancePath;               ///< 当前选择实例的路径
+    QString m_currentInstanceVersion;            ///< 当前选择实例的游戏版本
+    QString m_currentInstanceLoader;             ///< 当前选择实例的加载器
 
     // --- 系统提示词缓存 ---
     QHash<AssistantMode, QString> m_systemPromptCache; ///< 按模式缓存的系统提示词

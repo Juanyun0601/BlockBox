@@ -142,6 +142,7 @@
 #include "utils/ForumImageStore.h"
 #include "components/CreatePluginDialog.h"
 #include "utils/plugin/PluginManager.h"
+#include "utils/plugin/PluginMixinRuntime.h"
 #include "utils/plugin/PluginSafetyGuard.h"
 #include "components/FavoriteFolderDialog.h"
 #include "components/ContentCartDialog.h"
@@ -628,11 +629,78 @@ void MainWindow::setupSystemTray()
     connect(m_systemTray, &SystemTray::openSettingsRequested, this, &MainWindow::openSettingsFromTray);
     connect(m_systemTray, &SystemTray::quitRequested, this, &MainWindow::quitFromTray);
 
+    // 快捷菜单里的常用入口：先把窗口叫回来，再走原来的页面入口，
+    // 这样侧边栏、顶栏标题和页面初始化的状态都跟从前门点进来一致。
+    connect(m_systemTray, &SystemTray::launchGameRequested, this, [this]() {
+        showFromTray();
+        onLaunchGameClicked();
+    });
+    connect(m_systemTray, &SystemTray::openInstanceManagerRequested, this, [this]() {
+        showFromTray();
+        onInstanceSelectClicked();
+    });
+    connect(m_systemTray, &SystemTray::openResourcesRequested, this, [this]() {
+        showFromTray();
+        setSideBarVisible(true);
+        m_topBar->setAccountCardVisible(true);
+        m_topBar->setWindowControlCardVisible(true);
+        m_sideBar->setSelectedIndex(1);
+        onParentNavClicked(1);
+    });
+    connect(m_systemTray, &SystemTray::openTaskListRequested, this, [this]() {
+        showFromTray();
+        onShowTaskListPageRequested();
+    });
+    connect(m_systemTray, &SystemTray::openAiRequested, this, [this]() {
+        showFromTray();
+        setSideBarVisible(true);
+        m_topBar->setAccountCardVisible(true);
+        m_topBar->setWindowControlCardVisible(true);
+        m_sideBar->setSelectedIndex(3);
+        onParentNavClicked(3);
+    });
+    connect(m_systemTray, &SystemTray::openMemoryOptimizeRequested, this, [this]() {
+        showFromTray();
+        showMemoryOptimizePage();
+    });
+    connect(m_systemTray, &SystemTray::checkUpdatesRequested, this, [this]() {
+        showFromTray();
+        UpdateChecker::instance()->checkForUpdates(this, false);
+    });
+
     // 托盘菜单是系统级菜单，不会收到 QWidget 的 LanguageChange，语言切换后单独刷一次文案
     connect(LanguageManager::instance(), &LanguageManager::languageChanged,
             m_systemTray, &SystemTray::retranslateUi);
+    // 托盘里的「当前实例 / 版本」是主窗口组织好的句子，语言切换后也要跟着重算
+    connect(LanguageManager::instance(), &LanguageManager::languageChanged,
+            this, [this]() { refreshTrayInfo(); });
 
+    refreshTrayInfo();
     m_systemTray->show();
+}
+
+void MainWindow::refreshTrayInfo()
+{
+    if (!m_systemTray)
+        return;
+
+    m_systemTray->setEditionLabel(GameEditionInfo::name(m_edition));
+
+    QString hint;
+    switch (m_edition) {
+    case GameEdition::Java:
+        hint = m_currentInstancePath.isEmpty()
+                   ? tr("还没有选择实例，点击这里去挑选")
+                   : tr("当前实例：%1").arg(instanceDisplayName(m_currentInstancePath));
+        break;
+    case GameEdition::Bedrock:
+        hint = tr("启动当前基岩版实例");
+        break;
+    case GameEdition::Rust:
+        hint = tr("启动当前 Rust 版实例");
+        break;
+    }
+    m_systemTray->setLaunchHint(hint);
 }
 
 void MainWindow::showFromTray()
@@ -870,7 +938,8 @@ void MainWindow::setupLinkRouter()
         if (type == ContentType::Mod)
             showModDetailPage(info, m_currentInstanceVersion, m_currentInstanceLoader);
         else
-            showContentDetailPage(info, type);
+            // 通过链接直接打开资源详情：保留侧边栏但不展开子导航
+            showContentDetailPage(info, type, QString(), QString(), true);
     };
     handlers.handleHorizonDownload = [this](const QUrl &url, const QString &fileName,
                                             const QUrl &pageUrl, const QString &kindKey) {
@@ -1138,13 +1207,24 @@ void MainWindow::initUI()
     // 子导航顶部搜索框：200ms 防抖后过滤当前页面主内容区
     connect(m_subNavPanel, &SubNavPanel::searchQueryChanged, this, &MainWindow::onSubNavSearchQueryChanged);
     // 页面切换后：把当前查询重新应用到新页面（新页实现 applyPageFilter 时生效）
-    connect(m_stackedWidget, &QStackedWidget::currentChanged, this, [this](int)
+    connect(m_stackedWidget, &QStackedWidget::currentChanged, this, [this](int index)
     {
         // 手机端：新页面的内容滚动区统一支持手指拖动滚动（懒加载页在切换时补挂）
-        if (m_stackedWidget->currentWidget())
-            TouchScroll::enablePageDragScroll(m_stackedWidget->currentWidget());
+        QWidget *currentPage = m_stackedWidget->currentWidget();
+        if (currentPage)
+            TouchScroll::enablePageDragScroll(currentPage);
         if (m_subNavPanel)
             onSubNavSearchQueryChanged(m_subNavPanel->searchQuery());
+
+        // 插件 Mixin：页面切换完成后广播，脚本可在这里给懒加载的页面补界面
+        if (currentPage) {
+            QVariantMap pageCtx;
+            pageCtx.insert(QStringLiteral("index"), index);
+            pageCtx.insert(QStringLiteral("pageName"), currentPage->objectName());
+            pageCtx.insert(QStringLiteral("className"),
+                           QString::fromLatin1(currentPage->metaObject()->className()));
+            PluginMixinRuntime::instance()->publish(QStringLiteral("ui.page.shown"), pageCtx);
+        }
     });
 
     // 气泡展开时主内容区左侧留出空隙，收起时恢复
@@ -2490,6 +2570,9 @@ void MainWindow::applyInstanceContext(const QString &instancePath)
                                          m_currentInstanceVersion,
                                          m_currentInstanceLoader);
     }
+
+    // 托盘快捷菜单里「启动游戏」下面那行提示跟着当前实例走
+    refreshTrayInfo();
 }
 
 QString MainWindow::findFirstVersionInGameRoot(const QString &gameRootPath) const
@@ -4262,6 +4345,25 @@ bool MainWindow::startInstanceLaunch(const QString &instancePath, const QStringL
         return false;
     }
 
+    // 插件 Mixin：启动前钩子，可追加/修改游戏参数，也可以取消本次启动
+    QStringList launchGameArgs = extraGameArgs;
+    if (PluginMixinRuntime::instance()->hasHandlers(QStringLiteral("launch.before"))) {
+        QVariantMap launchCtx;
+        launchCtx.insert(QStringLiteral("instancePath"), instancePath);
+        launchCtx.insert(QStringLiteral("extraGameArgs"), launchGameArgs);
+        launchCtx = PluginMixinRuntime::instance()->call(QStringLiteral("launch.before"),
+                                                         launchCtx);
+        if (PluginMixinRuntime::isCancelled(launchCtx)) {
+            const QString reason = PluginMixinRuntime::cancelReason(launchCtx);
+            if (!reason.isEmpty())
+                NotificationManager::showInfo(this,
+                    tr("插件取消了本次启动：%1").arg(reason));
+            return false;
+        }
+        launchGameArgs = PluginMixinRuntime::listFromVariant(
+            launchCtx.value(QStringLiteral("extraGameArgs")));
+    }
+
 #ifdef Q_OS_ANDROID
     // 安卓：整页启动界面与触屏键位/悬浮图标都按单游戏设计，保持一次只启动一个
     if (GameLauncher::anySessionBusy()) {
@@ -4336,8 +4438,8 @@ bool MainWindow::startInstanceLaunch(const QString &instancePath, const QStringL
     config.javaPath = settings->getJavaPath();
     config.maxMemory = SettingsManager::DEFAULT_MAX_MEMORY_MB;
     config.minMemory = SettingsManager::DEFAULT_MIN_MEMORY_MB;
-    if (!extraGameArgs.isEmpty())
-        config.gameArgs = extraGameArgs;
+    if (!launchGameArgs.isEmpty())
+        config.gameArgs = launchGameArgs;
 
     const QString instanceName = instanceDisplayName(instancePath);
 
@@ -5814,6 +5916,9 @@ void MainWindow::applyEdition(GameEdition edition, bool navigate)
         setSideBarVisible(true);
         onParentNavClicked(0);
     }
+
+    // 托盘快捷菜单顶部版本名与启动提示跟着版本切换
+    refreshTrayInfo();
 }
 
 namespace {
@@ -7190,7 +7295,8 @@ void MainWindow::showRustContentDetailPage(const ModInfo &info, ContentType type
 }
 
 void MainWindow::showContentDetailPage(const ModInfo &info, ContentType type,
-                                       const QString &filterGameVersion, const QString &filterLoader)
+                                       const QString &filterGameVersion, const QString &filterLoader,
+                                       bool hideSubNav)
 {
     ContentTypeConfig config = ContentTypeConfig::getConfig(type);
 
@@ -7205,11 +7311,21 @@ void MainWindow::showContentDetailPage(const ModInfo &info, ContentType type,
     m_stackedWidget->addWidget(m_contentDetailPage);
     m_stackedWidget->setCurrentWidget(m_contentDetailPage);
 
-    // 从搜索页等入口进入详情页时补回资源子导航；若已展开收藏夹等其他分组则原样保留
-    if (m_subNavPanel->currentParentIndex() < 0)
-        restoreSideBarWithSubNav(1, resourcesChildIndexForContentType(type));
-    else
+    if (hideSubNav)
+    {
+        // 通过链接直接打开详情页：保持侧边栏可见，但不展开子导航栏
         setSideBarVisible(true);
+        m_subNavPanel->hidePanel();
+    }
+    else if (m_subNavPanel->currentParentIndex() < 0)
+    {
+        // 从搜索页等入口进入详情页时补回资源子导航；若已展开收藏夹等其他分组则原样保留
+        restoreSideBarWithSubNav(1, resourcesChildIndexForContentType(type));
+    }
+    else
+    {
+        setSideBarVisible(true);
+    }
     m_topBar->setTitle(tr("资源>%1>%2").arg(config.displayName, info.name));
 
     m_contentDetailPage->setModInfo(info);
@@ -7245,12 +7361,13 @@ void MainWindow::showContentDetailPage(const ModInfo &info, ContentType type,
         showContentDownloadPage(type);
     });
 
-    connect(m_contentDetailPage, &ContentDetailPage::contentClicked, this, [this, type](const ModInfo &modInfo)
+    connect(m_contentDetailPage, &ContentDetailPage::contentClicked, this, [this, type, hideSubNav](const ModInfo &modInfo)
     {
-        // 详情页内继续跳转其他资源时，沿用当前的实例筛选
+        // 详情页内继续跳转其他资源时，沿用当前的实例筛选与子导航显示状态
         showContentDetailPage(modInfo, type,
                               m_contentDetailPage ? m_contentDetailPage->instanceGameVersion() : QString(),
-                              m_contentDetailPage ? m_contentDetailPage->instanceLoaderType() : QString());
+                              m_contentDetailPage ? m_contentDetailPage->instanceLoaderType() : QString(),
+                              hideSubNav);
     });
 
     // 问问AI：跳转 AI 助手并引用当前网络资源
@@ -8572,7 +8689,7 @@ void MainWindow::onClipboardLinkDetected(const ClipboardLinkInfo &info)
         }
         else
         {
-            showContentDetailPage(modInfo, info.contentType);
+            showContentDetailPage(modInfo, info.contentType, QString(), QString(), true);
         }
     }
     else

@@ -35,10 +35,26 @@ public class BlockBoxActivity extends QtActivity {
         // 我们的 Activity 是 QtActivity，不会走 SDLActivity.onCreate，只能手动补：
         // setupJNI（nativeSetupJNI 注册全部 JNI 绑定）+ initialize（静态状态复位）+ setContext(this)。
         try {
+            // 先把 SDL3 在本进程的 ART 命名空间里加载上：不加载的话 SDL.setupJNI()
+            // 里的 nativeSetupJNI() 找不到实现会抛 UnsatisfiedLinkError，后面的
+            // initialize()/setContext() 就全被跳过，SDLActivity.getContext() 变成 null。
+            try {
+                System.loadLibrary("SDL3");
+            } catch (Throwable t) {
+                android.util.Log.w("BlockBox", "SDL3 loadLibrary failed", t);
+            }
             Class<?> sdl = Class.forName("org.libsdl.app.SDL");
-            sdl.getMethod("setupJNI").invoke(null);
-            sdl.getMethod("initialize").invoke(null);
-            sdl.getMethod("setContext", android.app.Activity.class).invoke(null, this);
+            try { sdl.getMethod("setupJNI").invoke(null); } catch (Throwable t) {
+                android.util.Log.w("BlockBox", "SDL setupJNI failed", t);
+            }
+            try { sdl.getMethod("initialize").invoke(null); } catch (Throwable t) {
+                android.util.Log.w("BlockBox", "SDL initialize failed", t);
+            }
+            try {
+                sdl.getMethod("setContext", android.app.Activity.class).invoke(null, this);
+            } catch (Throwable t) {
+                android.util.Log.w("BlockBox", "SDL setContext failed", t);
+            }
         } catch (Throwable t) {
             android.util.Log.w("BlockBox", "SDL java init failed", t);
         }
@@ -168,6 +184,44 @@ public class BlockBoxActivity extends QtActivity {
         });
     }
 
+    /**
+     * 分进程：拉起 :game 进程里的 GameActivity（SDLActivity 子类）跑游戏。
+     * 参数（jvm 路径 / JVM 选项文件 / 主类 / 游戏参数文件 / 环境变量文件 / 退出标记）
+     * 都走 Intent extra 传过去。
+     */
+    public void startGameProcess(String jvmPath, String argsPath, String mainClass,
+            String appArgsPath, String envPath, String exitFile) {
+        Intent i = new Intent(this, GameActivity.class);
+        i.putExtra("bb.jvmPath", jvmPath);
+        i.putExtra("bb.argsPath", argsPath);
+        i.putExtra("bb.mainClass", mainClass);
+        i.putExtra("bb.appArgsPath", appArgsPath);
+        i.putExtra("bb.envPath", envPath);
+        i.putExtra("bb.exitFile", exitFile);
+        startActivity(i);
+    }
+
+    /** :game 进程是否还在（启动器用它判断游戏是否已退出）。 */
+    public boolean isGameProcessRunning() {
+        android.app.ActivityManager am =
+                (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        if (am == null) {
+            return false;
+        }
+        java.util.List<android.app.ActivityManager.RunningAppProcessInfo> ps =
+                am.getRunningAppProcesses();
+        if (ps == null) {
+            return false;
+        }
+        final String gameName = getPackageName() + ":game";
+        for (android.app.ActivityManager.RunningAppProcessInfo p : ps) {
+            if (gameName.equals(p.processName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public void onBackPressed() {
         // 内嵌登录窗口开着时，返回键先关它（网页能后退就后退），别把整个启动器退了
@@ -175,6 +229,26 @@ public class BlockBoxActivity extends QtActivity {
             return;
         }
         super.onBackPressed();
+    }
+
+    /**
+     * SDL3 的安卓消息框由 Java 侧 SDLActivity.messageboxShowMessageBox 实现（实例方法）。
+     * 我们没继承 SDLActivity，这里补一个同名同签名的方法：把标题/内容记到文件里方便排查，
+     * 直接返回 -1（相当于用户关掉对话框）。
+     */
+    public int messageboxShowMessageBox(
+            final int flags, final String title, final String message,
+            final int[] buttonFlags, final int[] buttonIds,
+            final String[] buttonTexts, final int[] colors) {
+        try {
+            java.io.File f = new java.io.File(
+                    "/sdcard/Android/data/com.blockbox.launcher/files/blockbox_messagebox.txt");
+            java.io.FileWriter w = new java.io.FileWriter(f, true);
+            w.write("flags=" + flags + "\ntitle=" + title + "\nmessage=" + message + "\n----\n");
+            w.close();
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 }
 

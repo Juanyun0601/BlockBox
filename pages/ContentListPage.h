@@ -9,12 +9,13 @@
 #include <QGridLayout>
 #include <QPushButton>
 #include <QLabel>
+#include <QSet>
 #include <QString>
+#include <QVector>
 #include "../utils/content/ContentData.h"
 #include "../components/ContentViewSwitch.h"
 
 class BlurLoadingOverlay;
-class LocalCategoryManager;
 class MasonryLayout;
 
 class ContentListPage : public QWidget
@@ -43,10 +44,7 @@ private slots:
     void onTimeFilterChanged(int index);
     void onSizeFilterChanged(int index);
     void onSortChanged(int index);
-    void onCategoryFilterChanged(int index);
-    void onCategoryManageClicked();
-    void onCategoriesChanged();
-    void onAssignmentsChanged();
+    void onGroupModeChanged(int index);
     void onToggleMod(const ModInfo &info);
     void onDeleteMod(const ModInfo &info);
     void onContentContextMenu(const QPoint &pos);
@@ -66,12 +64,10 @@ private:
     void sortFileList();
     /** 视图偏好持久化键（按内容类型隔离） */
     QString viewPrefKey() const;
-    /** 重新填充分类筛选下拉框（保留当前选中） */
-    void reloadCategoryCombo();
-    /** 刷新卡片上的分类标签（分配变化/重命名后调用） */
-    void refreshCardCategoryChips();
-    /** 在右键菜单追加"设置分类"子菜单（fileName 为资源目录内文件名/目录名） */
-    void appendCategoryMenu(QMenu *menu, const QString &fileName, const QString &filePath);
+    /** 状态分组标题与列表重排 */
+    QWidget *createGroupHeader(const QString &groupKey, const QString &title, int count);
+    void clearGroupHeaders();
+    void layoutGroupedCards(const QVector<bool> &visible);
     /** 列表式卡片（自 onScanFinished 内联构建抽取） */
     QWidget *createListCard(const ModInfo &info);
     /** 瀑布流卡片（复用 MasonryContentCard 组件） */
@@ -83,6 +79,7 @@ private:
     bool eventFilter(QObject *obj, QEvent *event) override;
 
     enum FilterMode { FilterAll = 0, FilterEnabled = 1, FilterDisabled = 2 };
+    enum GroupMode { GroupNone = 0, GroupEnabled = 1 };
 
     // Content type
     ContentType m_contentType;
@@ -97,11 +94,10 @@ private:
     QComboBox *m_timeCombo;
     QComboBox *m_sizeCombo;
     QComboBox *m_sortCombo;
-    // 本地资源分类筛选（按实例、按内容类型独立）
-    LocalCategoryManager *m_categoryManager;
-    QComboBox *m_categoryCombo;
-    QPushButton *m_categoryManageBtn;
-    QString m_currentCategoryId;      // 空 = 全部；特殊哨兵值 = 未分类
+    QComboBox *m_groupCombo = nullptr;
+    int m_groupMode = GroupEnabled;
+    QSet<QString> m_collapsedGroups;
+    QList<QWidget *> m_groupHeaderWidgets;
     QPushButton *m_refreshBtn;
     QLabel *m_statsLabel;
     QScrollArea *m_scrollArea;

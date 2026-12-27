@@ -210,17 +210,6 @@ QWidget#accountCard:hover {
 
 /* 顶栏版本切换卡片 �?玻璃�?+ 版本色边框（Java 翠绿 / 基岩青） */
 /* 椤舵爮璁哄潧蹇嵎鍗★紙绯荤粺娑堟伅 / 鑱婂ぉ锛?*/
-QWidget#forumQuickCard {
-    background-color: @BG_GLASS@;
-    border: 1px solid @BORDER_LIGHT@;
-    border-radius: 12px;
-}
-
-QWidget#forumQuickCard:hover {
-    background-color: @BG_HOVER@;
-    border-color: @BORDER_STRONG@;
-}
-
 /* 纯图标按钮：无文字，内边距归零让 18px 图标居中 */
 QPushButton#forumNotifyButton,
 QPushButton#forumChatButton {
@@ -1368,7 +1357,8 @@ QComboBox#accountActionCombo,
 QComboBox#pluginSettingCombo,
 QComboBox#multiplayerCoreCombo,
 QComboBox#forumSourceCombo,
-QComboBox#projectionPreviewCombo {
+QComboBox#projectionPreviewCombo,
+QComboBox#instanceGroupCombo {
     padding: 4px 22px 4px 9px;
     font-size: 12px;
 }
@@ -3388,6 +3378,7 @@ QPushButton#aiChatNewConvBtn {
     font-size: 12px;
     font-weight: 600;
     padding: 0 12px;
+    margin: 0 12px;
     min-height: 40px;
 }
 
@@ -3558,41 +3549,11 @@ QFrame#aiChatUserBubble QLabel#msgContent {
     font-size: 14px;
 }
 
+/* AI 回答不套气泡，文字直接显示在页面背景上（正文通过描边保证可读性） */
 QFrame#aiChatAiBubble {
-    background-color: @BG_CARD@;
-    border: 1px solid @BORDER@;
-    border-radius: 16px;
-}
-
-QWidget#aiChatAiHeader {
-    background: transparent;
-}
-
-QLabel#aiChatAiAvatar {
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 @PRIMARY_GRAD1@, stop:1 @PRIMARY@);
-    color: @TEXT_ON_PRIMARY@;
+    background-color: transparent;
     border: none;
-    border-radius: 8px;
-    font-size: 10px;
-    font-weight: 700;
-}
-
-QLabel#aiChatAiName {
-    color: @TEXT_PRIMARY@;
-    background: transparent;
-    font-size: 12px;
-    font-weight: 700;
-}
-
-QLabel#aiChatAiTag {
-    color: @ACCENT_TEXT@;
-    background-color: @PRIMARY_RGBA_15@;
-    border: 1px solid @PRIMARY_RGBA_38@;
-    border-radius: 8px;
-    padding: 1px 7px;
-    font-size: 10px;
-    font-weight: 600;
+    border-radius: 0;
 }
 
 QFrame#aiChatAiBubble QLabel#msgContent {
@@ -8279,6 +8240,47 @@ QPushButton#instanceFolderNavBtn:checked {
     font-weight: 600;
 }
 
+/* 实例列表分组标题：折叠箭头 + 分组名 + 数量胶囊 */
+QPushButton#instanceGroupHeaderBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 10px;
+    padding: 0px;
+    text-align: left;
+    color: @TEXT_PRIMARY@;
+}
+
+QPushButton#instanceGroupHeaderBtn:hover {
+    background-color: @BG_HOVER@;
+}
+
+QPushButton#instanceGroupHeaderBtn:pressed {
+    background-color: @BG_PRESSED@;
+}
+
+QLabel#instanceGroupHeaderTitle {
+    background-color: transparent;
+    border: none;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#instanceGroupHeaderCount {
+    background-color: @BG_MUTED@;
+    border: 1px solid @BORDER_LIGHT@;
+    border-radius: 9px;
+    color: @TEXT_SECONDARY@;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0px 6px;
+}
+
+QFrame#instanceGroupHeaderLine {
+    background-color: @BORDER_LIGHT@;
+    border: none;
+}
+
 /* 实例管理页：升级 / 复制 / 备份时的顶部任务条 */
 QWidget#instanceTaskBanner {
     background-color: @PRIMARY_BG@;
@@ -12437,6 +12439,23 @@ QWidget#agentStepsContainer {
     border: 1px solid @PRIMARY_RGBA_20@;
     border-left: 3px solid @PRIMARY@;
     border-radius: 12px;
+}
+
+QPushButton#agentStepsSummaryRow {
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+}
+
+QPushButton#agentStepsSummaryRow:hover {
+    background-color: @BG_HOVER@;
+}
+
+QLabel#agentStepsSummaryLabel {
+    font-size: 12px;
+    font-weight: 600;
+    color: @TEXT_PRIMARY@;
+    background-color: transparent;
 }
 
 /* 工具/搜索过程行：一轮一行纯文字样式 */
@@ -20318,4 +20337,25 @@ QPushButton#homeCardEditHandle {
 
 QPushButton#homeCardEditHandle:hover {
     background-color: @PRIMARY_HOVER@;
+}
+
+/* 界面编辑中「已隐藏」的项目：编辑态仍显示，用虚线边框和弱化文字提示可重新显示 */
+QPushButton#parentNavButton[editHidden="true"],
+QPushButton#topBarBackBtn[editHidden="true"],
+QPushButton#topBarScrollToTopBtn[editHidden="true"],
+QPushButton#topBarRefreshBtn[editHidden="true"],
+QPushButton#topBarScanBtn[editHidden="true"],
+QPushButton#quickLinkCard[editHidden="true"],
+QPushButton#websiteCard[editHidden="true"],
+QPushButton#subNavButton[editHidden="true"] {
+    border: 1px dashed @TEXT_TERTIARY@;
+}
+
+QWidget#resourcesCard[editHidden="true"],
+QWidget#homeCard[editHidden="true"] {
+    border: 1px dashed @TEXT_TERTIARY@;
+}
+
+QLabel#parentNavTextLabel[sidebarHidden="true"] {
+    color: @TEXT_TERTIARY@;
 }

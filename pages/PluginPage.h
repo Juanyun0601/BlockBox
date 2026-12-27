@@ -180,6 +180,8 @@ private:
     QLabel *m_detailAiTools;
     /** 「更多」页入口提示（manifest.ui.moreEntries） */
     QLabel *m_detailMoreEntries = nullptr;
+    /** Mixin 脚本提示（manifest.mixins / JS entry） */
+    QLabel *m_detailMixins = nullptr;
     QLabel *m_detailWarn;
     QPushButton *m_enableBtn;
     QPushButton *m_settingsBtn;

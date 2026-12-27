@@ -18,6 +18,7 @@
 #pragma once
 
 #include <QList>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
@@ -32,6 +33,8 @@ class QLineEdit;
 class QScrollArea;
 class QVBoxLayout;
 class QPushButton;
+class SearchSuggestPopup;
+class QTimer;
 
 class ForumSchematicListPage : public QWidget
 {
@@ -138,6 +141,12 @@ private:
     void updateFilterButton();
     /** 当前页筛选结果为空时是否仍显示分页（便于翻页继续找） */
     void updatePager();
+    /** 按回车 / 点搜索 / 点联想词：应用关键字、记历史并重新拉取 */
+    void onSearchCommitted();
+    /** 搜索框联想词：点到空框看历史 / 猜你想搜，输入后看候选 */
+    void setupSearchSuggestions();
+    void refreshSearchSuggestions();
+    void rememberSearchKeyword(const QString &keyword);
 
     bool sourceIncludesBlockBox() const;
     bool sourceIncludesShimu() const;
@@ -149,6 +158,9 @@ private:
     QVBoxLayout *m_listLayout = nullptr;
     QLabel *m_statusLabel = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    SearchSuggestPopup *m_suggest = nullptr;
+    QTimer *m_suggestTimer = nullptr;
+    QStringList m_recentSearches;
     QComboBox *m_sourceCombo = nullptr;
     QComboBox *m_sortCombo = nullptr;
     /** 拾木空间的板块分类（来源含拾木时才出现） */
