@@ -11,6 +11,7 @@
 #ifndef AIMARKDOWNSTYLE_H
 #define AIMARKDOWNSTYLE_H
 
+#include <QColor>
 #include <QString>
 
 class QLabel;
@@ -21,11 +22,14 @@ namespace AiMarkdownStyle
 /// 把 Markdown 渲染成带内联样式的富文本 HTML（供 Qt::RichText 标签使用）
 /// @param dark 深色主题下代码块/引用/表格换用深色底，避免出现亮白色块
 /// @param compact 紧凑模式（实例助手 / 手机窄窗口）整体缩小一档字号
-QString toRichText(const QString &markdown, bool dark, bool compact = false);
+/// @param accent 主题色；标题、引用和表头会跟随它取色，无效时退回中性配色
+QString toRichText(const QString &markdown, bool dark, bool compact = false,
+                   const QColor &accent = QColor());
 
 /// 把 Markdown 应用到标签：正文走富文本渲染，原始 Markdown / 纯文本存入属性
 /// （bbAiMarkdown / bbAiPlain），供复制、引用等操作取回原文
-void applyToLabel(QLabel *label, const QString &markdown, bool dark, bool compact = false);
+void applyToLabel(QLabel *label, const QString &markdown, bool dark, bool compact = false,
+                  const QColor &accent = QColor());
 
 /// 标签上保存的原始 Markdown；非 AI 正文标签返回空串
 QString markdownOf(const QLabel *label);

@@ -871,6 +871,20 @@ void CrashReporter::setSendConsent(bool consent)
         .setValue(QStringLiteral("diagnostics/crash_send_consent"), consent);
 }
 
+qint64 CrashReporter::lastPromptedAt()
+{
+    return QSettings(QStringLiteral("BlockBox"), QStringLiteral("BlockBox"))
+        .value(QStringLiteral("diagnostics/crash_last_prompted_at"), 0)
+        .toLongLong();
+}
+
+void CrashReporter::setLastPromptedAt(qint64 timestamp)
+{
+    QSettings settings(QStringLiteral("BlockBox"), QStringLiteral("BlockBox"));
+    settings.setValue(QStringLiteral("diagnostics/crash_last_prompted_at"), timestamp);
+    settings.sync();
+}
+
 QString CrashReporter::crashDirectory() const
 {
     if (!crashDirectoryCache.isEmpty())
@@ -1326,6 +1340,14 @@ void CrashReporter::processPendingReports(QWidget *parent, std::function<void()>
     }
 #endif
 
+    // 同一份报告只主动问一次：用户点过「暂不发送」或发送失败后，
+    // 下次启动不再反复弹窗，报告仍保留在设置里可以手动发送。
+    if (report.timestamp > 0 && report.timestamp <= lastPromptedAt()) {
+        if (done)
+            done();
+        return;
+    }
+
     CrashReportDialog dialog(report, parent);
     dialog.exec();
 
@@ -1349,6 +1371,9 @@ void CrashReporter::processPendingReports(QWidget *parent, std::function<void()>
     } else if (dialog.choice() == CrashReportDialog::Delete) {
         deleteReport(report);
     }
+
+    // 记下这次已经问过，避免下次启动又为同一份报告弹窗
+    setLastPromptedAt(qMax(QDateTime::currentSecsSinceEpoch(), report.timestamp));
 
     if (done)
         done();

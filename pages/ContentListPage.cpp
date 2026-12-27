@@ -761,22 +761,27 @@ QWidget *ContentListPage::createMasonryCard(const ModInfo &info)
             if (info.fileSize > 0)
             {
                 double mb = info.fileSize / 1024.0 / 1024.0;
-                QLabel *sizeChip = new QLabel(mb >= 1.0
-                    ? QString("%1 MB").arg(mb, 0, 'f', 1)
-                    : QString("%1 KB").arg(info.fileSize / 1024.0, 0, 'f', 0));
-                sizeChip->setObjectName("contentChip");
+                auto *sizeChip = CardMetaLabel::makeMasonryChip(
+                    CardMetaIcons::size(),
+                    mb >= 1.0 ? QString("%1 MB").arg(mb, 0, 'f', 1)
+                              : QString("%1 KB").arg(info.fileSize / 1024.0, 0, 'f', 0),
+                    chipsWidget);
                 chipsLayout->insertWidget(chipsLayout->count() - 1, sizeChip);
             }
 
             // 分类标签（手动分类，默认隐藏）
-            QLabel *categoryChip = new QLabel();
-            categoryChip->setObjectName("contentChip");
+            auto *categoryChip = CardMetaLabel::makeMasonryChip(
+                CardMetaIcons::category(), QString(), chipsWidget);
             categoryChip->setProperty("categoryChip", true);
             const QString catName = m_categoryManager->categoryNameOf(info.fileName);
             if (!catName.isEmpty())
             {
                 categoryChip->setText(catName);
                 categoryChip->show();
+            }
+            else
+            {
+                categoryChip->hide();
             }
             chipsLayout->insertWidget(chipsLayout->count() - 1, categoryChip);
         }
@@ -986,6 +991,7 @@ void ContentListPage::clearCards()
             m_cardGridLayout->removeWidget(w);
         if (m_cardFlowLayout)
             m_cardFlowLayout->removeWidget(w);
+        w->hide();
         w->deleteLater();
     }
     m_cardWidgets.clear();

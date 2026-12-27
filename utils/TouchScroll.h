@@ -45,6 +45,35 @@ namespace detail {
 
 // 起拖阈值（逻辑像素）：超过它才算拖动，以内都按轻点放行
 static constexpr qreal kDragThreshold = 14.0;
+// 开启「右侧滑动多选」的列表里，左侧的起拖阈值要小于卡片自身的多选阈值，
+// 让从左侧起手的拖动一定先进入滚动，而不是先误选一张卡片
+static constexpr qreal kSelectListDragThreshold = 8.0;
+
+// ── 本地资源列表的左右分区手势 ──
+// 视口设置 touchScrollSelectSide=right 后，右半区留给卡片自身的滑动多选，
+// 左半区继续由这里负责拖动滚动。比例可在 touchScrollSelectFraction 调整。
+inline qreal selectZoneFraction(const QWidget *viewport)
+{
+    bool ok = false;
+    const qreal fraction = viewport
+            ? viewport->property("touchScrollSelectFraction").toDouble(&ok) : 0.0;
+    return ok && fraction > 0.0 && fraction < 1.0 ? fraction : 0.5;
+}
+
+inline bool usesRightSelection(const QWidget *viewport)
+{
+    return Platform::isMobile() && viewport
+            && viewport->property("touchScrollSelectSide").toString()
+                   == QLatin1String("right");
+}
+
+inline bool startsInRightSelection(const QWidget *viewport, const QPointF &global)
+{
+    if (!usesRightSelection(viewport))
+        return false;
+    const QPoint topLeft = viewport->mapToGlobal(QPoint(0, 0));
+    return global.x() >= topLeft.x() + viewport->width() * selectZoneFraction(viewport);
+}
 
 /* ============================================================
  * FlickScrollEngine — 手机端拖动滚动 + 防误点引擎（应用级事件过滤器）
@@ -188,12 +217,20 @@ private:
                     return QObject::eventFilter(watched, event);
                 }
             }
+            // 右侧多选区里的拖动留给卡片自身处理，这里不启动滚动
+            if (startsInRightSelection(viewport, global)) {
+                m_pressActive = false;
+                m_dragging = false;
+                return QObject::eventFilter(watched, event);
+            }
             m_pressActive = true;
             m_dragging = false;
             m_activeViewport = viewport;
             m_pressGlobal = global;
             m_lastGlobal = global;
             m_velocity = 0.0;
+            m_dragThreshold = usesRightSelection(viewport)
+                    ? kSelectListDragThreshold : kDragThreshold;
             m_moveClock.restart();
             return QObject::eventFilter(watched, event); // 按下照常透传
         }
@@ -209,7 +246,8 @@ private:
         if (type == QEvent::MouseMove) {
             if (!m_dragging) {
                 const QPointF delta = global - m_pressGlobal;
-                if (QPointF::dotProduct(delta, delta) < kDragThreshold * kDragThreshold)
+                if (QPointF::dotProduct(delta, delta)
+                    < m_dragThreshold * m_dragThreshold)
                     return QObject::eventFilter(watched, event); // 还在轻点范围内
                 m_dragging = true; // 超过起拖阈值：开始劫持，本次手势不再有点击
                 m_lastGlobal = global;
@@ -262,6 +300,7 @@ private:
     bool m_dragging = false;            // 已越过起拖阈值：本次手势吞掉全部点击
     QPointF m_pressGlobal;
     QPointF m_lastGlobal;
+    qreal m_dragThreshold = kDragThreshold; // 本次手势的起拖阈值
     qreal m_velocity = 0.0;             // 纵向速度，像素/毫秒
     QElapsedTimer m_moveClock;          // 相邻两次移动的时间差
     QTimer *m_kineticTimer = nullptr;
@@ -325,6 +364,44 @@ inline void enableDragScroll(QAbstractScrollArea *area)
     if (!area || !Platform::isMobile())
         return;
     detail::applyDragScroll(area);
+}
+
+/**
+ * @brief 设置本地资源列表的左右分区手势：左侧拖动滚动，右侧拖动多选
+ *
+ * @param fraction 右侧多选区占视口的宽度比例，默认一半
+ *
+ * 只影响手机端；桌面端仍保持原有的鼠标拖动多选。右侧区域内的拖动会被
+ * 本引擎放行，交给列表页自己的卡片多选逻辑处理。
+ */
+inline void enableRightSideSelection(QAbstractScrollArea *area, qreal fraction = 0.5)
+{
+    if (!area || !area->viewport())
+        return;
+    QWidget *viewport = area->viewport();
+    viewport->setProperty("touchScrollSelectSide", QStringLiteral("right"));
+    viewport->setProperty("touchScrollSelectFraction", qBound(0.2, fraction, 0.8));
+    if (Platform::isMobile())
+        detail::applyDragScroll(area);
+}
+
+/**
+ * @brief 判断这次拖动是否从「右侧多选区」起手
+ *
+ * 桌面端、以及没有开启分区手势的列表返回 true，保持原有拖动多选行为。
+ */
+inline bool isRightSelectionStart(const QWidget *widget, const QPoint &globalPos)
+{
+    if (!Platform::isMobile())
+        return true;
+    for (const QWidget *node = widget; node; node = node->parentWidget()) {
+        if (detail::usesRightSelection(node)) {
+            const QPoint topLeft = node->mapToGlobal(QPoint(0, 0));
+            return globalPos.x() >= topLeft.x()
+                    + node->width() * detail::selectZoneFraction(node);
+        }
+    }
+    return true;
 }
 
 } // namespace TouchScroll

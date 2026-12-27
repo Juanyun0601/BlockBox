@@ -7,6 +7,7 @@
 #include "RustInstanceContentPage.h"
 #include "components/CardHoverReveal.h"
 #include "components/CardMetaLabel.h"
+#include "components/CardSelectionOverlay.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -22,13 +23,13 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
-#include <QGraphicsDropShadowEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
@@ -49,9 +50,12 @@
 #include "layouts/MasonryLayout.h"
 #include "utils/IconHelper.h"
 #include "utils/LocalFavoritesManager.h"
+#include "utils/MobileResourceListHint.h"
 #include "utils/QuickLaunchManager.h"
 #include "utils/ThemeManager.h"
+#include "utils/TouchScroll.h"
 #include "utils/content/ContentData.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonHealth.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
@@ -292,6 +296,24 @@ RustInstanceContentPage::RustInstanceContentPage(Kind kind, QWidget *parent)
     filterRow->addWidget(m_statsLabel);
     cardLayout->addLayout(filterRow);
 
+    if (m_kind == DataPacks && HorizonAndroidApp::isAndroidRuntime()) {
+        QHBoxLayout *worldRow = new QHBoxLayout();
+        worldRow->setSpacing(6);
+        QLabel *worldLabel = new QLabel(tr("存档世界:"), filterCard);
+        worldLabel->setObjectName(QStringLiteral("filterLabel"));
+        worldRow->addWidget(worldLabel);
+        m_worldCombo = makeFilterCombo();
+        m_worldCombo->setMinimumWidth(220);
+        worldRow->addWidget(m_worldCombo);
+        worldRow->addStretch();
+        cardLayout->addLayout(worldRow);
+        connect(m_worldCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) {
+            m_worldName = m_worldCombo->currentData().toString();
+            refresh();
+        });
+    }
+
     outer->addWidget(filterCard);
 
     // ── 卡片区：列表 / 瀑布流 ──
@@ -331,6 +353,10 @@ RustInstanceContentPage::RustInstanceContentPage(Kind kind, QWidget *parent)
         return btn;
     };
 
+    m_selectAllBtn = makeBottomBtn(tr("全选"), QStringLiteral(":/Images/Icons/check.svg"));
+    connect(m_selectAllBtn, &QPushButton::clicked, this, &RustInstanceContentPage::selectAllCards);
+    bottomLayout->addWidget(m_selectAllBtn);
+
     if (m_kind == Saves) {
         m_backupAllBtn = makeBottomBtn(tr("备份全部存档"),
                                        QStringLiteral(":/Images/Icons/restore_prev.svg"));
@@ -359,6 +385,24 @@ RustInstanceContentPage::RustInstanceContentPage(Kind kind, QWidget *parent)
     m_refreshBtn = makeBottomBtn(tr("刷新"), QStringLiteral(":/Images/Icons/refresh.svg"));
     connect(m_refreshBtn, &QPushButton::clicked, this, &RustInstanceContentPage::refresh);
     bottomLayout->addWidget(m_refreshBtn);
+
+    // 选中若干卡片后才出现的批量操作
+    if (m_kind == Saves) {
+        m_backupSelectedBtn = makeBottomBtn(tr("备份选中"),
+                                            QStringLiteral(":/Images/Icons/restore_prev.svg"));
+        connect(m_backupSelectedBtn, &QPushButton::clicked, this,
+                &RustInstanceContentPage::backupSelected);
+        m_backupSelectedBtn->hide();
+        bottomLayout->addWidget(m_backupSelectedBtn);
+    }
+    m_deleteSelectedBtn = makeBottomBtn(tr("删除选中"), QStringLiteral(":/Images/Icons/delete.svg"));
+    m_deleteSelectedBtn->setIcon(
+        IconHelper::loadColoredIcon(QStringLiteral(":/Images/Icons/delete.svg"),
+                                    QColor("#F44336"), 18));
+    connect(m_deleteSelectedBtn, &QPushButton::clicked, this,
+            &RustInstanceContentPage::deleteSelected);
+    m_deleteSelectedBtn->hide();
+    bottomLayout->addWidget(m_deleteSelectedBtn);
 
     bottomLayout->addStretch();
 
@@ -397,6 +441,10 @@ RustInstanceContentPage::RustInstanceContentPage(Kind kind, QWidget *parent)
             &RustInstanceContentPage::onBackupFinished);
     connect(LocalFavoritesManager::instance(), &LocalFavoritesManager::favoritesChanged, this,
             &RustInstanceContentPage::refreshFavoriteButtons);
+
+    // 手机端：左侧拖动滚动、右侧拖动连续多选；首次打开给一次提示
+    TouchScroll::enableRightSideSelection(m_scrollArea);
+    MobileResourceListHint::attach(this);
 
     refresh();
 }
@@ -448,7 +496,14 @@ QString RustInstanceContentPage::targetDir() const
     case Mods:         return HorizonPaths::modsDir(m_instanceId);
     case ResourcePacks: return HorizonPaths::resourcePacksDir(m_instanceId);
     case ShaderPacks:  return HorizonPaths::shaderPacksDir(m_instanceId);
-    case DataPacks:    return HorizonPaths::datapacksDir(m_instanceId);
+    case DataPacks:
+        if (HorizonAndroidApp::isAndroidRuntime()) {
+            if (m_worldName.isEmpty())
+                return {};
+            return HorizonPaths::savesDir(m_instanceId) + QLatin1Char('/') + m_worldName
+                   + QStringLiteral("/datapacks");
+        }
+        return HorizonPaths::datapacksDir(m_instanceId);
     case Screenshots:  return HorizonPaths::screenshotsDir(m_instanceId);
     }
     return QString();
@@ -456,6 +511,10 @@ QString RustInstanceContentPage::targetDir() const
 
 bool RustInstanceContentPage::isDisableable() const
 {
+    if (m_kind == DataPacks && HorizonAndroidApp::isAndroidRuntime()) {
+        // Starling 按世界读取 datapacks，不认 Java 启动器那套 .disabled 改名。
+        return false;
+    }
     return m_kind == Mods || m_kind == ResourcePacks || m_kind == ShaderPacks
            || m_kind == DataPacks;
 }
@@ -464,7 +523,8 @@ QString RustInstanceContentPage::resourceTypeName() const
 {
     switch (m_kind) {
     case Saves:        return QStringLiteral("saves");
-    case Mods:         return QStringLiteral("mods");
+    case Mods:         return HorizonAndroidApp::isAndroidRuntime()
+                                  ? QStringLiteral("sunrise-mods") : QStringLiteral("mods");
     case ResourcePacks: return QStringLiteral("resourcepacks");
     case ShaderPacks:  return QStringLiteral("shaderpacks");
     case DataPacks:    return QStringLiteral("datapacks");
@@ -516,6 +576,7 @@ void RustInstanceContentPage::setInstanceId(const QString &instanceId)
     if (m_instanceId == instanceId)
         return;
     m_instanceId = instanceId;
+    m_selectedNames.clear();
     refresh();
 }
 
@@ -539,6 +600,27 @@ void RustInstanceContentPage::onViewModeChanged(ContentViewSwitch::ViewMode mode
 
 void RustInstanceContentPage::refresh()
 {
+    if (m_kind == DataPacks && HorizonAndroidApp::isAndroidRuntime() && m_worldCombo) {
+        const QStringList worlds = m_instanceId.isEmpty()
+                                       ? QStringList()
+                                       : HorizonMaintenance::worldNames(m_instanceId);
+        const QString previous = m_worldName;
+        QSignalBlocker blocker(m_worldCombo);
+        m_worldCombo->clear();
+        for (const QString &world : worlds)
+            m_worldCombo->addItem(world, world);
+        int selected = m_worldCombo->findData(previous);
+        if (selected < 0 && !worlds.isEmpty())
+            selected = 0;
+        if (selected >= 0) {
+            m_worldCombo->setCurrentIndex(selected);
+            m_worldName = m_worldCombo->itemData(selected).toString();
+        } else {
+            m_worldName.clear();
+        }
+        m_worldCombo->setEnabled(!worlds.isEmpty());
+    }
+
     m_entries.clear();
     if (!m_instanceId.isEmpty()) {
         const QString dirPath = targetDir();
@@ -553,7 +635,7 @@ void RustInstanceContentPage::refresh()
                 entry.modified = info.lastModified();
                 m_entries.append(entry);
             }
-        } else {
+        } else if (!dirPath.isEmpty()) {
             const QDir dir(dirPath);
             if (dir.exists()) {
                 const QFileInfoList infos = dir.entryInfoList(
@@ -646,26 +728,48 @@ void RustInstanceContentPage::rebuildCards()
     const QVector<Entry> visible = visibleEntries();
     m_visibleCount = visible.size();
 
+    // 卡片是按当前筛选 / 排序重建的：选中记录按磁盘文件名保留，
+    // 已经不在列表里的项自然从选中集合中剔除。
+    QSet<QString> stillSelected;
+    for (const Entry &entry : visible) {
+        if (m_selectedNames.contains(entry.name))
+            stillSelected.insert(entry.name);
+    }
+    m_selectedNames = stillSelected;
+
+    m_visibleEntries = visible;
+    m_cardWidgets.clear();
+    m_selectionOverlays.clear();
+    m_dragSelectActive = false;
+    m_dragMoved = false;
+    m_dragAnchorIdx = -1;
+    m_dragLastHoverIdx = -1;
+
     m_cardContainer = new QWidget();
     if (m_viewMode == ContentViewSwitch::List) {
         QGridLayout *grid = new QGridLayout(m_cardContainer);
         grid->setContentsMargins(14, 0, 14, 0);
         grid->setSpacing(8);
         int row = 0;
-        for (const Entry &entry : visible)
-            grid->addWidget(buildListCard(entry), row++, 0);
+        for (const Entry &entry : visible) {
+            QWidget *card = buildListCard(entry);
+            m_cardWidgets.append(card);
+            grid->addWidget(card, row++, 0);
+        }
         grid->setColumnStretch(0, 1);
         grid->setRowStretch(row, 1);
     } else {
         MasonryLayout *flow = new MasonryLayout(m_cardContainer, 0, 10, 10);
         flow->setContentsMargins(14, 0, 14, 0);
-        for (const Entry &entry : visible)
-            flow->addWidget(buildMasonryCard(entry));
+        for (const Entry &entry : visible) {
+            QWidget *card = buildMasonryCard(entry);
+            m_cardWidgets.append(card);
+            flow->addWidget(card);
+        }
     }
     m_scrollArea->setWidget(m_cardContainer);
 
-    if (m_statsLabel)
-        m_statsLabel->setText(tr("共 %1 项").arg(m_visibleCount));
+    updateSelectionUi();
     updateEmptyState(m_visibleCount);
 }
 
@@ -679,6 +783,10 @@ void RustInstanceContentPage::updateEmptyState(int visibleCount)
 
     if (m_instanceId.isEmpty())
         m_emptyLabel->setText(tr("先在「实例管理」里选择一个 Rust 版实例。"));
+    else if (m_kind == DataPacks && HorizonAndroidApp::isAndroidRuntime()
+             && m_worldName.isEmpty())
+        m_emptyLabel->setText(
+            tr("这个配置里还没有存档世界；先在游戏里创建一个世界，再回来管理它的数据包。"));
     else if (m_entries.isEmpty()) {
         if (m_kind == Saves)
             m_emptyLabel->setText(tr("这个实例里还没有存档。"));
@@ -695,6 +803,9 @@ QWidget *RustInstanceContentPage::buildListCard(const Entry &entry)
     card->setObjectName(QStringLiteral("modCardListItem"));
     card->setAttribute(Qt::WA_StyledBackground, true);
     card->setFixedHeight(74);
+    card->setProperty("entryName", entry.name);
+    card->setCursor(Qt::PointingHandCursor);
+    card->installEventFilter(this);
     if (m_kind == Saves) {
         card->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(card, &QWidget::customContextMenuRequested, this,
@@ -774,6 +885,7 @@ QWidget *RustInstanceContentPage::buildListCard(const Entry &entry)
     layout->addWidget(buildActionBar(card, entry, 32, 18, QStringLiteral("modCardActionBtn"),
                                      QStringLiteral("cardRole"), QStringLiteral("actionBtn")));
     CardHoverReveal::attach(card);
+    attachSelectionOverlay(card, entry);
     return card;
 }
 
@@ -788,6 +900,9 @@ QWidget *RustInstanceContentPage::buildMasonryCard(const Entry &entry)
     auto *card = new QWidget();
     card->setObjectName(QStringLiteral("contentCard"));
     card->setFixedWidth(cardW);
+    card->setProperty("entryName", entry.name);
+    card->setCursor(Qt::PointingHandCursor);
+    card->installEventFilter(this);
     MasonryContentCard::applyShadow(card);
     if (m_kind == Saves) {
         card->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -834,11 +949,6 @@ QWidget *RustInstanceContentPage::buildMasonryCard(const Entry &entry)
                                                        : entry.displayName.left(1).toUpper();
     logo->setPixmap(MasonryContentCard::makeLogoPixmap(c1, c2, letter, badgeSize));
     MasonryContentCard::placeLogo(logo, true, cardW - 2, bannerH);
-    auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-    logoShadow->setBlurRadius(4);
-    logoShadow->setOffset(0, 1);
-    logoShadow->setColor(QColor(0, 0, 0, 180));
-    logo->setGraphicsEffect(logoShadow);
     logo->raise();
     if (shotThumbnail)
         logo->hide();
@@ -853,19 +963,20 @@ QWidget *RustInstanceContentPage::buildMasonryCard(const Entry &entry)
     bodyLayout->addWidget(nameLabel);
 
     QWidget *chipsWidget = new QWidget(body);
-    FlowLayout *chipsLayout = new FlowLayout(nullptr, 0, 6, 6);
+    FlowLayout *chipsLayout = new FlowLayout(nullptr, 0, 12, 6);
     chipsWidget->setLayout(chipsLayout);
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text, chipsWidget);
-        chip->setObjectName(QStringLiteral("contentChip"));
-        chipsLayout->addWidget(chip);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(
+            CardMetaLabel::makeMasonryChip(iconPath, text, chipsWidget));
     };
     if (!entry.isDir)
-        addChip(HorizonPaths::humanSize(entry.size));
+        addChip(CardMetaIcons::size(), HorizonPaths::humanSize(entry.size));
     else if (m_kind != Saves)
-        addChip(tr("文件夹"));
+        addChip(CardMetaIcons::category(), tr("文件夹"));
     if (entry.modified.isValid())
-        addChip(entry.modified.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        addChip(CardMetaIcons::time(), entry.modified.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
     if (!entry.enabled) {
         QLabel *disabledChip = new QLabel(tr("已禁用"), chipsWidget);
         disabledChip->setObjectName(QStringLiteral("contentChip"));
@@ -881,7 +992,256 @@ QWidget *RustInstanceContentPage::buildMasonryCard(const Entry &entry)
                                          QVariant()));
 
     cardLayout->addWidget(body);
+    attachSelectionOverlay(card, entry);
     return card;
+}
+
+void RustInstanceContentPage::attachSelectionOverlay(QWidget *card, const Entry &entry)
+{
+    auto *overlay = new CardSelectionOverlay(card);
+    overlay->raise();
+    m_selectionOverlays.insert(entry.name, overlay);
+    if (m_selectedNames.contains(entry.name)) {
+        // 重建卡片时直接显示选中高亮，不再重播淡入动画
+        overlay->setHighlightOpacity(1.0);
+        overlay->show();
+    }
+}
+
+void RustInstanceContentPage::setCardSelected(const QString &entryName, bool selected, bool animate)
+{
+    if (entryName.isEmpty())
+        return;
+    if (selected)
+        m_selectedNames.insert(entryName);
+    else
+        m_selectedNames.remove(entryName);
+
+    CardSelectionOverlay *overlay = m_selectionOverlays.value(entryName, nullptr);
+    if (!overlay)
+        return;
+    if (animate) {
+        overlay->setSelected(selected);
+    } else if (selected) {
+        overlay->setHighlightOpacity(1.0);
+        overlay->show();
+    } else {
+        overlay->setHighlightOpacity(0.0);
+        overlay->hide();
+    }
+}
+
+void RustInstanceContentPage::toggleCardSelection(const QString &entryName)
+{
+    if (entryName.isEmpty())
+        return;
+    setCardSelected(entryName, !m_selectedNames.contains(entryName), true);
+    updateSelectionUi();
+}
+
+bool RustInstanceContentPage::allVisibleSelected() const
+{
+    if (m_visibleEntries.isEmpty())
+        return false;
+    for (const Entry &entry : m_visibleEntries) {
+        if (!m_selectedNames.contains(entry.name))
+            return false;
+    }
+    return true;
+}
+
+void RustInstanceContentPage::selectAllCards()
+{
+    if (m_visibleEntries.isEmpty())
+        return;
+    const bool select = !allVisibleSelected();
+    for (const Entry &entry : m_visibleEntries)
+        setCardSelected(entry.name, select, true);
+    updateSelectionUi();
+}
+
+void RustInstanceContentPage::clearSelection()
+{
+    const QSet<QString> names = m_selectedNames;
+    for (const QString &name : names)
+        setCardSelected(name, false, false);
+    updateSelectionUi();
+}
+
+QStringList RustInstanceContentPage::selectedEntryNames() const
+{
+    QStringList names;
+    for (const Entry &entry : m_visibleEntries) {
+        if (m_selectedNames.contains(entry.name))
+            names << entry.name;
+    }
+    return names;
+}
+
+void RustInstanceContentPage::updateSelectionUi()
+{
+    const bool hasSelection = !m_selectedNames.isEmpty();
+    const bool allSelected = allVisibleSelected();
+    const bool canSelect = !m_visibleEntries.isEmpty() && !m_busy;
+
+    if (m_selectAllBtn) {
+        m_selectAllBtn->setText(allSelected ? tr("取消全选") : tr("全选"));
+        m_selectAllBtn->setEnabled(canSelect);
+    }
+    if (m_deleteSelectedBtn) {
+        m_deleteSelectedBtn->setVisible(hasSelection);
+        m_deleteSelectedBtn->setEnabled(!m_busy);
+    }
+    if (m_backupSelectedBtn) {
+        m_backupSelectedBtn->setVisible(hasSelection);
+        m_backupSelectedBtn->setEnabled(!m_busy);
+    }
+    if (m_statsLabel) {
+        m_statsLabel->setText(hasSelection
+                                  ? tr("共 %1 项 · 已选 %2 项")
+                                        .arg(m_visibleCount)
+                                        .arg(m_selectedNames.size())
+                                  : tr("共 %1 项").arg(m_visibleCount));
+    }
+}
+
+int RustInstanceContentPage::cardIndexAtGlobal(const QPoint &globalPos) const
+{
+    QWidget *w = QApplication::widgetAt(globalPos);
+    while (w) {
+        const int idx = m_cardWidgets.indexOf(w);
+        if (idx >= 0)
+            return idx;
+        w = w->parentWidget();
+    }
+    return -1;
+}
+
+void RustInstanceContentPage::selectCardDuringDrag(int idx)
+{
+    if (idx < 0 || idx >= m_visibleEntries.size())
+        return;
+    const QString name = m_visibleEntries.at(idx).name;
+    if (m_selectedNames.contains(name))
+        return;
+    setCardSelected(name, true, true);
+    updateSelectionUi();
+}
+
+void RustInstanceContentPage::deselectCardDuringDrag(int idx)
+{
+    if (idx < 0 || idx >= m_visibleEntries.size())
+        return;
+    const QString name = m_visibleEntries.at(idx).name;
+    if (!m_selectedNames.contains(name))
+        return;
+    setCardSelected(name, false, true);
+    updateSelectionUi();
+}
+
+bool RustInstanceContentPage::eventFilter(QObject *watched, QEvent *event)
+{
+    QWidget *card = qobject_cast<QWidget *>(watched);
+    if (!card)
+        return QWidget::eventFilter(watched, event);
+
+    const int idx = m_cardWidgets.indexOf(card);
+    if (idx < 0 || idx >= m_visibleEntries.size())
+        return QWidget::eventFilter(watched, event);
+
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        if (mouseEvent->button() == Qt::LeftButton) {
+            m_dragPressPos = mouseEvent->globalPos();
+            m_dragAnchorIdx = idx;
+            m_dragLastHoverIdx = idx;
+            m_dragMoved = false;
+            if (!TouchScroll::isRightSelectionStart(card, mouseEvent->globalPos())) {
+                // 手机端左侧只做轻点选中，拖动交给列表滚动
+                m_dragSelectActive = false;
+                return false;
+            }
+            m_dragSelectActive = true;
+            card->grabMouse();
+            return true;
+        }
+    }
+
+    if (event->type() == QEvent::MouseMove) {
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        if (!m_dragSelectActive && m_dragAnchorIdx >= 0
+            && (mouseEvent->buttons() & Qt::LeftButton)
+            && (mouseEvent->globalPos() - m_dragPressPos).manhattanLength()
+                   >= QApplication::startDragDistance()) {
+            // 手机端左侧起手：拖动交给列表滚动，不算选中
+            m_dragMoved = true;
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return false;
+        }
+        if (m_dragSelectActive && (mouseEvent->buttons() & Qt::LeftButton)) {
+            if (!m_dragMoved
+                && (mouseEvent->globalPos() - m_dragPressPos).manhattanLength()
+                       >= QApplication::startDragDistance()) {
+                if (!TouchScroll::isRightSelectionStart(card, m_dragPressPos)) {
+                    m_dragSelectActive = false;
+                    m_dragMoved = true;
+                    card->releaseMouse();
+                    return true;
+                }
+                m_dragMoved = true;
+                selectCardDuringDrag(m_dragAnchorIdx);
+            }
+
+            if (m_dragMoved) {
+                const int hoverIdx = cardIndexAtGlobal(mouseEvent->globalPos());
+                if (hoverIdx >= 0 && hoverIdx != m_dragLastHoverIdx) {
+                    if (hoverIdx > m_dragLastHoverIdx) {
+                        // 正向滑动：勾选滑过的可见卡片
+                        for (int i = m_dragLastHoverIdx + 1; i <= hoverIdx; ++i) {
+                            if (m_cardWidgets.at(i)->isVisible())
+                                selectCardDuringDrag(i);
+                        }
+                    } else {
+                        // 反向滑动：取消勾选滑过的可见卡片
+                        for (int i = m_dragLastHoverIdx - 1; i >= hoverIdx; --i) {
+                            if (m_cardWidgets.at(i)->isVisible())
+                                deselectCardDuringDrag(i);
+                        }
+                    }
+                    m_dragLastHoverIdx = hoverIdx;
+                }
+            }
+            return true;
+        }
+    }
+
+    if (event->type() == QEvent::MouseButtonRelease) {
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        if (!m_dragSelectActive && mouseEvent->button() == Qt::LeftButton
+            && m_dragAnchorIdx >= 0 && m_dragAnchorIdx < m_visibleEntries.size()
+            && !m_dragMoved) {
+            // 手机端左侧轻点、或桌面端未拖动：切换这一张卡片的选中状态
+            toggleCardSelection(m_visibleEntries.at(m_dragAnchorIdx).name);
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return true;
+        }
+        if (m_dragSelectActive && mouseEvent->button() == Qt::LeftButton) {
+            m_dragSelectActive = false;
+            card->releaseMouse();
+            if (!m_dragMoved && m_dragAnchorIdx >= 0
+                && m_dragAnchorIdx < m_visibleEntries.size()) {
+                toggleCardSelection(m_visibleEntries.at(m_dragAnchorIdx).name);
+            }
+            m_dragMoved = false;
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return true;
+        }
+    }
+
+    return QWidget::eventFilter(watched, event);
 }
 
 CardActionBar *RustInstanceContentPage::buildActionBar(QWidget *parent, const Entry &entry,
@@ -1078,9 +1438,18 @@ void RustInstanceContentPage::askAiAboutEntry(const Entry &entry)
     ref.name = entry.displayName;
     ref.path = entryPath(entry);
     ref.size = entry.isDir ? 0 : entry.size;
-    const HorizonInstance instance =
-        HorizonInstanceManager::instance()->instanceById(m_instanceId);
-    const QString instanceName = instance.name.isEmpty() ? m_instanceId : instance.name;
+    QString instanceName = m_instanceId;
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        bool ok = false;
+        const uint profile = m_instanceId.toUInt(&ok);
+        if (ok)
+            instanceName = QStringLiteral("Profile %1").arg(profile + 1);
+    } else {
+        const HorizonInstance instance =
+            HorizonInstanceManager::instance()->instanceById(m_instanceId);
+        if (!instance.name.isEmpty())
+            instanceName = instance.name;
+    }
     ref.extra = tr("Rust 版实例：%1").arg(instanceName);
     emit askAiRequested(ref);
 }
@@ -1241,16 +1610,24 @@ void RustInstanceContentPage::setBusy(bool busy)
         m_refreshBtn->setEnabled(!m_instanceId.isEmpty());
     if (m_installNewBtn)
         m_installNewBtn->setEnabled(!m_instanceId.isEmpty());
+    updateSelectionUi();
 }
 
 void RustInstanceContentPage::importFiles()
 {
     if (m_instanceId.isEmpty() || m_kind == Saves)
         return;
+    if (m_kind == DataPacks && HorizonAndroidApp::isAndroidRuntime() && m_worldName.isEmpty()) {
+        NotificationManager::showInfo(
+            this, tr("先在游戏里创建一个存档世界，再回来导入数据包。"));
+        return;
+    }
     QString filter;
     switch (m_kind) {
     case Mods:
-        filter = tr("模组文件 (*.jar *.zip);;所有文件 (*)");
+        filter = HorizonAndroidApp::isAndroidRuntime()
+                     ? tr("Starling 模组包 (*.smod *.hmod);;所有文件 (*)")
+                     : tr("模组文件 (*.jar *.zip);;所有文件 (*)");
         break;
     case ResourcePacks:
         filter = tr("资源包 (*.zip *.mcpack);;所有文件 (*)");
@@ -1276,6 +1653,8 @@ void RustInstanceContentPage::importFiles()
 void RustInstanceContentPage::importPaths(const QStringList &paths)
 {
     if (paths.isEmpty() || m_instanceId.isEmpty() || m_kind == Saves)
+        return;
+    if (m_kind == DataPacks && HorizonAndroidApp::isAndroidRuntime() && m_worldName.isEmpty())
         return;
     const QString dir = targetDir();
     if (!QDir().mkpath(dir)) {
@@ -1342,6 +1721,62 @@ void RustInstanceContentPage::deleteEntry(const Entry &entry)
     else
         NotificationManager::showError(this, tr("没删掉「%1」，可能正被占用。").arg(entry.displayName));
     emit changed();
+}
+
+void RustInstanceContentPage::deleteSelected()
+{
+    if (m_instanceId.isEmpty() || m_busy)
+        return;
+    const QStringList names = selectedEntryNames();
+    if (names.isEmpty())
+        return;
+    if (m_kind == Saves && HorizonSession::instance()->isGameRunning()
+        && HorizonSession::instance()->runningInstanceId() == m_instanceId) {
+        NotificationManager::showInfo(this, tr("游戏正在运行，先退出游戏再删除存档。"));
+        return;
+    }
+
+    const bool isSave = m_kind == Saves;
+    const AppMessageBox::StandardButton reply = AppMessageBox::question(
+        this, isSave ? tr("批量删除存档") : tr("批量删除"),
+        isSave ? tr("确定删除选中的 %1 个存档吗？\n存档里的数据会一起删掉，不能恢复。")
+                     .arg(names.size())
+               : tr("确定删除选中的 %1 项吗？\n删掉后不能恢复。").arg(names.size()),
+        AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
+    if (reply != AppMessageBox::Yes)
+        return;
+
+    const QString dir = targetDir();
+    int okCount = 0;
+    int failCount = 0;
+    for (const QString &name : names) {
+        const QString path = dir + QLatin1Char('/') + name;
+        const bool ok = QFileInfo(path).isDir() ? QDir(path).removeRecursively()
+                                                : QFile::remove(path);
+        if (ok)
+            ++okCount;
+        else
+            ++failCount;
+    }
+
+    clearSelection();
+    refresh();
+    if (okCount > 0)
+        NotificationManager::showSuccess(this, tr("已删除 %1 项。").arg(okCount));
+    if (failCount > 0)
+        NotificationManager::showError(this, tr("有 %1 项没删掉，可能正被占用。").arg(failCount));
+    emit changed();
+}
+
+void RustInstanceContentPage::backupSelected()
+{
+    if (m_kind != Saves)
+        return;
+    const QStringList worlds = selectedEntryNames();
+    if (worlds.isEmpty())
+        return;
+    clearSelection();
+    backupWorlds(worlds);
 }
 
 void RustInstanceContentPage::backupWorlds(const QStringList &worlds)

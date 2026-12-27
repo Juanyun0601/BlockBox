@@ -549,11 +549,6 @@ QWidget *BedrockInstanceSelectPage::buildMasonryCard(const BedrockInstance &inst
     const int badgeSize = MasonryContentCard::logoSizeFor(true, bannerH);
     logo->setPixmap(MasonryContentCard::makeLogoPixmap(c1, c2, QStringLiteral("B"), badgeSize));
     MasonryContentCard::placeLogo(logo, true, kCardW - 2, bannerH);
-    auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-    logoShadow->setBlurRadius(4);
-    logoShadow->setOffset(0, 1);
-    logoShadow->setColor(QColor(0, 0, 0, 180));
-    logo->setGraphicsEffect(logoShadow);
     logo->raise();
 
     QWidget *body = new QWidget(card);
@@ -569,24 +564,24 @@ QWidget *BedrockInstanceSelectPage::buildMasonryCard(const BedrockInstance &inst
     QWidget *chipsWidget = new QWidget(body);
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("contentChip");
-        chipsLayout->addWidget(chip);
+    chipsLayout->setSpacing(12);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(
+            CardMetaLabel::makeMasonryChip(iconPath, text, chipsWidget));
     };
-    if (!inst.version.isEmpty())
-        addChip(inst.version);
+    addChip(CardMetaIcons::version(), inst.version);
 
-    QLabel *sizeChip = new QLabel(tr("计算中..."));
-    sizeChip->setObjectName("contentChip");
+    auto *sizeChip = CardMetaLabel::makeMasonryChip(
+        CardMetaIcons::size(), tr("计算中..."), chipsWidget);
     m_sizeLabels[inst.id].append(sizeChip);
     chipsLayout->addWidget(sizeChip);
 
     const QString lastPlayedStr = inst.lastPlayed.isValid()
         ? inst.lastPlayed.toString(QStringLiteral("yyyy-MM-dd HH:mm"))
         : tr("从未游玩");
-    addChip(lastPlayedStr);
+    addChip(CardMetaIcons::time(), lastPlayedStr);
     chipsLayout->addStretch();
     bv->addWidget(chipsWidget);
 

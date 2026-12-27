@@ -1,18 +1,19 @@
 /**
  * @file   CardMetaLabel.h
- * @brief  列表卡片信息标签：小图标 + 文字（无胶囊底色）
+ * @brief  卡片信息标签：小图标 + 文字（无胶囊底色）
  *
- * 对齐参考样式：版本、加载器、下载量、更新时间、来源这类信息直接用小图标加灰色文字排成一行，
- * 不再用带底色的圆角胶囊。标签仍是 QLabel，objectName 默认 "modChip"、带 chipStyle="meta"
- * 属性，所以按标签文字查找 / 异步更新文字的旧代码不用改；只有外观变成图标 + 文字。
+ * 对齐参考样式：版本、加载器、下载量、更新时间、大小、来源这类信息直接用小图标加灰色文字排成一行，
+ * 不再用带底色的圆角胶囊。标签仍是 QLabel，带 chipStyle="meta" 属性，
+ * 列表卡片默认 objectName 为 "modChip"，瀑布流卡片用 makeMasonryChip 生成 "contentChip"，
+ * 所以按标签文字查找 / 异步更新文字的旧代码不用改；只有外观变成图标 + 文字。
  *
  * 状态徽标（已禁用、可更新、运行中之类）不属于信息标签，继续用原来的胶囊样式。
  */
 #ifndef CARDMETALABEL_H
 #define CARDMETALABEL_H
 
-#include <QIcon>
 #include <QLabel>
+#include <QPixmap>
 #include <QString>
 
 namespace CardMetaIcons {
@@ -41,6 +42,10 @@ public:
     explicit CardMetaLabel(const QString &iconPath, const QString &text = QString(),
                            QWidget *parent = nullptr);
 
+    /** 瀑布流卡片的信息标签（objectName 为 contentChip，沿用瀑布流卡片样式表命名） */
+    static CardMetaLabel *makeMasonryChip(const QString &iconPath, const QString &text = QString(),
+                                          QWidget *parent = nullptr);
+
     /** 换一个前置小图标（例如按内容类型切换图标） */
     void setIconPath(const QString &iconPath);
     QString iconPath() const { return m_iconPath; }
@@ -52,7 +57,7 @@ private:
     void refreshIcon();
 
     QString m_iconPath;
-    QIcon m_icon;
+    QPixmap m_pixmap;   ///< 缓存当前主题下的小图标，绘制时不再逐次向 QIcon 取图
     const int m_iconSize = 14;
     const int m_gap = 5;
 };

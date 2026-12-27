@@ -279,6 +279,13 @@ private:
     void clearMessageArea();
     void showWelcome(bool visible);     ///< 欢迎区已移除：仅清空消息布局并隐藏欢迎控件
     void addMessageBubble(const ChatMessage &msg);
+    // 长历史分帧渲染：切换/重新生成对话时先同步显示末尾几条，其余在空闲间隙
+    // 逐条前插补齐，避免一次性重建几百条消息把界面卡住
+    QList<QWidget *> buildHistoryMessageWidgets(const ChatMessage &msg);
+    QWidget *createAgentStepsWidget(const QList<AgentToolCall> &toolCalls);
+    void startProgressiveHistoryRender();
+    void processProgressiveHistoryBatch();
+    void stopProgressiveHistoryRender();
     QWidget* createMessageWidget(const QString &text, bool isUser,
                                  const QList<ResourceReference> &refs = {},
                                  const QList<ChatImage> &images = {});
@@ -528,6 +535,18 @@ private:
 
     // 对话持久化防抖（合并频繁的 saveConversations 调用为单次落盘）
     QTimer *m_saveDebounceTimer;    ///< 落盘防抖定时器（约 500ms）
+
+    // 长历史分帧渲染
+    QTimer *m_historyRenderTimer = nullptr; ///< 逐帧补齐旧消息的 0ms 定时器
+    int m_historyRenderConv = -1;           ///< 正在补齐历史的对话索引（-1 表示没有进行中）
+    int m_historyRenderNext = -1;           ///< 下一条待补齐的旧消息索引
+    int m_historyRenderToken = 0;           ///< 作废排队中的分帧渲染
+    bool m_historyScrollFixPending = false; ///< 是否已排队修正滚动锚点
+    int m_historyScrollAnchorValue = 0;     ///< 前插前滚动条位置
+    int m_historyScrollAnchorMax = 0;       ///< 前插前滚动条上限
+    QList<QWidget *> m_taskListRows;        ///< 当前任务清单卡片的行控件（原地更新用）
+    bool m_sendIconStreamingCached = false; ///< 发送/中止按钮图标当前是否为流式态
+    bool m_sendIconStateValid = false;      ///< 发送/中止按钮图标是否已设置过
 
     // AI 服务
     AiService *m_aiService;

@@ -28,11 +28,13 @@
 
 #include "components/OutlinedLabel.h"
 #include "pages/settings/RustInstanceSettingsPage.h"
+#include "pages/settings/StarlingSettingsPage.h"
 #include "pages/RustInstanceContentPage.h"
 #include "pages/RustInstanceLogPage.h"
 #include "utils/IconHelper.h"
 #include "utils/ThemeManager.h"
 #include "utils/UiMetrics.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonHealth.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
@@ -48,6 +50,32 @@ int countEntries(const QString &path)
     if (!dir.exists())
         return 0;
     return dir.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).size();
+}
+
+/** 安卓端：把内置 Starling 的配置编号映射成实例工作区能用的 HorizonInstance */
+HorizonInstance androidProfileInstance(const QString &instanceId)
+{
+    HorizonInstance result;
+    if (!HorizonAndroidApp::isAndroidRuntime())
+        return result;
+    bool ok = false;
+    const uint id = instanceId.toUInt(&ok);
+    if (!ok)
+        return result;
+    const QVector<HorizonAndroidApp::ProfileInfo> profiles = HorizonAndroidApp::profiles();
+    for (const HorizonAndroidApp::ProfileInfo &profile : profiles) {
+        if (profile.id != id)
+            continue;
+        result.id = instanceId;
+        result.name = profile.name;
+        result.tag = QStringLiteral("26.3");
+        result.minecraftDir = profile.dir;
+        const QFileInfo info(profile.dir);
+        if (info.exists())
+            result.lastPlayed = info.lastModified();
+        return result;
+    }
+    return result;
 }
 
 } // namespace
@@ -97,23 +125,30 @@ void RustInstanceWorkspacePage::initUI()
     // 0 概览
     m_stack->addWidget(buildOverviewPage());
 
-    // 1 设置（RustInstanceSettingsPage 自己就是 Java 版实例设置页的版式）
-    m_settingsPage = new RustInstanceSettingsPage(m_stack);
-    connect(m_settingsPage, &RustInstanceSettingsPage::upgradeRequested, this,
-            &RustInstanceWorkspacePage::upgradeRequested);
-    connect(m_settingsPage, &RustInstanceSettingsPage::rollbackRequested, this,
-            &RustInstanceWorkspacePage::rollbackRequested);
-    connect(m_settingsPage, &RustInstanceSettingsPage::healthCheckRequested, this,
-            &RustInstanceWorkspacePage::healthCheckRequested);
-    connect(m_settingsPage, &RustInstanceSettingsPage::prepareRequested, this,
-            &RustInstanceWorkspacePage::prepareRequested);
-    connect(m_settingsPage, &RustInstanceSettingsPage::accountRequested, this,
-            &RustInstanceWorkspacePage::accountRequested);
-    connect(m_settingsPage, &RustInstanceSettingsPage::instanceRemoved, this,
-            &RustInstanceWorkspacePage::instanceRemoved);
-    connect(m_settingsPage, &RustInstanceSettingsPage::settingChanged, this,
-            [this]() { refreshOverview(); });
-    m_stack->addWidget(m_settingsPage);
+    // 1 设置（安卓端用内置 Starling 的 android-launcher.json；电脑端仍是 Horizon 实例设置）
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        m_starlingSettingsPage = new StarlingSettingsPage(m_stack);
+        connect(m_starlingSettingsPage, &StarlingSettingsPage::settingChanged, this,
+                [this]() { refreshOverview(); });
+        m_stack->addWidget(m_starlingSettingsPage);
+    } else {
+        m_settingsPage = new RustInstanceSettingsPage(m_stack);
+        connect(m_settingsPage, &RustInstanceSettingsPage::upgradeRequested, this,
+                &RustInstanceWorkspacePage::upgradeRequested);
+        connect(m_settingsPage, &RustInstanceSettingsPage::rollbackRequested, this,
+                &RustInstanceWorkspacePage::rollbackRequested);
+        connect(m_settingsPage, &RustInstanceSettingsPage::healthCheckRequested, this,
+                &RustInstanceWorkspacePage::healthCheckRequested);
+        connect(m_settingsPage, &RustInstanceSettingsPage::prepareRequested, this,
+                &RustInstanceWorkspacePage::prepareRequested);
+        connect(m_settingsPage, &RustInstanceSettingsPage::accountRequested, this,
+                &RustInstanceWorkspacePage::accountRequested);
+        connect(m_settingsPage, &RustInstanceSettingsPage::instanceRemoved, this,
+                &RustInstanceWorkspacePage::instanceRemoved);
+        connect(m_settingsPage, &RustInstanceSettingsPage::settingChanged, this,
+                [this]() { refreshOverview(); });
+        m_stack->addWidget(m_settingsPage);
+    }
 
     // 2~6 资源（布局与 Java 版资源页一致）
     m_savesPage = new RustInstanceContentPage(RustInstanceContentPage::Saves, m_stack);
@@ -275,8 +310,12 @@ QWidget *RustInstanceWorkspacePage::buildOverviewPage()
                        m_dpCount),
         createStatCard(QStringLiteral(":/Images/Icons/size.svg"), QString(), m_sizeLabel),
     };
-    for (QWidget *card : statCards)
-        statsLayout->addWidget(card);
+    for (int i = 0; i < statCards.size(); ++i) {
+        // Starling 的 data pack 是按存档放的，这个实例级统计不适用。
+        if (i == 4 && HorizonAndroidApp::isAndroidRuntime())
+            continue;
+        statsLayout->addWidget(statCards.at(i));
+    }
     statsLayout->addStretch();
     mainLayout->addWidget(statsRow);
 
@@ -320,7 +359,7 @@ QWidget *RustInstanceWorkspacePage::buildOverviewPage()
                                           QStringLiteral(":/Images/Icons/folder.svg"),
                                           openInstanceFolder),
                           0, 0);
-    gridLayout->addWidget(createActionBtn(tr("实例设置"),
+    gridLayout->addWidget(createActionBtn(tr("Rust 版设置"),
                                           QStringLiteral(":/Images/Icons/instance_settings.svg"),
                                           [this]() { setTab(Settings); }),
                           0, 1);
@@ -352,6 +391,18 @@ QWidget *RustInstanceWorkspacePage::buildOverviewPage()
                                           QStringLiteral(":/Images/Icons/screenshot.svg"),
                                           [this]() { setTab(Screenshots); }),
                           2, 0);
+    gridLayout->addWidget(createActionBtn(
+                              HorizonAndroidApp::isAndroidRuntime() ? tr("账户管理")
+                                                                    : tr("账号与登录"),
+                              QStringLiteral(":/Images/Icons/nav_account.svg"),
+                              [this]() { emit accountRequested(); }),
+                          2, 1);
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        gridLayout->addWidget(createActionBtn(tr("皮肤"),
+                                              QStringLiteral(":/Images/Icons/nav_mods.svg"),
+                                              [this]() { emit skinsRequested(); }),
+                              2, 2);
+    }
 
     actionsLayout->addWidget(actionsGrid);
     mainLayout->addWidget(actionsSection);
@@ -395,6 +446,11 @@ bool RustInstanceWorkspacePage::isRunning(const QString &instanceId) const
 
 QString RustInstanceWorkspacePage::stateText(const QString &instanceId) const
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        if (androidProfileInstance(instanceId).id.isEmpty())
+            return tr("未选择实例");
+        return HorizonAndroidApp::resourcesReady() ? tr("可启动") : tr("待准备资源");
+    }
     const HorizonInstance instance =
         HorizonInstanceManager::instance()->instanceById(instanceId);
     if (instance.id.isEmpty())
@@ -417,7 +473,9 @@ void RustInstanceWorkspacePage::updateLaunchButton()
     if (!m_ovLaunchBtn)
         return;
     const bool hasInstance =
-        !HorizonInstanceManager::instance()->instanceById(m_instanceId).id.isEmpty();
+        HorizonAndroidApp::isAndroidRuntime()
+            ? !androidProfileInstance(m_instanceId).id.isEmpty()
+            : !HorizonInstanceManager::instance()->instanceById(m_instanceId).id.isEmpty();
     const bool running = isRunning(m_instanceId);
     m_ovLaunchBtn->setEnabled(hasInstance);
     m_ovLaunchBtn->setText(running ? tr("停止游戏") : tr("启动游戏"));
@@ -428,9 +486,16 @@ void RustInstanceWorkspacePage::refreshOverview()
     if (!m_ovName)
         return;
 
-    HorizonInstanceManager *manager = HorizonInstanceManager::instance();
-    const HorizonInstance instance = manager->instanceById(m_instanceId);
-    const bool hasInstance = !instance.id.isEmpty();
+    HorizonInstance instance;
+    bool hasInstance = false;
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        instance = androidProfileInstance(m_instanceId);
+        hasInstance = !instance.id.isEmpty();
+    } else {
+        HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+        instance = manager->instanceById(m_instanceId);
+        hasInstance = !instance.id.isEmpty();
+    }
 
     if (m_ovName)
         m_ovName->setText(hasInstance ? instance.name : tr("未选择实例"));
@@ -455,6 +520,8 @@ void RustInstanceWorkspacePage::refreshOverview()
             m_ovVersion->setText(QString());
         else if (instance.tag.isEmpty())
             m_ovVersion->setText(tr("未绑定版本"));
+        else if (HorizonAndroidApp::isAndroidRuntime())
+            m_ovVersion->setText(tr("26.3 · 内置引擎"));
         else
             m_ovVersion->setText(tr("%1 · %2").arg(instance.tag,
                                                    HorizonPaths::gameVersionOfTag(instance.tag)));
@@ -557,6 +624,9 @@ void RustInstanceWorkspacePage::setTab(int tab)
         if (m_settingsPage) {
             m_settingsPage->refreshFromManager();
             m_settingsPage->applyPageFilter(m_filterQuery);
+        } else if (m_starlingSettingsPage) {
+            m_starlingSettingsPage->refresh();
+            m_starlingSettingsPage->applyPageFilter(m_filterQuery);
         }
     } else if (tab == Logs) {
         if (m_logPage) {
@@ -600,6 +670,9 @@ void RustInstanceWorkspacePage::refresh()
         if (m_settingsPage) {
             m_settingsPage->refreshFromManager();
             m_settingsPage->applyPageFilter(m_filterQuery);
+        } else if (m_starlingSettingsPage) {
+            m_starlingSettingsPage->refresh();
+            m_starlingSettingsPage->applyPageFilter(m_filterQuery);
         }
     } else if (m_currentTab == Logs) {
         if (m_logPage) {
@@ -621,6 +694,8 @@ void RustInstanceWorkspacePage::applyPageFilter(const QString &query)
     case Settings:
         if (m_settingsPage)
             m_settingsPage->applyPageFilter(query);
+        else if (m_starlingSettingsPage)
+            m_starlingSettingsPage->applyPageFilter(query);
         break;
     case Logs:
         if (m_logPage)
@@ -637,6 +712,11 @@ void RustInstanceWorkspacePage::onManagerChanged()
 {
     if (!isVisible())
         return;
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        // 安卓端的配置存在 android-launcher.json 里，不经过 HorizonInstanceManager。
+        refresh();
+        return;
+    }
     if (!m_instanceId.isEmpty()
         && !HorizonInstanceManager::instance()->contains(m_instanceId))
         return;

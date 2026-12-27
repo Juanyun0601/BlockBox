@@ -541,9 +541,14 @@ SideBar QScrollArea > QWidget {
 
 /* 侧边栏分隔线 */
 QFrame#sideSeparator {
-    background-color: @BORDER_LIGHT@;
-    max-width: 1px;
-    min-width: 1px;
+    background-color: transparent;
+    border-left: 1px solid @BORDER_LIGHT@;
+    max-width: 5px;
+    min-width: 5px;
+}
+
+QFrame#sideSeparator:hover {
+    border-left: 1px solid @PRIMARY@;
 }
 
 /* 侧边栏一级导航按�?�?默认�?*/
@@ -596,6 +601,10 @@ QLabel#parentNavTextLabel {
     font-size: 10px;
     font-weight: 500;
     letter-spacing: 0.02em;
+}
+
+QLabel#parentNavTextLabel[sidebarExpanded="true"] {
+    font-size: 12px;
 }
 
 /* 侧边栏导航徽�?*/
@@ -3490,7 +3499,7 @@ QWidget#aiChatWelcomeWidget {
 QLabel#aiChatWelcomeTitleLabel {
     font-size: 26px;
     font-weight: 700;
-    color: @TEXT_PRIMARY@;
+    color: @ACCENT_TEXT@;
 }
 
 QLabel#aiChatWelcomeDescLabel {
@@ -3537,21 +3546,53 @@ QWidget#bubbleActionsWidget {
 }
 
 QFrame#aiChatUserBubble {
-    background: transparent;
-    border: 1px solid @BORDER@;
-    border-radius: 12px;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 @PRIMARY@, stop:1 @PRIMARY_DARK@);
+    border: none;
+    border-radius: 16px;
 }
 
 QFrame#aiChatUserBubble QLabel#msgContent {
-    color: @TEXT_SECONDARY@;
+    color: @TEXT_ON_PRIMARY@;
     background: transparent;
     font-size: 14px;
 }
 
 QFrame#aiChatAiBubble {
-    background: transparent;
+    background-color: @BG_CARD@;
     border: 1px solid @BORDER@;
-    border-radius: 12px;
+    border-radius: 16px;
+}
+
+QWidget#aiChatAiHeader {
+    background: transparent;
+}
+
+QLabel#aiChatAiAvatar {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 @PRIMARY_GRAD1@, stop:1 @PRIMARY@);
+    color: @TEXT_ON_PRIMARY@;
+    border: none;
+    border-radius: 8px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+QLabel#aiChatAiName {
+    color: @TEXT_PRIMARY@;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+QLabel#aiChatAiTag {
+    color: @ACCENT_TEXT@;
+    background-color: @PRIMARY_RGBA_15@;
+    border: 1px solid @PRIMARY_RGBA_38@;
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 600;
 }
 
 QFrame#aiChatAiBubble QLabel#msgContent {
@@ -3609,12 +3650,12 @@ QPushButton#bubbleActionBtn {
 }
 
 QPushButton#bubbleActionBtn:hover {
-    background: @BLACK_RGBA_0.06@;
+    background: @PRIMARY_RGBA_15@;
     border-radius: 14px;
 }
 
 QPushButton#bubbleActionBtn[active="true"] {
-    background: @LINK_RGBA_0.10@;
+    background: @PRIMARY_RGBA_20@;
     border-radius: 14px;
 }
 
@@ -3855,6 +3896,16 @@ QFrame#aiChatRefChip {
     background: @PRIMARY_BG@;
     border: 1px solid @PRIMARY_LIGHT@;
     border-radius: 8px;
+}
+
+/* 用户气泡已经填充主题色，引用标签改成半透明白底，避免和气泡底色糊在一起 */
+QFrame#aiChatUserBubble QFrame#aiChatRefChip {
+    background-color: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.36);
+}
+
+QFrame#aiChatUserBubble QLabel#aiChatRefChipLabel {
+    color: @TEXT_ON_PRIMARY@;
 }
 
 QLabel#aiChatRefChipLabel {
@@ -12382,8 +12433,10 @@ QListView::item:focus {
  * Section 41. AI Agent 工具步骤卡片样式
  * ============================================================ */
 QWidget#agentStepsContainer {
-    background-color: transparent;
-    border: none;
+    background-color: @BG_CARD@;
+    border: 1px solid @PRIMARY_RGBA_20@;
+    border-left: 3px solid @PRIMARY@;
+    border-radius: 12px;
 }
 
 /* 工具/搜索过程行：一轮一行纯文字样式 */
@@ -13071,6 +13124,33 @@ QLabel#subNavSectionLabel {
     color: @TEXT_TERTIARY@;
     letter-spacing: 1px;
     background-color: transparent;
+}
+
+/* 子导航分组标题改成可拖拽的扁平按钮后，保持原来的标签外观 */
+QPushButton#subNavSectionLabel {
+    font-size: 11px;
+    font-weight: 600;
+    color: @TEXT_TERTIARY@;
+    letter-spacing: 1px;
+    background-color: transparent;
+    border: none;
+    padding: 0;
+    text-align: left;
+}
+
+QPushButton#subNavSectionLabel:hover,
+QPushButton#subNavSectionLabel:pressed {
+    background-color: transparent;
+    color: @TEXT_TERTIARY@;
+}
+
+/* 界面编辑模式下子导航里当前选中的项 / 分组 */
+QPushButton#subNavSectionLabel[editSelected="true"] {
+    color: @ACCENT_TEXT@;
+}
+
+QPushButton#subNavButton[editSelected="true"] {
+    border: 1px solid @PRIMARY@;
 }
 
 QPushButton#bindFolderBtn {
@@ -14358,6 +14438,130 @@ QFrame#obwFooter QPushButton#obwBtnPrimary {
 QFrame#obwFooter QPushButton#obwBtnSecondary {
     min-width: 88px;
     padding: 8px 18px;
+}
+
+/* ============================================================
+ * Section 50b. PromoSharePage 推荐分享页（第三次启动方块盒子时展示）
+ * ============================================================ */
+QWidget#PromoSharePage {
+    background-color: transparent;
+}
+/* 页面本体：延续新手引导的渐变底，铺满内容区，无圆角边框 */
+QFrame#promoShareCard {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                      stop:0 @BG_CARD@, stop:1 @BG_CONTENT@);
+    border: none;
+    border-radius: 0;
+}
+QScrollArea#promoShareScroll,
+QScrollArea#promoShareScroll > QWidget,
+QScrollArea#promoShareScroll > QWidget > QWidget,
+QWidget#promoShareContent {
+    background-color: transparent;
+    border: none;
+}
+QLabel#promoShareLogo {
+    background-color: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 26px;
+}
+QLabel#promoShareHeroTag {
+    background-color: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 11px;
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+}
+QLabel#promoShareHeroTitle {
+    color: #FFFFFF;
+    font-size: 25px;
+    font-weight: 800;
+}
+QLabel#promoShareHeroDesc {
+    color: rgba(255, 255, 255, 0.88);
+    font-size: 12.5px;
+}
+QLabel#promoShareSectionTitle {
+    color: @TEXT_PRIMARY@;
+    font-size: 14.5px;
+    font-weight: 700;
+}
+QLabel#promoShareSectionHint {
+    color: @TEXT_TERTIARY@;
+    font-size: 11.5px;
+}
+QFrame#promoShareCardItem {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 18px;
+}
+QFrame#promoShareCardItem:hover {
+    border-color: @PRIMARY_MEDIUM@;
+}
+QLabel#promoShareIconBadge {
+    background-color: @PRIMARY_RGBA_38@;
+    border: 1px solid @PRIMARY_RGBA_102@;
+    border-radius: 12px;
+}
+QLabel#promoShareCardTitle {
+    color: @TEXT_PRIMARY@;
+    font-size: 14.5px;
+    font-weight: 700;
+}
+QLabel#promoShareCardDesc {
+    color: @TEXT_TERTIARY@;
+    font-size: 12px;
+}
+QPushButton#promoShareActionBtn {
+    background-color: @PRIMARY_RGBA_38@;
+    border: 1px solid @PRIMARY_RGBA_102@;
+    border-radius: 10px;
+    color: @ACCENT_TEXT@;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 7px 14px;
+    min-width: 0;
+}
+QPushButton#promoShareActionBtn:hover {
+    background-color: @PRIMARY_RGBA_64@;
+    border-color: @PRIMARY@;
+}
+QPushButton#promoShareActionBtn:pressed {
+    background-color: @PRIMARY_RGBA_102@;
+}
+QPushButton#promoShareActionBtn:focus {
+    border-color: @PRIMARY@;
+}
+QLabel#promoShareNote {
+    color: @TEXT_TERTIARY@;
+    font-size: 11.5px;
+}
+QLabel#promoShareNote[state="ok"] {
+    color: @ACCENT_TEXT@;
+    font-weight: 600;
+}
+QPushButton#promoShareStartBtn {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                      stop:0 @PRIMARY@, stop:1 @PRIMARY_DARK@);
+    border: 1px solid transparent;
+    border-radius: 10px;
+    color: @TEXT_ON_PRIMARY@;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 9px 28px;
+    min-width: 150px;
+}
+QPushButton#promoShareStartBtn:hover {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                      stop:0 @PRIMARY_HOVER@, stop:1 @PRIMARY_DARK@);
+}
+QPushButton#promoShareStartBtn:pressed {
+    background-color: @PRIMARY_PRESSED@;
+}
+QPushButton#promoShareStartBtn:focus {
+    border-color: rgba(255, 255, 255, 0.45);
 }
 
 /* ============================================================
@@ -19983,4 +20187,135 @@ QPushButton#modDetailPageBtn:disabled {
     color: @TEXT_TERTIARY@;
     background: transparent;
     font-size: 11px;
+}
+
+/* ============================================================
+ * Section 42. Interface edit mode (2026-12)
+ * ============================================================ */
+
+/* Top bar edit toggle */
+QPushButton#topBarEditBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 4px;
+    color: @TEXT_SECONDARY@;
+}
+
+QPushButton#topBarEditBtn:hover {
+    background-color: @BG_HOVER@;
+    color: @ACCENT_TEXT@;
+}
+
+QPushButton#topBarEditBtn:pressed {
+    background-color: @BG_PRESSED@;
+}
+
+QPushButton#topBarEditBtn:checked {
+    background-color: @PRIMARY_RGBA_20@;
+    border: 1px solid @PRIMARY@;
+}
+
+/* Selected top bar function button */
+QPushButton#topBarBackBtn[editSelected="true"],
+QPushButton#topBarScrollToTopBtn[editSelected="true"],
+QPushButton#topBarRefreshBtn[editSelected="true"],
+QPushButton#topBarScanBtn[editSelected="true"] {
+    background-color: @PRIMARY_RGBA_20@;
+    border: 1px solid @PRIMARY@;
+}
+
+/* Selected sidebar entry */
+QPushButton#parentNavButton[editSelected="true"] {
+    background-color: @PRIMARY_RGBA_10@;
+    border: 1px solid @PRIMARY@;
+    border-radius: 12px;
+}
+
+/* Selected More page entry card */
+QWidget#resourcesCard[editSelected="true"] {
+    background-color: @BG_HOVER@;
+    border: 1px solid @PRIMARY@;
+}
+
+/* Selected home big card */
+QWidget#homeCard[editSelected="true"] {
+    border: 1px solid @PRIMARY@;
+    border-radius: 16px;
+}
+
+/* Selected quick link / website button inside a home card */
+QPushButton#quickLinkCard[editSelected="true"],
+QPushButton#websiteCard[editSelected="true"] {
+    border: 1px solid @PRIMARY@;
+}
+
+/* Floating edit bar */
+QWidget#uiEditBar {
+    background-color: @BG_CARD@;
+    border: 1px solid @BORDER@;
+    border-radius: 14px;
+}
+
+QLabel#uiEditBarTitle {
+    background: transparent;
+    color: @TEXT_PRIMARY@;
+    font-size: 13px;
+    font-weight: 700;
+    border: none;
+}
+
+QLabel#uiEditBarContext {
+    background: transparent;
+    color: @TEXT_SECONDARY@;
+    font-size: 12px;
+    border: none;
+}
+
+QPushButton#uiEditBarBtn {
+    background-color: @BG_SECONDARY@;
+    border: 1px solid @BORDER@;
+    border-radius: 8px;
+    color: @TEXT_PRIMARY@;
+    padding: 5px 10px;
+    font-size: 12px;
+}
+
+QPushButton#uiEditBarBtn:hover {
+    background-color: @BG_HOVER@;
+    border-color: @PRIMARY_RGBA_38@;
+}
+
+QPushButton#uiEditBarBtn:disabled {
+    color: @TEXT_DISABLED@;
+    background-color: @BG_DISABLED@;
+}
+
+QPushButton#uiEditBarDone {
+    background-color: @PRIMARY@;
+    border: none;
+    border-radius: 8px;
+    color: @TEXT_ON_PRIMARY@;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QPushButton#uiEditBarDone:hover {
+    background-color: @PRIMARY_HOVER@;
+}
+
+/* Home card edit handle (only visible in interface edit mode) */
+QPushButton#homeCardEditHandle {
+    background-color: @PRIMARY@;
+    color: @TEXT_ON_PRIMARY@;
+    border: none;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 8px;
+}
+
+QPushButton#homeCardEditHandle:hover {
+    background-color: @PRIMARY_HOVER@;
 }

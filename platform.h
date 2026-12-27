@@ -111,6 +111,10 @@ namespace Platform {
 #endif
     }
 
+    // 桌面端能否使用「电脑触屏控件」：Windows 的游戏在独立窗口里，鸿蒙电脑
+    // 的游戏画在启动器窗口上，两边都能铺屏幕按键；其它桌面平台暂不支持。
+    bool supportsDesktopTouchControls();
+
     // 获取应用数据目录
     QString getDataDirectory();
 

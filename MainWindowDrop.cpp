@@ -26,6 +26,8 @@
 #include "platform.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/Safety.h"
+#include "utils/UiDragDrop.h"
+#include "utils/UiLayoutStore.h"
 #include "utils/Saves/DataPackManager.h"
 #include "utils/ServersDatIO.h"
 #include "utils/SettingsManager.h"
@@ -60,6 +62,12 @@
 #include <QUrl>
 
 namespace {
+
+/** 界面编辑模式的内部拖拽：绝不能走文件拖放的识别/覆盖层 */
+bool isUiEditDrag(const QMimeData *mime)
+{
+    return mime && mime->hasFormat(QString::fromLatin1(UiDragDrop::mimeType()));
+}
 
 /** 「上次装进哪个实例」和「以后不再询问」两个设置键 */
 const char *kDropLastInstance = "universalDrop/lastInstance";
@@ -368,6 +376,16 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
         return;
     }
 
+    // 编辑模式下不激活文件拖放；界面编辑自己的拖拽也绝不能被识别成拖文件
+    if (UiLayoutStore::instance()->isEditMode() || isUiEditDrag(event->mimeData())) {
+        m_pendingDropItems.clear();
+        m_dropTargetInstance.clear();
+        if (m_dropOverlay && m_dropOverlay->isActive())
+            m_dropOverlay->deactivate();
+        event->ignore();
+        return;
+    }
+
     const QList<UniversalDrop::Item> items = UniversalDrop::classifyMime(event->mimeData());
     if (items.isEmpty()) {
         m_pendingDropItems.clear();
@@ -395,6 +413,16 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void MainWindow::dragMoveEvent(QDragMoveEvent *event)
 {
+    if (UiLayoutStore::instance()->isEditMode()
+        || (event->mimeData() && isUiEditDrag(event->mimeData()))) {
+        m_pendingDropItems.clear();
+        m_dropTargetInstance.clear();
+        if (m_dropOverlay && m_dropOverlay->isActive())
+            m_dropOverlay->deactivate();
+        event->ignore();
+        return;
+    }
+
     const QString previousTarget = m_dropTargetInstance;
     if (event->mimeData())
         m_dropTargetInstance = dropInstanceUnderCursor(mapToGlobal(event->position().toPoint()));
@@ -442,6 +470,16 @@ void MainWindow::dragLeaveEvent(QDragLeaveEvent *event)
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
+    if (UiLayoutStore::instance()->isEditMode()
+        || (event->mimeData() && isUiEditDrag(event->mimeData()))) {
+        if (m_dropOverlay && m_dropOverlay->isActive())
+            m_dropOverlay->deactivate();
+        m_pendingDropItems.clear();
+        m_dropTargetInstance.clear();
+        event->ignore();
+        return;
+    }
+
     if (m_dropOverlay && m_dropOverlay->isActive())
         m_dropOverlay->deactivate();
     m_pendingDropItems.clear();

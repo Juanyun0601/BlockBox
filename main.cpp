@@ -61,6 +61,7 @@
 #include "utils/LauncherLogger.h"
 #include "utils/LowConfigMode.h"
 #include "utils/PerformanceMonitor.h"
+#include "utils/PromoShareSchedule.h"
 #include "utils/QuickLaunchManager.h"
 #include "utils/ResourceManager.h"
 #include "utils/SettingsManager.h"
@@ -75,6 +76,9 @@ namespace {
 
 /// blockbox:// 一键加入链接的 IPC 通道名：浏览器为新链接再起的进程靠它转交给已运行的实例
 constexpr char kJoinIpcServerName[] = "BlockBox-join-ipc";
+
+/// 「请正在运行的实例正常退出」的 IPC 通道名（构建脚本重新链接前用，避免强杀留下异常退出记录）
+constexpr char kQuitIpcServerName[] = "BlockBox-quit-ipc";
 
 /// 转发桌面 .blockbox 快捷启动文件时加的行前缀（与一键加入链接共用一条 IPC 通道）
 constexpr char kQuickLaunchFilePrefix[] = "blockbox-file:";
@@ -726,6 +730,14 @@ int main(int argc, char *argv[])
     const bool isFirstRun = !QSettings("BlockBox", "BlockBox")
                                 .value("onboarding/completed", false).toBool();
 
+    // 启动次数：第三次启动且引导已走完时展示一次推荐分享页（每个实际启动的进程只记一次）。
+    // 若第三次启动时还在引导里就先不弹、也不标记已展示；引导结束后下一次启动会自动补上。
+    // 通过 blockbox:// 链接 / .blockbox 文件拉起的这次先不弹，免得盖住加入 / 启动流程。
+    QSettings launchSettings("BlockBox", "BlockBox");
+    const bool promoDue = PromoShareSchedule::dueOnLaunch(launchSettings, !isFirstRun);
+    const bool showPromoShare = joinUrlArgument.isEmpty() && quickLaunchFileArgument.isEmpty()
+                                && promoDue;
+
     // 初始化应用数据目录，确保BlockBox和.minecraft文件夹被创建
     startupWidget->updateProgress(10, QCoreApplication::translate("MainWindow", "正在初始化数据目录..."));
     PerformanceMonitor::instance()->startMeasurement("数据目录初始化");
@@ -825,6 +837,39 @@ int main(int argc, char *argv[])
     {
         joinIpcServer->deleteLater();
     }
+
+    // 构建脚本 / 外部工具请求正在运行的实例正常退出：
+    // 走和托盘菜单「退出方块盒子」同一条收尾流程，避免被强杀后下次启动误报异常退出。
+    QLocalServer *quitIpcServer = new QLocalServer(&a);
+    QLocalServer::removeServer(QString::fromLatin1(kQuitIpcServerName));
+    if (quitIpcServer->listen(QString::fromLatin1(kQuitIpcServerName)))
+    {
+        QObject::connect(quitIpcServer, &QLocalServer::newConnection,
+                         [&w, quitIpcServer]() {
+            while (QLocalSocket *connection = quitIpcServer->nextPendingConnection())
+            {
+                QObject::connect(connection, &QLocalSocket::disconnected,
+                                 connection, &QLocalSocket::deleteLater);
+                QObject::connect(connection, &QLocalSocket::readyRead,
+                                 [&w, connection]() {
+                    QByteArray buffer = connection->property("quitBuffer").toByteArray();
+                    buffer += connection->readAll();
+                    if (!buffer.contains('\n'))
+                    {
+                        connection->setProperty("quitBuffer", buffer);
+                        return;
+                    }
+                    connection->setProperty("quitBuffer", QByteArray());
+                    if (buffer.contains("quit"))
+                        w.quitFromTray();
+                });
+            }
+        });
+    }
+    else
+    {
+        quitIpcServer->deleteLater();
+    }
 #endif
 
     // 在线资源收藏 ↔ 论坛账号 同步器（监听收藏增删并在登录后对账补传）
@@ -852,7 +897,7 @@ int main(int argc, char *argv[])
         
         // 启动进度已经到 100%，不必再固定空等：立即隐藏启动窗口显示主窗口
         QTimer::singleShot(0, [&w, startupWidget, isFirstRun, joinUrlArgument,
-                                 quickLaunchFileArgument]() {
+                                 quickLaunchFileArgument, showPromoShare]() {
             bbStartupTrace(QStringLiteral("准备显示主窗口"));
             startupWidget->hideStartup();
             w.show();
@@ -981,10 +1026,19 @@ int main(int argc, char *argv[])
                     w.showOnboardingPage(true);
                 });
             } else {
-                maybeShowImportantAnnouncement(&w, [&w, reportCrashThen]() {
-                    reportCrashThen([&w]() {
+                maybeShowImportantAnnouncement(&w, [&w, reportCrashThen, showPromoShare]() {
+                    reportCrashThen([&w, showPromoShare]() {
                         maybeCheckUpdates(&w);
                         startSurveyPolling(&w);
+                        if (showPromoShare) {
+                            // 第三次启动的推荐分享页：公告 / 崩溃报告之后展示，
+                            // 只展示这一次；点「继续使用方块盒子」或顶栏返回都回主页。
+                            QTimer::singleShot(350, &w, [&w]() {
+                                QSettings settings("BlockBox", "BlockBox");
+                                PromoShareSchedule::markShown(settings);
+                                w.showPromoSharePage();
+                            });
+                        }
                     });
                 });
                 handlePendingExternalActions();

@@ -739,11 +739,6 @@ QWidget *InstanceSelectPage::buildMasonryInstanceCard(const QFileInfo &instanceI
         logo->setPixmap(MasonryContentCard::makeLogoPixmap(c1, c2, letter, badgeSize));
     }
     MasonryContentCard::placeLogo(logo, true, kCardW - 2, bannerH);
-    auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-    logoShadow->setBlurRadius(4);
-    logoShadow->setOffset(0, 1);
-    logoShadow->setColor(QColor(0, 0, 0, 180));
-    logo->setGraphicsEffect(logoShadow);
     logo->raise();
 
     auto *body = new QWidget(card);
@@ -761,17 +756,17 @@ QWidget *InstanceSelectPage::buildMasonryInstanceCard(const QFileInfo &instanceI
     auto *chipsWidget = new QWidget(body);
     auto *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        auto *chip = new QLabel(text);
-        chip->setObjectName("contentChip");
-        chipsLayout->addWidget(chip);
+    chipsLayout->setSpacing(12);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(
+            CardMetaLabel::makeMasonryChip(iconPath, text, chipsWidget));
     };
-    if (!data.versionNumber.isEmpty()) addChip(data.versionNumber);
-    if (!data.loaderType.isEmpty()) addChip(data.loaderType);
-    QLabel *sizeChip = new QLabel(tr("计算中..."));
-    sizeChip->setObjectName("contentChip");
-    sizeChip->setStyleSheet(sizeChip->styleSheet());
+    addChip(CardMetaIcons::version(), data.versionNumber);
+    addChip(CardMetaIcons::loader(), data.loaderType);
+    auto *sizeChip = CardMetaLabel::makeMasonryChip(CardMetaIcons::size(),
+                                                    tr("计算中..."), chipsWidget);
     if (data.sizeBytes < 0)
     {
         sizeChip->setText(tr("计算中..."));
@@ -786,8 +781,8 @@ QWidget *InstanceSelectPage::buildMasonryInstanceCard(const QFileInfo &instanceI
     chipsLayout->addWidget(sizeChip);
     const QString category = SettingsManager::instance()->getInstanceCategory(instanceInfo.absoluteFilePath());
     if (!category.isEmpty()) {
-        QLabel *categoryChip = new QLabel(category);
-        categoryChip->setObjectName("contentChip");
+        auto *categoryChip = CardMetaLabel::makeMasonryChip(
+            CardMetaIcons::category(), category, chipsWidget);
         categoryChip->setProperty("categoryChip", true);
         chipsLayout->addWidget(categoryChip);
     }

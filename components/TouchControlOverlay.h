@@ -8,13 +8,16 @@
 
 #include "utils/MobileControlSettings.h"
 
+class QResizeEvent;
+
 /**
- * @brief 游戏内触屏键位悬浮层（安卓版）
+ * @brief 游戏内触屏键位悬浮层（手机 / 触屏电脑）
  * @author BlockBox Team
  *
- * 游戏运行期间铺在主窗口上的透明控件层：按「操作设置」里保存的触屏布局
- * 画出摇杆（或方向键 / 点击移动区）和动作按钮，手指操作时把输入转成信号
- * 发给游戏进程（见 GameLauncher::sendTouchInput 的输入桥协议）。
+ * 游戏运行期间铺在游戏画面上的透明控件层：按「操作设置」里保存的触屏布局
+ * 画出摇杆（或方向键 / 点击移动区）和动作按钮，手指 / 鼠标操作时把输入
+ * 转成信号发给游戏进程（见 GameLauncher::sendTouchInput 的输入桥协议）。
+ * 手机、鸿蒙电脑上铺在启动器窗口里；Windows 上是独立的顶层悬浮窗。
  *
  * 布局坐标按屏幕比例保存（MobileControlSettings::TouchControl），左手持机
  * 时显示位置整体镜像，不改动保存的布局。除了控件之外的区域都是拖动视角。
@@ -26,8 +29,20 @@ class TouchControlOverlay : public QWidget
 public:
     explicit TouchControlOverlay(QWidget *parent = nullptr);
 
+    /**
+     * @brief 做成独立悬浮窗口（Windows 桌面的游戏在另一个进程的窗口里）
+     *
+     * 不抢焦点、不进任务栏、始终浮在最上面；窗口本身带一点几乎看不见的
+     * 底色，保证整块区域都能接到触屏 / 鼠标事件（拖动空白处转视角）。
+     * 需在第一次 show 之前调用。
+     */
+    void setFloatingOverlay(bool enabled);
+
     /** 重新读取操作设置（触屏布局 / 按钮大小 / 不透明度等），显示前调用 */
     void refreshFromSettings();
+
+    /** 松开当前所有按住的按钮 / 摇杆（切换目标游戏窗口时用，避免按键卡住） */
+    void releaseAllInput();
 
 signals:
     /** 摇杆 / 方向键输出：x、y 归一化到 -1~1，松手归零 */
@@ -46,6 +61,7 @@ signals:
 protected:
     bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
@@ -88,6 +104,7 @@ private:
     qreal m_moveY = 0.0;
     int m_dpadZone = -1;                         ///< 方向键方案下当前按住的分区（0~3）
     bool m_layoutLoaded = false;
+    bool m_floatingOverlay = false;              ///< 独立悬浮窗口模式（Windows 桌面游戏窗口）
 };
 
 #endif // TOUCHCONTROLOVERLAY_H

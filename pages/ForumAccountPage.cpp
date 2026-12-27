@@ -7,6 +7,7 @@
 #include "ForumAccountPage.h"
 
 #include "pages/PlaytimeStatsPage.h"
+#include "pages/settings/StarlingAccountsPage.h"
 
 #include "SkinStationPage.h"
 
@@ -92,6 +93,7 @@
 #include "utils/ThemeManager.h"
 #include "utils/UiMetrics.h"
 #include "utils/horizon/HorizonSession.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/links/LinkRouter.h"
 
 namespace
@@ -2136,6 +2138,7 @@ QWidget *ForumAccountPage::buildCharactersContent(QWidget *parent)
     // 顶部提示 + 「制作皮肤」/「添加角色」：账户的增删和皮肤都在这一页完成
     // 两个按钮做成纯文字按钮（无外框），和右侧页签条的轻量感保持一致
     auto *header = new QWidget(m_charactersPage);
+    m_charactersHeader = header;
     auto *headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->setSpacing(10);
@@ -2191,8 +2194,24 @@ QWidget *ForumAccountPage::buildCharactersContent(QWidget *parent)
     // 瀑布流布局直接装在容器控件上（与内容列表页的用法一致）
     auto *container = new QWidget(m_charactersPage);
     container->setObjectName(QStringLiteral("fbCharContainer"));
+    m_charactersContainer = container;
     m_charactersLayout = new MasonryLayout(container, 0, 12, 12);
     layout->addWidget(container);
+
+#ifdef Q_OS_ANDROID
+    // Rust 版的角色页签直接用内置 Starling 的角色内容；账户管理页的外壳、资料卡和页签
+    // 仍然是电脑端这一套。切换版本时在 setRustMode 里显示 / 隐藏。
+    m_starlingAccountsPage = new StarlingAccountsPage(m_charactersPage, true);
+    connect(m_starlingAccountsPage, &StarlingAccountsPage::skinsRequested, this,
+            &ForumAccountPage::starlingSkinsRequested);
+    connect(m_starlingAccountsPage, &StarlingAccountsPage::accountsChanged, this,
+            [this]() { updateAndroidStarlingRolesHint(); });
+    connect(m_starlingAccountsPage, &StarlingAccountsPage::addRoleRequested, this,
+            &ForumAccountPage::addGameAccountRequested);
+    layout->addWidget(m_starlingAccountsPage);
+    m_starlingAccountsPage->hide();
+#endif
+
     layout->addStretch(1);
 
     return m_charactersPage;
@@ -6082,6 +6101,21 @@ void ForumAccountPage::openNotificationsTab()
     scrollToTop();
 }
 
+void ForumAccountPage::openAccountGroup(int group)
+{
+    TabIndex tab = CharactersTab;
+    switch (group) {
+    case 1: tab = ThreadsTab; break;
+    case 2: tab = NotificationsTab; break;
+    case 3: tab = PointsTab; break;
+    case 4: tab = PlaytimeTab; break;
+    case 5: tab = SettingsTab; break;
+    default: tab = CharactersTab; break;
+    }
+    setActiveTab(tab);
+    scrollToTop();
+}
+
 void ForumAccountPage::openPlaytimeTab()
 {
     // 年度报告页返回、首页入口都走这里：切到「游玩」页签并回到页顶
@@ -6509,10 +6543,40 @@ void ForumAccountPage::requestRemoteSkin(const QString &accountName, const QStri
     });
 }
 
+void ForumAccountPage::updateAndroidStarlingRolesHint()
+{
+#ifdef Q_OS_ANDROID
+    const QVector<HorizonAndroidApp::AccountInfo> accounts =
+        HorizonAndroidApp::starlingAccounts();
+    QString current;
+    for (const HorizonAndroidApp::AccountInfo &account : accounts) {
+        if (account.selected) {
+            current = account.name;
+            break;
+        }
+    }
+    if (m_statGameAccounts)
+        m_statGameAccounts->setText(QString::number(accounts.size()));
+    if (accounts.isEmpty())
+        setTabHint(tr("还没有游戏账户"));
+    else if (current.isEmpty())
+        setTabHint(tr("共 %1 个游戏账户 · 还没有选中角色").arg(accounts.size()));
+    else
+        setTabHint(tr("共 %1 个游戏账户 · Rust 版用「%2」启动").arg(accounts.size()).arg(current));
+#endif
+}
+
 void ForumAccountPage::reloadCharacters()
 {
     if (!m_charactersLayout)
         return;
+
+#ifdef Q_OS_ANDROID
+    if (m_rustMode && m_starlingAccountsPage) {
+        updateAndroidStarlingRolesHint();
+        return;
+    }
+#endif
 
     // 清空旧卡片
     while (QLayoutItem *item = m_charactersLayout->takeAt(0))
@@ -6832,6 +6896,25 @@ void ForumAccountPage::setRustMode(bool rust)
         return;
 
     m_rustMode = rust;
+#ifdef Q_OS_ANDROID
+    if (m_starlingAccountsPage) {
+        const bool starling = rust;
+        if (m_charactersHeader)
+            m_charactersHeader->setVisible(!starling);
+        if (m_charactersContainer)
+            m_charactersContainer->setVisible(!starling);
+        m_starlingAccountsPage->setVisible(starling);
+        if (starling) {
+            m_starlingAccountsPage->refresh();
+            updateAndroidStarlingRolesHint();
+            if (m_activeTab == CharactersTab)
+                return;
+        } else if (m_activeTab == CharactersTab) {
+            reloadCharacters();
+            return;
+        }
+    }
+#endif
     // 只重排角色页；别的页签的提示文字交给各自的页去写
     if (m_activeTab == CharactersTab)
         reloadCharacters();

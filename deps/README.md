@@ -43,8 +43,8 @@
 
 - `kind: "java"` → `<应用内部目录>/BlockBox/java/<id>`，启动器扫描 Java 时会把这里每个
   子目录都当作候选运行时（要求存在 `bin/java`）。
-- `kind: "graphics"` → `<应用内部目录>/BlockBox/graphics/<id>`，启用后会优先于安装包里
-  内置的那套图形层（见下面「安卓图形层」）。
+- `kind: "graphics"` → `<应用内部目录>/BlockBox/graphics/<id>`；图形层现在只从这里来
+  （见下面「安卓图形层」）。
 - `kind: "runtime"` → `<应用内部目录>/BlockBox/runtime/<id>`。
 
 > **安卓必须装内部目录**（`/data/user/0/<包名>/files`）：放 `/storage/emulated/0`
@@ -77,11 +77,14 @@
 | GL 翻译层 | `libng_gl4es.so`（GL4ES）/ `libMobileGlues.so`（MobileGlues） | 把电脑版 OpenGL 翻译成手机的 OpenGL ES；1.17 起必须 MobileGlues |
 | LWJGL 原生库 | `liblwjgl*.so`、`libopenal.so` | 游戏引擎自己的 native 库 |
 
-- 这套库随安装包内置（`BlockBox.pro` 的 `ANDROID_EXTRA_LIBS`），用户装好启动器就能启动游戏，
-  不需要单独下载。
-- 想换 / 升级图形层时，用 `deps/pack_android_graphics.ps1` 打包，上传到
-  GitHub Releases 后把 `android-runtime.json` 里对应项的 `available` 改成 `true`，
-  用户在「设置 → 图形层」里就能看到更新。
+- 这套库不再随安装包内置（`BlockBox.pro` 不再把它们挂进 `ANDROID_EXTRA_LIBS`）：
+  第一次用手机 Java 版时，新手引导或「设置 → 图形层」会按依赖清单下载
+  `graphics-gl4es`（arm64-v8a / x86_64 各一份），装好后启动游戏会自动铺开使用。
+- 发布 / 更新图形层：用 `deps/pack_android_graphics.ps1 -Abi <abi>` 打包，把生成的两个
+  `graphics-gl4es-android-<abi>.tar.gz` 上传到 GitHub Releases 的 `deps-graphics-gl4es`
+  标签，再把 `android-runtime.json` 里的 `available`、`size`、`sha256` 更新（当前清单已按
+  本地打出的包填好）。图形层 jar 的源文件在 `deps/android-graphics-src/`，原生库在
+  `third_party/zalith/libs/<abi>/`。
 - 重新编窗口层：`pwsh -File android/glfw/build-glfw-so.ps1 -Abi all`（需要 NDK）。
 - 用户可选的渲染层与画面参数在「设置 → 图形层」，存于 `mobile/graphics/*`，
   启动时由 `utils/android/AndroidGraphicsLayer` 换算成 JVM 参数与 gl4es 环境变量。

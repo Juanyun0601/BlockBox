@@ -7,6 +7,14 @@
 #include "SideBar.h"
 
 #include <QDebug>
+#include <QApplication>
+#include <QDrag>
+#include <QHBoxLayout>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMouseEvent>
+#include <QMimeData>
 #include <QScrollArea>
 #include <QSpacerItem>
 #include <QPainter>
@@ -15,9 +23,13 @@
 #include <QPropertyAnimation>
 #include <QSequentialAnimationGroup>
 #include <QScrollBar>
+#include <QSet>
 #include <QShowEvent>
+#include <QTimer>
 
 #include "utils/SettingsManager.h"
+#include "utils/UiDragDrop.h"
+#include "utils/UiLayoutStore.h"
 #include "utils/TouchScroll.h"
 #include "utils/IconHelper.h"
 #include "utils/FavoritesManager.h"
@@ -27,6 +39,13 @@
 #include "utils/android/AndroidGraphicsLayer.h"
 
 namespace {
+
+constexpr int kSidebarWidthMin = 56;
+constexpr int kSidebarWidthMax = 260;
+constexpr int kSidebarWidthDefault = 76;
+constexpr int kSidebarCompactBelow = 68;
+constexpr int kSidebarExpandedAt = 120;
+const char *const kSidebarWidthKey = "uiLayout/sidebarWidth";
 
 /** 手机屏幕矮、导航项多时，把选中的一级导航滚进可视区域 */
 void ensureParentVisible(QScrollArea *scrollArea, QPushButton *button)
@@ -58,6 +77,14 @@ SideBar::~SideBar()
 
 void SideBar::initUI()
 {
+    const int savedWidth = qBound(
+        kSidebarWidthMin,
+        SettingsManager::instance()->getProperty(kSidebarWidthKey, kSidebarWidthDefault).toInt(),
+        kSidebarWidthMax);
+    m_sidebarWidth = savedWidth;
+    m_displayMode = modeForWidth(savedWidth);
+    setFixedWidth(savedWidth);
+
     m_mainLayout = new QVBoxLayout(this);
     m_mainLayout->setContentsMargins(0, 0, 0, 0);
     m_mainLayout->setSpacing(0);
@@ -75,8 +102,14 @@ void SideBar::initUI()
     // Create scroll content widget
     m_scrollContent = new QWidget(m_scrollArea);
     m_scrollLayout = new QVBoxLayout(m_scrollContent);
-    m_scrollLayout->setContentsMargins(0, 8, 0, 8);
+    if (m_displayMode == SidebarDisplayMode::Expanded)
+        m_scrollLayout->setContentsMargins(8, 8, 8, 8);
+    else
+        m_scrollLayout->setContentsMargins(0, 8, 0, 8);
     m_scrollLayout->setSpacing(6);
+    // 编辑模式下左栏内部拖拽排序：只有这个容器接收拖放
+    m_scrollContent->setAcceptDrops(false);
+    m_scrollContent->installEventFilter(this);
 
     m_selectionHighlight = new QWidget(m_scrollContent);
     m_selectionHighlight->setObjectName("sidebarSelectionHighlight");
@@ -93,7 +126,10 @@ void SideBar::initUI()
     // 子导航收起后的"展开"按钮（默认隐藏，子导航面板收起时显示）
     m_expandBtn = new QPushButton(this);
     m_expandBtn->setObjectName("sidebarExpandBtn");
-    m_expandBtn->setFixedSize(60, 56);
+    if (m_displayMode == SidebarDisplayMode::Default)
+        m_expandBtn->setFixedSize(60, 56);
+    else
+        m_expandBtn->setFixedSize(48, 48);
     m_expandBtn->setIcon(QIcon(":/Images/Icons/expand.svg"));
     m_expandBtn->setIconSize(QSize(20, 20));
     m_expandBtn->setCursor(Qt::PointingHandCursor);
@@ -132,6 +168,118 @@ void SideBar::initUI()
     connect(ThemeManager::instance(), &ThemeManager::themeChanged, this,
             [applyThemeIconNormal](ThemeManager::ThemeType) { applyThemeIconNormal(); });
     applyThemeIconNormal();
+
+    // 界面编辑：顺序变化时重建；选中项 / 编辑模式切换时更新高亮
+    UiLayoutStore *layoutStore = UiLayoutStore::instance();
+    connect(layoutStore, &UiLayoutStore::layoutChanged, this, [this](const QString &scope) {
+        if (scope == QLatin1String("sidebar"))
+            refreshNavStructure();
+    });
+    connect(layoutStore, &UiLayoutStore::selectionChanged, this, &SideBar::applyEditHighlights);
+    connect(layoutStore, &UiLayoutStore::editModeChanged, this, [this](bool enabled) {
+        applyEditHighlights();
+        applyCheckedState();
+        if (m_scrollContent)
+            m_scrollContent->setAcceptDrops(enabled);
+        // 编辑模式下只保留导航项的选中/拖拽，展开子导航和底部更新入口都锁住
+        if (m_expandBtn)
+            m_expandBtn->setEnabled(!enabled);
+        if (m_updateButton)
+            m_updateButton->setEnabled(!enabled);
+        if (!enabled) {
+            m_dragPressButton = nullptr;
+            if (m_dropIndicator)
+                m_dropIndicator->hideLine();
+        }
+    });
+    if (m_scrollContent)
+        m_scrollContent->setAcceptDrops(layoutStore->isEditMode());
+}
+
+SideBar::SidebarDisplayMode SideBar::modeForWidth(int width) const
+{
+    if (width < kSidebarCompactBelow)
+        return SidebarDisplayMode::Compact;
+    if (width >= kSidebarExpandedAt)
+        return SidebarDisplayMode::Expanded;
+    return SidebarDisplayMode::Default;
+}
+
+void SideBar::clearParentItemWidgets()
+{
+    if (!m_scrollLayout)
+        return;
+    while (QLayoutItem *item = m_scrollLayout->takeAt(0))
+    {
+        if (QWidget *w = item->widget())
+        {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+    m_parentButtons.clear();
+    m_parentIconLabels.clear();
+    m_parentTextLabels.clear();
+    m_dragPressButton = nullptr;
+    m_suppressNextClick = false;
+}
+
+void SideBar::setSidebarWidth(int width)
+{
+    width = qBound(kSidebarWidthMin, width, kSidebarWidthMax);
+    if (m_sidebarWidth == width)
+        return;
+
+    m_sidebarWidth = width;
+    setFixedWidth(width);
+
+    const SidebarDisplayMode mode = modeForWidth(width);
+    if (mode != m_displayMode)
+    {
+        m_displayMode = mode;
+        applyDisplayMode();
+    }
+
+    SettingsManager::instance()->setProperty(kSidebarWidthKey, width);
+    emit sidebarWidthChanged(width);
+}
+
+void SideBar::applyDisplayMode()
+{
+    if (m_scrollLayout)
+    {
+        if (m_displayMode == SidebarDisplayMode::Expanded)
+            m_scrollLayout->setContentsMargins(8, 8, 8, 8);
+        else
+            m_scrollLayout->setContentsMargins(0, 8, 0, 8);
+    }
+
+    clearParentItemWidgets();
+    renderParentItems();
+
+    for (QPushButton *button : m_parentButtons)
+    {
+        if (button->property("parentIndex").toInt() == m_selectedParentIndex)
+        {
+            button->setChecked(true);
+            ensureParentVisible(m_scrollArea, button);
+            break;
+        }
+    }
+    refreshNavIcons();
+    initSelectionHighlight();
+    applyEditHighlights();
+    // 刚重建的按钮要等布局跑完才有正确 y 坐标，下一轮事件循环再贴一次指示条
+    QTimer::singleShot(0, this, [this]() { initSelectionHighlight(); });
+
+    if (m_expandBtn)
+    {
+        if (m_displayMode == SidebarDisplayMode::Default)
+            m_expandBtn->setFixedSize(60, 56);
+        else
+            m_expandBtn->setFixedSize(48, 48);
+    }
 }
 
 void SideBar::showEvent(QShowEvent *event)
@@ -147,6 +295,9 @@ void SideBar::showEvent(QShowEvent *event)
 void SideBar::buildNavStructure()
 {
     SettingsManager *settings = SettingsManager::instance();
+    UiLayoutStore *layoutStore = UiLayoutStore::instance();
+    PluginManager *pluginManager = PluginManager::instance();
+    const QList<PluginPageEntry> pluginEntries = pluginManager->enabledMoreEntries();
 
     m_parentItems.clear();
 
@@ -154,20 +305,23 @@ void SideBar::buildNavStructure()
     // 否则「发布 / 更多 / 反馈」这些按索引定位的入口会整体前移一位
     {
         NavItem home;
+        home.id = QStringLiteral("home");
         home.text = tr("首页");
         home.iconPath = ":/Images/Icons/nav_home.svg";
         home.isParentItem = true;
-        home.hideInSidebar = !settings->isHomeButtonVisible();
+        home.hideInSidebar = !settings->isHomeButtonVisible() || layoutStore->isInMore(home.id);
         m_parentItems.append(home);
     }
 
     // 资源 - 有子项（含分组），子导航内容随版本（Java版/基岩版）切换
     {
         NavItem resources;
+        resources.id = QStringLiteral("resources");
         resources.text = tr("资源");
         resources.iconPath = ":/Images/Icons/nav_resources.svg";
         resources.isParentItem = true;
-        resources.hideInSidebar = !settings->isResourcesButtonVisible();
+        resources.hideInSidebar = !settings->isResourcesButtonVisible()
+                                 || layoutStore->isInMore(resources.id);
 
         if (m_rustMode)
         {
@@ -177,7 +331,11 @@ void SideBar::buildNavStructure()
             newGameSection.isSectionLabel = true;
 
             NavItem installInstance;
+#ifdef Q_OS_ANDROID
+            installInstance.text = tr("版本与资源");
+#else
             installInstance.text = tr("安装新实例");
+#endif
             installInstance.iconPath = ":/Images/Icons/nav_install.svg";
             newGameSection.children.append(installInstance);
 
@@ -372,10 +530,12 @@ void SideBar::buildNavStructure()
     // 与设置页内容堆栈的页签顺序一一对应。
     {
         NavItem settingsItem;
+        settingsItem.id = QStringLiteral("settings");
         settingsItem.text = tr("设置");
         settingsItem.iconPath = ":/Images/Icons/nav_settings.svg";
         settingsItem.isParentItem = true;
-        settingsItem.hideInSidebar = !settings->isSettingsButtonVisible();
+        settingsItem.hideInSidebar = !settings->isSettingsButtonVisible()
+                                     || layoutStore->isInMore(settingsItem.id);
 
         const auto makeSection = [](const QString &title) {
             NavItem section;
@@ -394,8 +554,9 @@ void SideBar::buildNavStructure()
         NavItem launcherSection = makeSection(tr("启动器"));
         launcherSection.children.append(makeChild(tr("常规"), ":/Images/Icons/nav_general.svg"));
         launcherSection.children.append(makeChild(tr("样式"), ":/Images/Icons/nav_appearance.svg"));
-        // 操作设置是手机 / 平板专属：桌面端用键鼠，不需要触屏方案与手柄选项
-        if (Platform::isMobile())
+        // 操作设置：手机 / 平板一直有；电脑端支持屏幕触屏控制的平台也显示，
+        // 方便触屏电脑开关屏幕按键、改键位布局
+        if (Platform::isMobile() || Platform::supportsDesktopTouchControls())
             launcherSection.children.append(makeChild(tr("操作设置"), ":/Images/Icons/nav_control.svg"));
         launcherSection.children.append(makeChild(tr("按键绑定"), ":/Images/Icons/nav_advanced.svg"));
         // 高级设置里是 JVM 参数等 Java 版专属项，基岩版 / Rust 版不显示
@@ -451,15 +612,18 @@ void SideBar::buildNavStructure()
     // AI 助手 - 无子项
     {
         NavItem ai;
+        ai.id = QStringLiteral("ai");
         ai.text = tr("AI 助手");
         ai.iconPath = ":/Images/Icons/nav_ai.svg";
         ai.isParentItem = true;
+        ai.hideInSidebar = layoutStore->isInMore(ai.id);
         m_parentItems.append(ai);
     }
 
     // 实例管理 - 有子项（含分组），不在侧边栏显示，通过顶部实例图标进入
     {
         NavItem instanceManage;
+        instanceManage.id = QStringLiteral("instanceManage");
         instanceManage.text = tr("实例管理");
         instanceManage.iconPath = ":/Images/Icons/nav_instance.svg";
         instanceManage.isParentItem = true;
@@ -636,27 +800,33 @@ void SideBar::buildNavStructure()
     // 社区 - 方块盒子论坛首页，无子项（常驻显示）；联机大厅是社区页内的子页面
     {
         NavItem community;
+        community.id = QStringLiteral("community");
         community.text = tr("社区");
         community.iconPath = ":/Images/Icons/nav_forum.svg";
         community.isParentItem = true;
+        community.hideInSidebar = layoutStore->isInMore(community.id);
         m_parentItems.append(community);
     }
 
     // 发布 - 内容发布入口（资源 / 帖子），无子项
     {
         NavItem publish;
+        publish.id = QStringLiteral("publish");
         publish.text = tr("发布");
         publish.iconPath = ":/Images/Icons/nav_publish.svg";
         publish.isParentItem = true;
+        publish.hideInSidebar = layoutStore->isInMore(publish.id);
         m_parentItems.append(publish);
     }
 
     // 更多 - 一级入口放不下的分类都收在这里（顺序与 MorePage 的卡片一致）
     {
         NavItem more;
+        more.id = QStringLiteral("more");
         more.text = tr("更多");
         more.iconPath = ":/Images/Icons/grid.svg";
         more.isParentItem = true;
+        more.hideInSidebar = layoutStore->isInMore(more.id);
 
         NavItem library;
         library.text = tr("方块图书馆");
@@ -705,14 +875,12 @@ void SideBar::buildNavStructure()
 
         // 插件提供的入口（manifest.ui.moreEntries，需 ui:page 权限）：
         // 追加在内置项之后，顺序与更多页「插件入口」卡片一致
-        PluginManager *pm = PluginManager::instance();
-        const QList<PluginPageEntry> pluginEntries = pm->enabledMoreEntries();
         for (const PluginPageEntry &entry : pluginEntries)
         {
-            const PluginInfo info = pm->pluginById(entry.pluginId);
+            const PluginInfo info = pluginManager->pluginById(entry.pluginId);
             NavItem pluginEntry;
             pluginEntry.text = entry.title;
-            const QString iconPath = pm->pluginEntryIconPath(info, entry);
+            const QString iconPath = pluginManager->pluginEntryIconPath(info, entry);
             if (iconPath.isEmpty())
             {
                 pluginEntry.iconPath = ":/Images/Icons/nav_plugin.svg";
@@ -733,10 +901,43 @@ void SideBar::buildNavStructure()
     // 反馈 - 侧边栏底部的反馈列表入口，无子项
     {
         NavItem feedback;
+        feedback.id = QStringLiteral("feedback");
         feedback.text = tr("反馈");
         feedback.iconPath = ":/Images/Icons/feedback.svg";
         feedback.isParentItem = true;
+        feedback.hideInSidebar = layoutStore->isInMore(feedback.id);
         m_parentItems.append(feedback);
+    }
+
+    // 更多页入口被搬到左栏后，作为一级导航项追加在后面（未搬过来时保持隐藏）。
+    // 它们的逻辑索引从 9 起，主窗口按 id 路由到对应页面。
+    for (const QString &entryId : UiLayoutStore::defaultMoreOrder()) {
+        const UiLayoutStore::Meta meta = layoutStore->metaFor(entryId);
+        NavItem item;
+        item.id = entryId;
+        item.text = meta.title;
+        item.iconPath = meta.iconPath;
+        item.isParentItem = true;
+        item.hideInSidebar = !layoutStore->isInSidebar(entryId);
+        item.data = entryId;
+        m_parentItems.append(item);
+    }
+    for (const PluginPageEntry &entry : pluginEntries) {
+        const PluginInfo info = pluginManager->pluginById(entry.pluginId);
+        NavItem item;
+        item.id = UiLayoutStore::pluginEntryId(entry.pluginId, entry.id);
+        item.text = entry.title;
+        const QString iconPath = pluginManager->pluginEntryIconPath(info, entry);
+        if (iconPath.isEmpty()) {
+            item.iconPath = QStringLiteral(":/Images/Icons/nav_plugin.svg");
+        } else {
+            item.iconPath = iconPath;
+            item.iconIsSvg = iconPath.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive);
+        }
+        item.isParentItem = true;
+        item.hideInSidebar = !layoutStore->isInSidebar(item.id);
+        item.data = item.id;
+        m_parentItems.append(item);
     }
 }
 
@@ -746,26 +947,18 @@ void SideBar::renderParentItems()
     m_parentIconLabels.clear();
     m_parentTextLabels.clear();
 
-    for (int i = 0; i < m_parentItems.size(); ++i)
+    auto addItemButton = [this](int i)
     {
         const NavItem &item = m_parentItems[i];
 
-        if (item.hideInSidebar)
-        {
-            continue;
-        }
-
         QPushButton *button = new QPushButton(m_scrollContent);
         button->setObjectName("parentNavButton");
-        button->setFixedSize(60, 56);
         button->setCheckable(true);
         button->setProperty("parentIndex", i);
+        button->setProperty("itemId", item.id);
         button->setProperty("iconPath", item.iconPath);
         button->setCursor(Qt::PointingHandCursor);
-
-        auto *btnLayout = new QVBoxLayout(button);
-        btnLayout->setContentsMargins(0, 6, 0, 4);
-        btnLayout->setSpacing(2);
+        button->setToolTip(item.text);
 
         QLabel *iconLabel = new QLabel(button);
         iconLabel->setObjectName("parentNavIconLabel");
@@ -774,10 +967,43 @@ void SideBar::renderParentItems()
 
         QLabel *textLabel = new QLabel(item.text, button);
         textLabel->setObjectName("parentNavTextLabel");
-        textLabel->setAlignment(Qt::AlignCenter);
+        textLabel->setProperty("sidebarExpanded",
+                               m_displayMode == SidebarDisplayMode::Expanded);
 
-        btnLayout->addWidget(iconLabel, 0, Qt::AlignHCenter);
-        btnLayout->addWidget(textLabel, 0, Qt::AlignHCenter);
+        if (m_displayMode == SidebarDisplayMode::Expanded)
+        {
+            button->setFixedHeight(44);
+            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            auto *btnLayout = new QHBoxLayout(button);
+            btnLayout->setContentsMargins(12, 0, 12, 0);
+            btnLayout->setSpacing(10);
+            textLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            textLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            btnLayout->addWidget(iconLabel, 0, Qt::AlignVCenter);
+            btnLayout->addWidget(textLabel, 1, Qt::AlignVCenter);
+        }
+        else if (m_displayMode == SidebarDisplayMode::Compact)
+        {
+            button->setFixedSize(48, 48);
+            auto *btnLayout = new QVBoxLayout(button);
+            btnLayout->setContentsMargins(0, 0, 0, 0);
+            btnLayout->setSpacing(0);
+            btnLayout->addStretch(1);
+            btnLayout->addWidget(iconLabel, 0, Qt::AlignCenter);
+            btnLayout->addStretch(1);
+            textLabel->setVisible(false);
+            textLabel->setAlignment(Qt::AlignCenter);
+        }
+        else
+        {
+            button->setFixedSize(60, 56);
+            auto *btnLayout = new QVBoxLayout(button);
+            btnLayout->setContentsMargins(0, 6, 0, 4);
+            btnLayout->setSpacing(2);
+            textLabel->setAlignment(Qt::AlignCenter);
+            btnLayout->addWidget(iconLabel, 0, Qt::AlignHCenter);
+            btnLayout->addWidget(textLabel, 0, Qt::AlignHCenter);
+        }
 
         if (!item.iconPath.isEmpty())
         {
@@ -785,15 +1011,48 @@ void SideBar::renderParentItems()
         }
 
         connect(button, &QPushButton::clicked, this, &SideBar::onButtonClicked);
+        button->installEventFilter(this);
 
         m_parentButtons.append(button);
         m_parentIconLabels.append(iconLabel);
         m_parentTextLabels.append(textLabel);
-        m_scrollLayout->addWidget(button, 0, Qt::AlignHCenter);
+        if (m_displayMode == SidebarDisplayMode::Expanded)
+            m_scrollLayout->addWidget(button);
+        else
+            m_scrollLayout->addWidget(button, 0, Qt::AlignHCenter);
+    };
+
+    // 先按「界面编辑」里保存的顺序渲染；再把没写进顺序但又确实可见的项补在后面。
+    // 隐藏项（设置里关掉的入口、没搬到左栏的更多页入口、实例管理）都不渲染。
+    QHash<QString, int> idToIndex;
+    for (int i = 0; i < m_parentItems.size(); ++i)
+    {
+        if (!m_parentItems[i].id.isEmpty())
+            idToIndex.insert(m_parentItems[i].id, i);
+    }
+
+    QSet<int> rendered;
+    const QStringList visualOrder = UiLayoutStore::instance()->sidebarOrder();
+    for (const QString &id : visualOrder)
+    {
+        const int i = idToIndex.value(id, -1);
+        if (i < 0 || m_parentItems[i].hideInSidebar || rendered.contains(i))
+            continue;
+        addItemButton(i);
+        rendered.insert(i);
+    }
+    for (int i = 0; i < m_parentItems.size(); ++i)
+    {
+        if (m_parentItems[i].hideInSidebar || rendered.contains(i))
+            continue;
+        addItemButton(i);
+        rendered.insert(i);
     }
 
     // Add spacer to push items to top
     m_scrollLayout->addItem(new QSpacerItem(0, 0, QSizePolicy::Fixed, QSizePolicy::Expanding));
+
+    applyEditHighlights();
 }
 
 void SideBar::onButtonClicked()
@@ -801,12 +1060,219 @@ void SideBar::onButtonClicked()
     QPushButton *clickedButton = qobject_cast<QPushButton*>(sender());
     if (!clickedButton) return;
 
+    // 拖拽结束后 Qt 有时仍会补发一次 clicked：这一次只吞掉，不切页面
+    if (m_suppressNextClick) {
+        m_suppressNextClick = false;
+        return;
+    }
+
     QVariant parentVar = clickedButton->property("parentIndex");
-    if (parentVar.isValid())
+    if (!parentVar.isValid())
+        return;
+
+    const int parentIndex = parentVar.toInt();
+    UiLayoutStore *layoutStore = UiLayoutStore::instance();
+    if (layoutStore->isEditMode())
     {
-        int parentIndex = parentVar.toInt();
-        setSelectedIndex(parentIndex);
-        emit parentItemClicked(parentIndex);
+        // 编辑模式只选中，不触发页面跳转；要切页面先退出编辑模式
+        const QString itemId = clickedButton->property("itemId").toString();
+        if (!itemId.isEmpty())
+            layoutStore->select(QStringLiteral("sidebar"), itemId);
+        applyCheckedState();
+        return;
+    }
+
+    setSelectedIndex(parentIndex);
+    emit parentItemClicked(parentIndex);
+}
+
+bool SideBar::eventFilter(QObject *watched, QEvent *event)
+{
+    UiLayoutStore *store = UiLayoutStore::instance();
+
+    if (event->type() == QEvent::MouseButtonRelease && m_dragPressButton
+        && watched == m_dragPressButton)
+    {
+        m_dragPressButton = nullptr;
+    }
+
+    if (store->isEditMode())
+    {
+        QPushButton *button = qobject_cast<QPushButton *>(watched);
+        if (button && button->property("parentIndex").isValid())
+        {
+            if (event->type() == QEvent::MouseButtonPress)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->button() == Qt::LeftButton)
+                {
+                    m_dragPressButton = button;
+                    m_dragPressPos = mouse->globalPosition().toPoint();
+                    m_suppressNextClick = false;
+                }
+            }
+            else if (event->type() == QEvent::MouseMove && m_dragPressButton == button)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->buttons() & Qt::LeftButton)
+                {
+                    const QPoint delta = mouse->globalPosition().toPoint() - m_dragPressPos;
+                    if (delta.manhattanLength() >= QApplication::startDragDistance())
+                    {
+                        const QString itemId = button->property("itemId").toString();
+                        if (itemId.isEmpty())
+                            return false;
+                        const QPoint hotSpot = button->mapFromGlobal(m_dragPressPos);
+                        m_dragPressButton = nullptr;
+                        m_suppressNextClick = true;
+                        button->setDown(false);
+                        store->select(QStringLiteral("sidebar"), itemId);
+                        UiDragDrop::startDrag(button, QStringLiteral("sidebar"), itemId,
+                                              QString(), hotSpot);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (watched == m_scrollContent
+            && (event->type() == QEvent::DragEnter
+                || event->type() == QEvent::DragMove
+                || event->type() == QEvent::DragLeave
+                || event->type() == QEvent::Drop))
+        {
+            return handleScrollDrop(event);
+        }
+    }
+
+    return QWidget::eventFilter(watched, event);
+}
+
+bool SideBar::handleScrollDrop(QEvent *event)
+{
+    if (event->type() == QEvent::DragLeave)
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        event->ignore();
+        return true;
+    }
+
+    const QMimeData *mime = nullptr;
+    QPoint pos;
+    if (event->type() == QEvent::Drop)
+    {
+        auto *drop = static_cast<QDropEvent *>(event);
+        mime = drop->mimeData();
+        pos = drop->position().toPoint();
+    }
+    else
+    {
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        mime = move->mimeData();
+        pos = move->position().toPoint();
+    }
+
+    UiDragDrop::Payload payload;
+    if (!UiDragDrop::parseMimeData(mime, &payload)
+        || (payload.kind != QLatin1String("sidebar")
+            && payload.kind != QLatin1String("more")))
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        return false;
+    }
+
+    QList<QWidget *> widgets;
+    QStringList visibleIds;
+    widgets.reserve(m_parentButtons.size());
+    visibleIds.reserve(m_parentButtons.size());
+    for (QPushButton *button : m_parentButtons)
+    {
+        if (!button)
+            continue;
+        widgets.append(button);
+        visibleIds.append(button->property("itemId").toString());
+    }
+    if (widgets.isEmpty())
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        return false;
+    }
+
+    const int insertionIndex = UiDragDrop::verticalInsertionIndex(widgets, pos.y());
+
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove)
+    {
+        if (!m_dropIndicator)
+            m_dropIndicator = new UiDropIndicator(m_scrollContent);
+        m_dropIndicator->showLine(UiDragDrop::verticalIndicatorRect(
+            widgets, insertionIndex, m_scrollContent->rect()));
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        move->setDropAction(Qt::MoveAction);
+        move->accept();
+        return true;
+    }
+
+    if (event->type() == QEvent::Drop)
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        auto *drop = static_cast<QDropEvent *>(event);
+        drop->setDropAction(Qt::MoveAction);
+        drop->accept();
+        const QString id = payload.id;
+        const bool fromMore = payload.kind == QLatin1String("more");
+        QTimer::singleShot(0, this, [id, visibleIds, insertionIndex, fromMore]() {
+            UiLayoutStore *store = UiLayoutStore::instance();
+            if (fromMore)
+                store->moveToSidebarAt(id, visibleIds, insertionIndex);
+            else
+                store->reorderItem(QStringLiteral("sidebar"), QString(), id,
+                                   visibleIds, insertionIndex);
+        });
+        return true;
+    }
+
+    return false;
+}
+
+QString SideBar::selectedItemId() const
+{
+    if (m_selectedParentIndex < 0 || m_selectedParentIndex >= m_parentItems.size())
+        return QString();
+    return m_parentItems.at(m_selectedParentIndex).id;
+}
+
+void SideBar::applyCheckedState()
+{
+    for (QPushButton *button : m_parentButtons)
+    {
+        if (!button)
+            continue;
+        button->setChecked(button->property("parentIndex").toInt() == m_selectedParentIndex);
+    }
+    refreshNavIcons();
+}
+
+void SideBar::applyEditHighlights()
+{
+    UiLayoutStore *layoutStore = UiLayoutStore::instance();
+    const bool editing = layoutStore->isEditMode()
+                         && layoutStore->selectionKind() == QLatin1String("sidebar");
+    const QString selected = editing ? layoutStore->selectionId() : QString();
+
+    for (QPushButton *button : m_parentButtons)
+    {
+        if (!button)
+            continue;
+        const bool on = editing && button->property("itemId").toString() == selected;
+        if (button->property("editSelected").toBool() == on)
+            continue;
+        button->setProperty("editSelected", on);
+        button->style()->unpolish(button);
+        button->style()->polish(button);
     }
 }
 
@@ -835,29 +1301,38 @@ void SideBar::setSelectedIndex(int index)
 void SideBar::refreshNavStructure()
 {
     int savedIndex = m_selectedParentIndex;
+    const QString savedId = selectedItemId();
 
     // 清空布局中的所有项（按钮 + 间隔符）
-    while (QLayoutItem *item = m_scrollLayout->takeAt(0))
-    {
-        if (QWidget *w = item->widget())
-        {
-            w->deleteLater();
-        }
-        delete item;
-    }
-    m_parentButtons.clear();
+    clearParentItemWidgets();
 
     buildNavStructure();
     renderParentItems();
 
-    // 按导航数据的索引恢复选中：隐藏项（首页/资源/设置被设置页隐藏、实例管理）
-    // 仍占一个索引，所以不能拿按钮个数当上界
-    if (savedIndex >= 0 && savedIndex < m_parentItems.size())
+    // 优先按 id 找回选中项：插件入口数量或排序变化后，后面的逻辑索引会整体挪位
+    int restoreIndex = -1;
+    if (!savedId.isEmpty())
     {
-        m_selectedParentIndex = savedIndex;
+        for (int i = 0; i < m_parentItems.size(); ++i)
+        {
+            if (m_parentItems.at(i).id == savedId)
+            {
+                restoreIndex = i;
+                break;
+            }
+        }
+    }
+    if (restoreIndex < 0 && savedIndex >= 0 && savedIndex < m_parentItems.size())
+        restoreIndex = savedIndex;
+
+    // 隐藏项（首页/资源/设置被设置页隐藏、实例管理）仍占一个索引，
+    // 所以不能拿按钮个数当上界
+    if (restoreIndex >= 0 && restoreIndex < m_parentItems.size())
+    {
+        m_selectedParentIndex = restoreIndex;
         for (QPushButton *button : m_parentButtons)
         {
-            if (button->property("parentIndex").toInt() == savedIndex)
+            if (button->property("parentIndex").toInt() == restoreIndex)
             {
                 button->setChecked(true);
                 ensureParentVisible(m_scrollArea, button);
@@ -866,6 +1341,9 @@ void SideBar::refreshNavStructure()
         }
         refreshNavIcons();
     }
+    // 排序变化后选中项的位置也可能变了，把左侧指示条重新贴过去
+    initSelectionHighlight();
+    applyEditHighlights();
 }
 
 void SideBar::refreshNavIcons()
@@ -919,6 +1397,7 @@ void SideBar::setUpdateButton(QWidget *button)
 {
     if (!button)
         return;
+    m_updateButton = button;
     button->setParent(this);
     button->hide();
     // 插到"展开"按钮上方，带少量上下边距，避免与导航项贴死
@@ -954,7 +1433,11 @@ void SideBar::setRustMode(bool rust)
 
 void SideBar::initSelectionHighlight()
 {
-    if (m_parentButtons.isEmpty()) return;
+    if (m_parentButtons.isEmpty())
+    {
+        m_selectionHighlight->setVisible(false);
+        return;
+    }
 
     for (QPushButton *btn : m_parentButtons)
     {
@@ -964,9 +1447,12 @@ void SideBar::initSelectionHighlight()
             m_selectionHighlight->setVisible(true);
             m_selectionHighlight->lower();
             ensureParentVisible(m_scrollArea, btn);
-            break;
+            return;
         }
     }
+
+    // 选中项被设置隐藏或搬到更多页后，左栏指示条不应该留在旧位置
+    m_selectionHighlight->setVisible(false);
 }
 
 void SideBar::slideHighlightTo(int buttonIndex)
@@ -980,7 +1466,11 @@ void SideBar::slideHighlightTo(int buttonIndex)
             break;
         }
     }
-    if (!target) return;
+    if (!target)
+    {
+        m_selectionHighlight->setVisible(false);
+        return;
+    }
 
     m_selectionHighlight->setVisible(true);
 

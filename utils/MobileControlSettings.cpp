@@ -1,6 +1,6 @@
 /**
  * @file   MobileControlSettings.cpp
- * @brief  移动端「操作设置」数据层实现
+ * @brief  「操作设置」数据层实现
  * @author BlockBox Team
  * @date   2026-11-20
  */
@@ -664,6 +664,23 @@ void setAutoJump(bool enabled)
     SettingsManager::instance()->setProperty(key("autoJump"), enabled);
 }
 
+// ── 电脑触屏控件 ──
+
+bool desktopTouchControls()
+{
+    const QVariant stored =
+        SettingsManager::instance()->getProperty(key("desktopTouchControls"));
+    if (stored.isValid())
+        return stored.toBool();
+    // 没设置过时默认关闭：避免触屏电脑用键鼠玩时，鼠标被悬浮按键层挡住
+    return false;
+}
+
+void setDesktopTouchControls(bool enabled)
+{
+    SettingsManager::instance()->setProperty(key("desktopTouchControls"), enabled);
+}
+
 // ── 键位布局编辑器 ──
 
 bool layoutEditorFullscreen()
@@ -693,6 +710,7 @@ void resetToDefaults()
     setSprintMode(SprintMode::DoubleTap);
     setInvertLookY(false);
     setAutoJump(false);
+    setDesktopTouchControls(false);
     setLayoutEditorFullscreen(false);
     resetTouchLayout();
 }

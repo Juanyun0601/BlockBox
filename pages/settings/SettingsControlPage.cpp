@@ -1,6 +1,6 @@
 /**
  * @file   SettingsControlPage.cpp
- * @brief  移动端「操作设置」页实现（触屏方案 / 手柄 / 视角）
+ * @brief  「操作设置」页实现（触屏方案 / 电脑触屏控件 / 手柄 / 视角）
  * @author BlockBox Team
  * @date   2026-11-20
  */
@@ -22,6 +22,7 @@
 #include "components/OutlinedLabel.h"
 #include "components/TouchLayoutEditorDialog.h"
 #include "utils/MobileControlSettings.h"
+#include "platform.h"
 
 void SettingsPage::initControlSettings()
 {
@@ -48,10 +49,28 @@ void SettingsPage::initControlSettings()
     layout->addWidget(headerCard);
 
     QLabel *hintLabel = new QLabel(
-        tr("手机 / 平板上的操作方式、触屏布局与手柄参数，修改后立即保存。"), m_controlSettings);
+        Platform::isMobile()
+            ? tr("手机 / 平板上的操作方式、触屏布局与手柄参数，修改后立即保存。")
+            : tr("电脑上的操作方式、屏幕触屏控件与手柄参数，修改后立即保存。"),
+        m_controlSettings);
     hintLabel->setObjectName(QStringLiteral("keyBindDesc"));
     hintLabel->setWordWrap(true);
     layout->addWidget(hintLabel);
+
+    // ── 电脑触屏控件：电脑端专属，给触屏电脑开游戏里的屏幕按键 ──
+    CustomCheckBox *desktopTouchCheck = nullptr;
+    if (!Platform::isMobile() && Platform::supportsDesktopTouchControls()) {
+        QVBoxLayout *desktopCard = createSettingsCard(layout, tr("电脑触屏控件"));
+
+        desktopTouchCheck = new CustomCheckBox(QString(), m_controlSettings);
+        desktopTouchCheck->setChecked(MobileControlSettings::desktopTouchControls());
+        QHBoxLayout *desktopRow = appendSettingRow(desktopCard,
+            tr("启用屏幕触屏控件"),
+            tr("在触屏电脑上，游戏运行时会在游戏窗口上显示摇杆和按键，手指或鼠标都能点。"),
+            tr("默认关闭，需要用屏幕按键操作时再打开。开启后不用外接手柄也能玩；"
+               "按键位置、大小在下面「触屏」里调整。"));
+        desktopRow->addWidget(desktopTouchCheck);
+    }
 
     // ── 通用小工具 ──
     auto makeCombo = [](std::initializer_list<QPair<QString, int>> items) {
@@ -179,6 +198,9 @@ void SettingsPage::initControlSettings()
            "顶部「键位方案」可以把当前的键位另存成多套方案，随时切换。"), true);
     editLayoutRow->addWidget(editLayoutBtn);
     hapticRow->addWidget(hapticCheck);
+    // 触感反馈是手机震动，电脑上没有对应硬件，隐藏这一行
+    if (!Platform::isMobile())
+        hapticRow->parentWidget()->setVisible(false);
 
     // ── 手柄 ──
     QVBoxLayout *gamepadCard = createSettingsCard(layout, tr("手柄"));
@@ -301,6 +323,10 @@ void SettingsPage::initControlSettings()
             [](bool checked) { MobileControlSettings::setInvertLookY(checked); });
     connect(autoJumpCheck, &CustomCheckBox::toggled, this,
             [](bool checked) { MobileControlSettings::setAutoJump(checked); });
+    if (desktopTouchCheck) {
+        connect(desktopTouchCheck, &CustomCheckBox::toggled, this,
+                [](bool checked) { MobileControlSettings::setDesktopTouchControls(checked); });
+    }
 
     // 键位方案下拉：切到哪套就是游戏里用哪套，也把新存 / 改名 / 删掉的方案同步过来
     auto reloadProfileCombo = [profileCombo]() {
@@ -348,6 +374,8 @@ void SettingsPage::initControlSettings()
         rumbleCheck->setChecked(MobileControlSettings::gamepadRumble());
         invertYCheck->setChecked(MobileControlSettings::invertLookY());
         autoJumpCheck->setChecked(MobileControlSettings::autoJump());
+        if (desktopTouchCheck)
+            desktopTouchCheck->setChecked(MobileControlSettings::desktopTouchControls());
         reloadProfileCombo();
     };
     syncControls();

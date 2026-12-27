@@ -28,9 +28,19 @@ struct Palette
     QColor tableBorder;
     QColor tableHeadBg;
     QColor link;
+    QColor heading;
 };
 
-Palette makePalette(bool dark)
+/// 按比例把主题色混进底色：标题/引用/表头只用很淡的一层，避免抢正文
+QColor mixColor(const QColor &base, const QColor &overlay, qreal amount)
+{
+    const qreal t = qBound(0.0, amount, 1.0);
+    return QColor(qRound(base.red() * (1.0 - t) + overlay.red() * t),
+                  qRound(base.green() * (1.0 - t) + overlay.green() * t),
+                  qRound(base.blue() * (1.0 - t) + overlay.blue() * t));
+}
+
+Palette makePalette(bool dark, const QColor &accent)
 {
     Palette p;
     if (dark)
@@ -43,6 +53,7 @@ Palette makePalette(bool dark)
         p.tableBorder    = QColor(QStringLiteral("#3f3f3f"));
         p.tableHeadBg    = QColor(QStringLiteral("#303030"));
         p.link           = QColor(QStringLiteral("#7ab8ff"));
+        p.heading        = QColor(QStringLiteral("#f3f4f6"));
     }
     else
     {
@@ -54,6 +65,18 @@ Palette makePalette(bool dark)
         p.tableBorder    = QColor(QStringLiteral("#d6dbe1"));
         p.tableHeadBg    = QColor(QStringLiteral("#eef1f4"));
         p.link           = QColor(QStringLiteral("#1a73e8"));
+        p.heading        = QColor(QStringLiteral("#111827"));
+    }
+
+    if (accent.isValid())
+    {
+        // 标题：浅色主题压深、深色主题提亮，保证在卡片底色上足够清楚
+        p.heading = dark ? accent.lighter(150) : accent.darker(135);
+        const QColor base = dark ? QColor(QStringLiteral("#1f1f1f"))
+                                 : QColor(QStringLiteral("#ffffff"));
+        p.quoteBg     = mixColor(base, accent, dark ? 0.14 : 0.06);
+        p.tableHeadBg = mixColor(base, accent, dark ? 0.20 : 0.11);
+        p.tableBorder = mixColor(p.tableBorder, accent, dark ? 0.20 : 0.18);
     }
     return p;
 }
@@ -207,16 +230,18 @@ QCache<QString, RenderResult> &renderCache()
     return cache;
 }
 
-/// 缓存的键必须覆盖所有影响 HTML 的输入：原文、明暗、紧凑模式、基准字体
+/// 缓存的键必须覆盖所有影响 HTML 的输入：原文、明暗、紧凑模式、主题色、基准字体
 /// （字体变化会改变内联字号/默认字体族；等宽字体族在进程内只解析一次）。
-QString renderCacheKey(const QString &markdown, bool dark, bool compact)
+QString renderCacheKey(const QString &markdown, bool dark, bool compact, const QColor &accent)
 {
     QString key;
-    key.reserve(markdown.size() + 96);
+    key.reserve(markdown.size() + 128);
     key += markdown;
     key += QChar(0x1f);
     key += dark ? QLatin1Char('1') : QLatin1Char('0');
     key += compact ? QLatin1Char('1') : QLatin1Char('0');
+    key += QChar(0x1f);
+    key += accent.isValid() ? accent.name(QColor::HexArgb) : QStringLiteral("-");
     key += QChar(0x1f);
     key += QApplication::font().key();
     key += QChar(0x1f);
@@ -225,13 +250,14 @@ QString renderCacheKey(const QString &markdown, bool dark, bool compact)
 }
 
 /// Markdown → 带内联样式的富文本 HTML（未走缓存的核心实现）
-RenderResult renderMarkdown(const QString &markdown, bool dark, bool compact)
+RenderResult renderMarkdown(const QString &markdown, bool dark, bool compact,
+                            const QColor &accent)
 {
     RenderResult result;
     if (markdown.trimmed().isEmpty())
         return result;
 
-    const Palette p = makePalette(dark);
+    const Palette p = makePalette(dark, accent);
     const Metrics m = makeMetrics(compact);
 
     QTextDocument doc;
@@ -320,6 +346,7 @@ RenderResult renderMarkdown(const QString &markdown, bool dark, bool compact)
             const qreal px = (heading == 1) ? m.h1 : (heading == 2 ? m.h2 : m.h3);
             blockFmt.setFontPointSize(px * 0.75);
             blockFmt.setFontWeight(QFont::Bold);
+            blockFmt.setForeground(p.heading);
         }
         else if (code)
         {
@@ -394,19 +421,20 @@ RenderResult renderMarkdown(const QString &markdown, bool dark, bool compact)
 }
 
 /// 缓存查表/写回：命中和返回都只是 QString 隐式共享，几乎零拷贝。
-RenderResult cachedRender(const QString &markdown, bool dark, bool compact)
+RenderResult cachedRender(const QString &markdown, bool dark, bool compact,
+                          const QColor &accent)
 {
     if (markdown.trimmed().isEmpty())
         return RenderResult();
 
-    const QString key = renderCacheKey(markdown, dark, compact);
+    const QString key = renderCacheKey(markdown, dark, compact, accent);
     {
         QMutexLocker<QMutex> locker(&renderCacheMutex());
         if (const RenderResult *hit = renderCache().object(key))
             return *hit;
     }
 
-    const RenderResult rendered = renderMarkdown(markdown, dark, compact);
+    const RenderResult rendered = renderMarkdown(markdown, dark, compact, accent);
     {
         QMutexLocker<QMutex> locker(&renderCacheMutex());
         if (!renderCache().object(key))
@@ -420,12 +448,14 @@ RenderResult cachedRender(const QString &markdown, bool dark, bool compact)
 
 } // namespace
 
-QString AiMarkdownStyle::toRichText(const QString &markdown, bool dark, bool compact)
+QString AiMarkdownStyle::toRichText(const QString &markdown, bool dark, bool compact,
+                                    const QColor &accent)
 {
-    return cachedRender(markdown, dark, compact).html;
+    return cachedRender(markdown, dark, compact, accent).html;
 }
 
-void AiMarkdownStyle::applyToLabel(QLabel *label, const QString &markdown, bool dark, bool compact)
+void AiMarkdownStyle::applyToLabel(QLabel *label, const QString &markdown, bool dark,
+                                   bool compact, const QColor &accent)
 {
     if (!label)
         return;
@@ -439,7 +469,7 @@ void AiMarkdownStyle::applyToLabel(QLabel *label, const QString &markdown, bool 
         return;
     }
 
-    const RenderResult rendered = cachedRender(markdown, dark, compact);
+    const RenderResult rendered = cachedRender(markdown, dark, compact, accent);
     if (rendered.html.isEmpty())
     {
         label->setProperty("bbAiPlain", markdown);

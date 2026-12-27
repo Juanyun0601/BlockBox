@@ -188,10 +188,20 @@ private:
     static void appendLines(QByteArray &buffer, const QByteArray &chunk,
                             const std::function<void(const QString &)> &onLine);
 
+    /** 账号列表读完后，接着执行启动时被要求等待的那一次启动 */
+    void resumePendingPlay();
+
     static HorizonSession *s_instance;
 
     QVector<HorizonAccount> m_accounts;
     bool m_signInConfigured = false;
+    /// 账号列表是否已经查过一次（false 时“没有账号”只代表还没读完，不代表真的没登录）
+    bool m_accountLoaded = false;
+    /// 启动时账号还没读完：先记下参数，等读完后再启动
+    bool m_pendingPlay = false;
+    QString m_pendingPlayInstanceId;
+    QString m_pendingPlaySaveName;
+    QString m_pendingPlayServer;
 
     QProcess *m_accountProcess = nullptr;
     QProcess *m_signInProcess = nullptr;

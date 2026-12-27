@@ -28,6 +28,14 @@ CardMetaLabel::CardMetaLabel(const QString &iconPath, const QString &text, QWidg
             [this](ThemeManager::ThemeType) { refreshIcon(); });
 }
 
+CardMetaLabel *CardMetaLabel::makeMasonryChip(const QString &iconPath, const QString &text,
+                                              QWidget *parent)
+{
+    auto *label = new CardMetaLabel(iconPath, text, parent);
+    label->setObjectName(QStringLiteral("contentChip"));
+    return label;
+}
+
 void CardMetaLabel::setIconPath(const QString &iconPath)
 {
     if (m_iconPath == iconPath)
@@ -41,7 +49,7 @@ void CardMetaLabel::setIconPath(const QString &iconPath)
 void CardMetaLabel::refreshIcon()
 {
     if (m_iconPath.isEmpty()) {
-        m_icon = QIcon();
+        m_pixmap = QPixmap();
         update();
         return;
     }
@@ -49,7 +57,9 @@ void CardMetaLabel::refreshIcon()
     const QColor color = ThemeManager::instance()->currentTheme() == ThemeManager::DarkTheme
                              ? QColor(QStringLiteral("#9ca3af"))
                              : QColor(QStringLiteral("#7c8794"));
-    m_icon = IconHelper::loadColoredIcon(m_iconPath, color, m_iconSize);
+    // 主题/图标变化时才取一次位图并缓存，滚动重绘直接画缓存 Pixmap
+    m_pixmap = IconHelper::loadColoredIcon(m_iconPath, color, m_iconSize)
+                   .pixmap(QSize(m_iconSize, m_iconSize));
     update();
 }
 
@@ -57,10 +67,9 @@ void CardMetaLabel::paintEvent(QPaintEvent *event)
 {
     QLabel::paintEvent(event);
 
-    if (m_icon.isNull())
+    if (m_pixmap.isNull())
         return;
 
     QPainter painter(this);
-    const QPixmap pixmap = m_icon.pixmap(QSize(m_iconSize, m_iconSize));
-    painter.drawPixmap(0, (height() - m_iconSize) / 2, pixmap);
+    painter.drawPixmap(0, (height() - m_iconSize) / 2, m_pixmap);
 }

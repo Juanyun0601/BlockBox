@@ -875,11 +875,83 @@ Java_com_blockbox_launcher_BlockBoxActivity_nativeFixSdl(JNIEnv *env, jclass)
             if (lf) ::fputs("[bb_fix_sdl] no pending exception after JNI_OnLoad\n", lf);
         }
         if (lf) ::fclose(lf);
+        // 诊断：用 ART 的 env 直接调几个 SDL3 会缓存的 Java 静态方法，看谁抛异常
+        {
+            FILE *dl = ::fopen("/sdcard/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
+            if (!dl) dl = ::fopen("/storage/emulated/0/Android/data/com.blockbox.launcher/files/bb_fix_sdl.log", "a");
+            auto logLine = [&](const char *s) {
+                if (dl) { ::fputs(s, dl); ::fputc('\n', dl); ::fflush(dl); }
+            };
+            auto logEx = [&](const char *where) {
+                jthrowable thr = env->ExceptionOccurred();
+                if (!thr) { logLine("diag: no exception"); return; }
+                env->ExceptionClear();
+                char b[400];
+                ::snprintf(b, sizeof(b), "diag: EXCEPTION @ %s", where);
+                logLine(b);
+                jclass thrCls = env->FindClass("java/lang/Throwable");
+                if (thrCls) {
+                    jmethodID toStr = env->GetMethodID(thrCls, "toString", "()Ljava/lang/String;");
+                    if (toStr) {
+                        jstring js = (jstring)env->CallObjectMethod(thr, toStr);
+                        if (js) {
+                            const char *utf = env->GetStringUTFChars(js, nullptr);
+                            if (utf) { logLine(utf); env->ReleaseStringUTFChars(js, utf); }
+                            env->DeleteLocalRef(js);
+                        }
+                    }
+                    env->DeleteLocalRef(thrCls);
+                }
+                env->DeleteLocalRef(thr);
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            };
+            jclass act = env->FindClass("org/libsdl/app/SDLActivity");
+            if (env->ExceptionCheck()) { logEx("FindClass SDLActivity"); act = nullptr; }
+            else { logLine(act ? "diag: FindClass SDLActivity ok" : "diag: FindClass SDLActivity null"); }
+            if (act) {
+                const char *names[] = {"getContext", "getDeviceFormFactor", "isAndroidTV", "isChromebook", "isDeXMode"};
+                const char *sigs[] = {"()Landroid/app/Activity;", "()Ljava/lang/String;", "()Z", "()Z", "()Z"};
+                for (int k = 0; k < 5; ++k) {
+                    jmethodID mid = env->GetStaticMethodID(act, names[k], sigs[k]);
+                    if (env->ExceptionCheck()) {
+                        char w[120]; ::snprintf(w, sizeof(w), "GetStaticMethodID %s", names[k]);
+                        logEx(w);
+                        continue;
+                    }
+                    if (!mid) { char b[160]; ::snprintf(b, sizeof(b), "diag: GetStaticMethodID %s null", names[k]); logLine(b); continue; }
+                    if (k == 0) { jobject r = env->CallStaticObjectMethod(act, mid); }
+                    else if (k == 1) { jobject r = env->CallStaticObjectMethod(act, mid); }
+                    else { jboolean r = env->CallStaticBooleanMethod(act, mid); }
+                    if (env->ExceptionCheck()) {
+                        char w[120]; ::snprintf(w, sizeof(w), "call %s", names[k]);
+                        logEx(w);
+                    } else {
+                        char b[160]; ::snprintf(b, sizeof(b), "diag: call %s ok", names[k]); logLine(b);
+                    }
+                }
+                env->DeleteLocalRef(act);
+            }
+            if (dl) ::fclose(dl);
+        }
+        // SDL 的 "main ready" 标志：对每个 libSDL3 映射都调一次 SDL_SetMainReady()
+        {
+            typedef void (*SetMainReadyFn)(void);
+            for (int bi = 0; bi < nbases; ++bi) {
+                SetMainReadyFn fn = reinterpret_cast<SetMainReadyFn>(bases[bi] + 0x94d30UL);
+                fn();
+            }
+        }
         fixed = true;
     }
-    // 返回 true 表示「已经处理过了」（无论成功失败都不必反复轮询）
-    return fixed ? JNI_TRUE : JNI_FALSE;
+    // 始终返回 false：libSDL3 可能有多个映射先后出现（ART 预加载的 + 游戏
+    // 类加载器加载的），要一直轮询到它们都跑过 JNI_OnLoad 为止。
+    (void)fixed;
+    return JNI_FALSE;
 }
 #endif
+
+
+
+
 
 

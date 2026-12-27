@@ -580,7 +580,10 @@ void InstanceRecordingsPage::clearCards()
     {
         QLayoutItem *item = m_cardListLayout->takeAt(0);
         if (item->widget())
+        {
+            item->widget()->hide();
             item->widget()->deleteLater();
+        }
         delete item;
     }
 }

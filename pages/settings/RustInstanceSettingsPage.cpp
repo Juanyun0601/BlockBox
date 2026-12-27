@@ -18,6 +18,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -25,6 +26,7 @@
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
@@ -225,6 +227,71 @@ void RustInstanceSettingsPage::setInstanceId(const QString &instanceId)
     // 换实例才重算占用：切设置项、改启动参数不必每次都去扫几个 G 的目录
     if (changed)
         refreshStorageStats();
+}
+
+void RustInstanceSettingsPage::setCompactMode(bool compact)
+{
+    // 小窗模式是一次性的布局切换：把「左边说明、右边控件」的设置行改成上下排列，
+    // 否则 450px 宽的实例助手里右侧的下拉框 / 输入框 / 按钮会被挤出可视区域。
+    if (!compact || m_compact)
+        return;
+    m_compact = true;
+    if (!m_formContent)
+        return;
+    if (QVBoxLayout *layout = qobject_cast<QVBoxLayout *>(m_formContent->layout())) {
+        layout->setContentsMargins(12, 8, 12, 16);
+    }
+
+    const QList<QFrame *> rows =
+        m_formContent->findChildren<QFrame *>(QStringLiteral("settingRow"));
+    for (QFrame *row : rows) {
+        QHBoxLayout *rowLayout = qobject_cast<QHBoxLayout *>(row->layout());
+        if (!rowLayout)
+            continue;
+
+        QList<QLayoutItem *> items;
+        while (QLayoutItem *item = rowLayout->takeAt(0))
+            items.append(item);
+        delete rowLayout;
+
+        QVBoxLayout *stacked = new QVBoxLayout(row);
+        stacked->setContentsMargins(14, 12, 14, 12);
+        stacked->setSpacing(8);
+
+        // 嵌套的横排（比如「选择图标 / 恢复默认」两个按钮）在窄窗里拆成逐个控件，
+        // 按原顺序竖着排下去，避免仍被横向挤出可视区域。
+        QList<QWidget *> controls;
+        std::function<void(QLayout *, QList<QWidget *> &)> collectWidgets =
+            [&collectWidgets](QLayout *layout, QList<QWidget *> &out) {
+                while (QLayoutItem *item = layout->takeAt(0)) {
+                    if (QWidget *widget = item->widget()) {
+                        out.append(widget);
+                    } else if (QLayout *childLayout = item->layout()) {
+                        collectWidgets(childLayout, out);
+                    }
+                    delete item;
+                }
+            };
+
+        for (QLayoutItem *item : items) {
+            if (QWidget *widget = item->widget()) {
+                if (widget->objectName() == QStringLiteral("settingInfo"))
+                    stacked->addWidget(widget);
+                else
+                    controls.append(widget);
+                delete item;
+            } else if (QLayout *childLayout = item->layout()) {
+                collectWidgets(childLayout, controls);
+                delete item;
+            } else {
+                delete item;
+            }
+        }
+        for (QWidget *widget : controls) {
+            widget->setSizePolicy(QSizePolicy::Expanding, widget->sizePolicy().verticalPolicy());
+            stacked->addWidget(widget);
+        }
+    }
 }
 
 void RustInstanceSettingsPage::refreshFromManager()

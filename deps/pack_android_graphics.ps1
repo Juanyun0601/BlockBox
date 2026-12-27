@@ -2,13 +2,16 @@
 #
 #   pwsh -File pack_android_graphics.ps1 [-Abi arm64-v8a] [-DepId graphics-gl4es] [-Version 1.0.0]
 #
-# 包内容 = 窗口层 libglfw.so（android/glfw/out/<abi>/，先跑 android/glfw/build-glfw-so.ps1）
-#        + GL 翻译层与 LWJGL 原生库（third_party/zalith/libs/）
-# 产物：graphics-<渲染层>-android-<abi>.tar.gz，里面是一个 lib/ 目录。
+# 图形层从安装包里移出去了：APK 不再内置窗口层、GL 翻译层与 LWJGL 原生库 / jar，
+# 第一次用到时由客户端按 deps/android-runtime.json 下载本脚本打出的包。
 #
-# 说明：安装包里已经内置了同一套图形层，用户开箱就能启动；这个包是给
-# 「设置 → 图形层」的更新通道准备的，上传到 GitHub Releases 后把清单里的
-# available 改成 true 才会对用户可见。
+# 包内容：
+#   lib/    窗口层 libglfw.so + GL 翻译层 + LWJGL 安卓原生库 + SDL3 等运行库
+#   lwjgl/  LWJGL 的 jar（通用 jar 放 deps/android-graphics-src/lwjgl，
+#           按架构编译的 lwjgl-*-merged-modules.jar 放 deps/android-graphics-src/<abi>/lwjgl）
+#
+# 产物：graphics-<渲染层>-android-<abi>.tar.gz。
+# 传完后把下面的输出填进 deps/android-runtime.json 的对应项，并把 available 改成 true。
 param(
     [string]$Abi = 'arm64-v8a',
     [string]$DepId = 'graphics-gl4es',
@@ -18,15 +21,21 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+$knownAbis = @('arm64-v8a', 'x86_64')
+if ($knownAbis -notcontains $Abi) {
+    throw "不支持的架构：$Abi（当前只有 $($knownAbis -join ', ')）"
+}
+
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Resolve-Path (Join-Path $here '..')
+$nativeDir = Join-Path $repo "third_party\zalith\libs\$Abi"
+$glfwLib = Join-Path $repo "android\glfw\out\$Abi\libglfw.so"
+$commonJarDir = Join-Path $repo 'deps\android-graphics-src\lwjgl'
+$abiJarDir = Join-Path $repo "deps\android-graphics-src\$Abi\lwjgl"
 
-$glfwDir = Join-Path $repo "android\glfw\out\$Abi"
-$zalithDir = Join-Path $repo 'third_party\zalith\libs'
-
-$glfwLib = Join-Path $glfwDir 'libglfw.so'
 if (-not (Test-Path $glfwLib)) {
-    Write-Host "[图形包] 缺少窗口层: $glfwLib（先跑 android/glfw/build-glfw-so.ps1）"
+    Write-Host "[图形包] 缺少窗口层: $glfwLib（先跑 android/glfw/build-glfw-so.ps1 -Abi $Abi）"
     exit 1
 }
 
@@ -35,36 +44,63 @@ $glLibs = switch -Wildcard ($DepId) {
     '*mobileglues*' { @('libMobileGlues.so') }
     default { @('libng_gl4es.so', 'libgl4es_114.so', 'libshaderconv.so') }
 }
-$lwjglLibs = @('liblwjgl.so', 'liblwjgl_opengl.so', 'liblwjgl_stb.so', 'liblwjgl_tinyfd.so', 'libopenal.so')
+# LWJGL 原生库与同一套运行库，缺了游戏起不来
+$lwjglLibs = @(
+    'liblwjgl.so', 'liblwjgl_opengl.so', 'liblwjgl_stb.so', 'liblwjgl_tinyfd.so',
+    'liblwjgl_vma.so', 'liblwjgl_nanovg.so', 'liblwjgl_spng.so',
+    'libopenal.so', 'libSDL3.so', 'libc++_shared.so', 'libfreetype.so',
+    'libshaderc.so', 'libjnidispatch.so'
+)
+$required = @($glLibs) + $lwjglLibs
+
+$missing = @()
+foreach ($name in $required) {
+    if (-not (Test-Path (Join-Path $nativeDir $name))) {
+        $missing += $name
+    }
+}
+if ($missing.Count -gt 0) {
+    Write-Host ("[图形包] $Abi 缺少原生库: {0}" -f ($missing -join ', '))
+    Write-Host '[图形包] 图形层已不再内置，缺库时打出来的包装上也用不了，先补齐再打。'
+    exit 1
+}
 
 $stage = Join-Path $here ".tmp-android-graphics-$Abi"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 $libStage = Join-Path $stage 'lib'
+$jarStage = Join-Path $stage 'lwjgl'
 New-Item -ItemType Directory -Force -Path $libStage | Out-Null
+New-Item -ItemType Directory -Force -Path $jarStage | Out-Null
 
 Copy-Item $glfwLib (Join-Path $libStage 'libglfw.so') -Force
 $copied = @('libglfw.so')
-foreach ($name in ($glLibs + $lwjglLibs)) {
-    $src = Join-Path $zalithDir $name
-    if (Test-Path $src) {
-        Copy-Item $src (Join-Path $libStage $name) -Force
-        $copied += $name
+foreach ($name in $required) {
+    Copy-Item (Join-Path $nativeDir $name) (Join-Path $libStage $name) -Force
+    $copied += $name
+}
+Write-Host ("  [图形包] 原生库 {0} 个: {1}" -f $copied.Count, ($copied -join ', '))
+
+# LWJGL jar：通用 jar + 本架构的 merged-modules.jar
+$jarCount = 0
+foreach ($dir in @($commonJarDir, $abiJarDir)) {
+    if (-not (Test-Path $dir)) { continue }
+    Get-ChildItem $dir -Filter '*.jar' -File | ForEach-Object {
+        Copy-Item $_.FullName (Join-Path $jarStage $_.Name) -Force
+        $jarCount++
     }
 }
-$hasGl = $glLibs | Where-Object { $copied -contains $_ } | Select-Object -First 1
-if (-not $hasGl) {
-    Write-Host "[图形包] 找不到图形翻译层（$($glLibs -join ' / ')），这个包装了也用不了"
+if ($jarCount -eq 0 -or -not (Test-Path (Join-Path $jarStage 'lwjgl.jar'))) {
+    Write-Host '[图形包] 找不到 LWJGL jar（deps/android-graphics-src 里的 LWJGL 源文件缺失）'
     exit 1
 }
-Write-Host "  [图形包] 图形翻译层: $hasGl"
-Write-Host ("  [图形包] 共 {0} 个库: {1}" -f $copied.Count, ($copied -join ', '))
+Write-Host "  [图形包] LWJGL jar 共 $jarCount 个"
 
 if (-not $OutDir) { $OutDir = Join-Path $here 'android-graphics-out' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $archive = Join-Path $OutDir ("{0}-android-{1}.tar.gz" -f $DepId, $Abi)
 if (Test-Path $archive) { Remove-Item -Force $archive }
 
-& tar -czf $archive -C $stage 'lib'
+& tar -czf $archive -C $stage 'lib' 'lwjgl'
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $archive)) { Write-Host '[图形包] tar 失败'; exit 1 }
 Remove-Item -Recurse -Force $stage
 

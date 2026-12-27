@@ -14,7 +14,12 @@
 
 #include <QDateTime>
 #include <QFutureWatcher>
+#include <QHash>
+#include <QList>
+#include <QPoint>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QVector>
 #include <QWidget>
@@ -22,7 +27,9 @@
 #include "components/ContentViewSwitch.h"
 
 class CardActionBar;
+class CardSelectionOverlay;
 class QComboBox;
+class QEvent;
 class QFileInfo;
 class QGridLayout;
 class QLabel;
@@ -65,6 +72,9 @@ signals:
     /** 卡片上的「问问AI」：带着这个资源去问 AI 助手 */
     void askAiRequested(const ResourceReference &ref);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     struct Entry
     {
@@ -101,6 +111,23 @@ private:
     void rebuildCards();
     QWidget *buildListCard(const Entry &entry);
     QWidget *buildMasonryCard(const Entry &entry);
+    /** 给卡片挂上选中高亮遮罩（按磁盘文件名记录，重建后能恢复选中态） */
+    void attachSelectionOverlay(QWidget *card, const Entry &entry);
+    /** 选中状态相关（卡片点击 / 全选 / 滑动多选） */
+    void toggleCardSelection(const QString &entryName);
+    void setCardSelected(const QString &entryName, bool selected, bool animate = true);
+    void selectAllCards();
+    void clearSelection();
+    void updateSelectionUi();
+    bool allVisibleSelected() const;
+    QStringList selectedEntryNames() const;
+    /** 滑动快速多选：查找全局坐标命中的卡片索引 */
+    int cardIndexAtGlobal(const QPoint &globalPos) const;
+    /** 滑动快速多选：将卡片加入 / 移出选中集合（只改这一张） */
+    void selectCardDuringDrag(int idx);
+    void deselectCardDuringDrag(int idx);
+    void deleteSelected();
+    void backupSelected();
     void importFiles();
     void importPaths(const QStringList &paths);
     void deleteEntry(const Entry &entry);
@@ -124,6 +151,9 @@ private:
     QComboBox *m_sizeCombo = nullptr;
     QComboBox *m_sortCombo = nullptr;
     QLabel *m_statsLabel = nullptr;
+    /** 安卓端数据包按存档世界管理：世界选择器与当前世界名 */
+    QComboBox *m_worldCombo = nullptr;
+    QString m_worldName;
 
     // 中间列表
     QScrollArea *m_scrollArea = nullptr;
@@ -132,6 +162,9 @@ private:
     int m_viewMode = 0;
 
     // 底部操作栏
+    QPushButton *m_selectAllBtn = nullptr;
+    QPushButton *m_deleteSelectedBtn = nullptr;
+    QPushButton *m_backupSelectedBtn = nullptr;
     QPushButton *m_importBtn = nullptr;
     QPushButton *m_backupAllBtn = nullptr;
     QPushButton *m_refreshBtn = nullptr;
@@ -142,6 +175,17 @@ private:
     int m_sizeFilter = 0;
     int m_sortMode = 4; // 默认时间新→旧
     int m_visibleCount = 0;
+
+    // 选中状态（按磁盘文件名记录，排序 / 搜索后仍能对上卡片）
+    QVector<Entry> m_visibleEntries;
+    QList<QWidget *> m_cardWidgets;
+    QHash<QString, CardSelectionOverlay *> m_selectionOverlays;
+    QSet<QString> m_selectedNames;
+    bool m_dragSelectActive = false;
+    bool m_dragMoved = false;
+    QPoint m_dragPressPos;
+    int m_dragAnchorIdx = -1;
+    int m_dragLastHoverIdx = -1;
 
     QFutureWatcher<QString> m_backupWatcher;
     bool m_busy = false;

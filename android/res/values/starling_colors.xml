@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="starling_page">#0D0E13</color>
+    <color name="starling_rule">#24262F</color>
+    <color name="starling_ink">#ECEDF3</color>
+    <color name="starling_ink_soft">#C5C7D1</color>
+    <color name="starling_accent">#9A86FF</color>
+    <color name="starling_on_accent">#0D0E13</color>
+</resources>

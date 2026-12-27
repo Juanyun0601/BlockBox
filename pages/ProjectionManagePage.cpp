@@ -17,6 +17,8 @@
 #include "components/CardSelectionOverlay.h"
 #include "layouts/MasonryLayout.h"
 #include "utils/CommandAssistant/LitematicReader.h"
+#include "utils/TouchScroll.h"
+#include "utils/MobileResourceListHint.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -66,6 +68,8 @@ ProjectionManagePage::ProjectionManagePage(QWidget *parent)
     m_categoryManager = new LocalCategoryManager(this);
     m_categoryManager->setResourceType(QStringLiteral("schematics"));
     initUI();
+    TouchScroll::enableRightSideSelection(m_scrollArea);
+    MobileResourceListHint::attach(this);
 }
 
 ProjectionManagePage::~ProjectionManagePage()
@@ -517,15 +521,15 @@ QWidget *ProjectionManagePage::createMasonryCard(const QFileInfo &fi)
     chipsWidget->setObjectName("contentCardChips");
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
+    chipsLayout->setSpacing(12);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(
+            CardMetaLabel::makeMasonryChip(iconPath, text, chipsWidget));
+    };
 
-    const QString dimText = dimensionTextFor(fi);
-    if (!dimText.isEmpty())
-    {
-        QLabel *dimChip = new QLabel(dimText, chipsWidget);
-        dimChip->setObjectName("contentChip");
-        chipsLayout->addWidget(dimChip);
-    }
+    addChip(CardMetaIcons::dimension(), dimensionTextFor(fi));
 
     const qint64 size = fi.size();
     QString sizeStr;
@@ -535,28 +539,11 @@ QWidget *ProjectionManagePage::createMasonryCard(const QFileInfo &fi)
         sizeStr = QString("%1 KB").arg(size / 1024.0, 0, 'f', 1);
     else
         sizeStr = QString("%1 MB").arg(size / (1024.0 * 1024.0), 0, 'f', 1);
-    QLabel *sizeChip = new QLabel(sizeStr, chipsWidget);
-    sizeChip->setObjectName("contentChip");
-    chipsLayout->addWidget(sizeChip);
-
-    QLabel *extChip = new QLabel(fi.suffix(), chipsWidget);
-    extChip->setObjectName("contentChip");
-    chipsLayout->addWidget(extChip);
-
+    addChip(CardMetaIcons::size(), sizeStr);
+    addChip(CardMetaIcons::format(), fi.suffix());
     if (fi.lastModified().isValid())
-    {
-        QLabel *dateChip = new QLabel(fi.lastModified().toString("yyyy-MM-dd"), chipsWidget);
-        dateChip->setObjectName("contentChip");
-        chipsLayout->addWidget(dateChip);
-    }
-
-    const QString catName = m_categoryManager->categoryName(fi.fileName());
-    if (!catName.isEmpty())
-    {
-        QLabel *catChip = new QLabel(catName, chipsWidget);
-        catChip->setObjectName("contentChip");
-        chipsLayout->addWidget(catChip);
-    }
+        addChip(CardMetaIcons::time(), fi.lastModified().toString("yyyy-MM-dd"));
+    addChip(CardMetaIcons::category(), m_categoryManager->categoryName(fi.fileName()));
     chipsLayout->addStretch();
     bodyLayout->addWidget(chipsWidget);
 
@@ -1090,12 +1077,18 @@ bool ProjectionManagePage::eventFilter(QObject *watched, QEvent *event)
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
         if (mouseEvent->button() == Qt::LeftButton)
         {
-            // 按下左键开始滑动多选：抓取鼠标，拖拽经过的卡片将被快速勾选
-            m_dragSelectActive = true;
-            m_dragMoved = false;
             m_dragPressPos = mouseEvent->globalPos();
             m_dragAnchorIdx = idx;
             m_dragLastHoverIdx = idx;
+            m_dragMoved = false;
+            if (!TouchScroll::isRightSelectionStart(card, mouseEvent->globalPos()))
+            {
+                // 手机端左侧只做轻点选中；拖动交给列表滚动，不能先抓住鼠标
+                m_dragSelectActive = false;
+                return false;
+            }
+            // 右侧：抓取鼠标，拖拽经过的卡片将被快速勾选
+            m_dragSelectActive = true;
             card->grabMouse();
             return true;
         }
@@ -1104,12 +1097,31 @@ bool ProjectionManagePage::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::MouseMove)
     {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
+        // 手机端左侧起手：即使列表滚动没接走事件，也不把这当成选中
+        if (!m_dragSelectActive && m_dragAnchorIdx >= 0
+            && (mouseEvent->buttons() & Qt::LeftButton)
+            && (mouseEvent->globalPos() - m_dragPressPos).manhattanLength()
+                   >= QApplication::startDragDistance())
+        {
+            m_dragMoved = true;
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return false;
+        }
         if (m_dragSelectActive && (mouseEvent->buttons() & Qt::LeftButton))
         {
             // 超过拖拽阈值才视为滑动多选，避免与单击冲突
             if (!m_dragMoved &&
                 (mouseEvent->globalPos() - m_dragPressPos).manhattanLength() >= QApplication::startDragDistance())
             {
+                // 手机端左侧留给列表滚动，只有从右侧起手才进入滑动多选
+                if (!TouchScroll::isRightSelectionStart(card, m_dragPressPos))
+                {
+                    m_dragSelectActive = false;
+                    m_dragMoved = true;
+                    card->releaseMouse();
+                    return true;
+                }
                 m_dragMoved = true;
                 selectCardDuringDrag(m_dragAnchorIdx);
             }
@@ -1141,6 +1153,15 @@ bool ProjectionManagePage::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::MouseButtonRelease)
     {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
+        // 手机端左侧轻点：没有变成拖动，照常切换这张卡片的选中状态
+        if (!m_dragSelectActive && mouseEvent->button() == Qt::LeftButton
+            && m_dragAnchorIdx >= 0 && !m_dragMoved)
+        {
+            toggleCardSelection(m_dragAnchorIdx);
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return true;
+        }
         if (m_dragSelectActive && mouseEvent->button() == Qt::LeftButton)
         {
             m_dragSelectActive = false;

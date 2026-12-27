@@ -15,6 +15,8 @@
 #include <QIcon>
 #include <QColor>
 #include <QHash>
+#include <QPointer>
+#include <QPoint>
 #include <QVariant>
 #include <QVector>
 #include <QPropertyAnimation>
@@ -22,11 +24,14 @@
 #include <QGraphicsOpacityEffect>
 #include <QSequentialAnimationGroup>
 
+class UiDropIndicator;
+
 /**
  * @brief 导航项数据结构，支持层级嵌套
  */
 struct NavItem
 {
+    QString id;                     // 稳定标识（界面编辑模式下用来保存顺序与判断归属）
     QString text;                   // 显示文本
     QString iconPath;               // 图标路径（SVG 资源或图片文件）
     bool iconIsSvg = true;          // 图标是否为 SVG（false 时按普通图片加载，不染色）
@@ -49,6 +54,10 @@ public:
     void setSelectedIndex(int index);
     void clearSelection();
     void setNavIconColor(const QColor &color);
+
+    /** 左栏宽度（分界线拖拽会调用）：窄=仅图标，中等=图标上文字下，宽=图标文字横排 */
+    void setSidebarWidth(int width);
+    int sidebarWidth() const { return m_sidebarWidth; }
 
     /** 设置版本模式（true=基岩版），重建导航结构（资源子导航内容随版本切换） */
     void setBedrockMode(bool bedrock);
@@ -75,6 +84,7 @@ public:
 
 protected:
     void showEvent(QShowEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 public slots:
     void onButtonClicked();
@@ -86,11 +96,27 @@ signals:
     void childItemClicked(int parentIndex, int childIndex);
     /** "展开"按钮被点击（用于重新展开已收起的子导航面板） */
     void expandRequested();
+    /** 左栏宽度发生变化（分界线拖拽 / 恢复设置时），供子导航气泡等跟随 */
+    void sidebarWidthChanged(int width);
 
 private:
+    enum class SidebarDisplayMode { Compact, Default, Expanded };
+
     void initUI();
     void buildNavStructure();
     void renderParentItems();
+    SidebarDisplayMode modeForWidth(int width) const;
+    /** 宽度跨过模式阈值时重建导航按钮、调整布局边距与底部按钮尺寸 */
+    void applyDisplayMode();
+    /** 取下导航按钮与占位项，延迟删除旧按钮 */
+    void clearParentItemWidgets();
+    /** 界面编辑模式下把被选中的左栏项标出来 */
+    void applyEditHighlights();
+    /** 让勾选态始终跟随真正所在的页面（编辑模式点选不改页面） */
+    void applyCheckedState();
+    QString selectedItemId() const;
+    /** 编辑模式下拖拽落点：左栏内部排序 */
+    bool handleScrollDrop(QEvent *event);
 
     void refreshNavIcons();
     QIcon loadColoredIcon(const QString &path, const QColor &color) const;
@@ -122,11 +148,22 @@ private:
     QColor m_iconNormalColor;
     QColor m_iconSelectedColor;
 
+    int m_sidebarWidth = 76;
+    SidebarDisplayMode m_displayMode = SidebarDisplayMode::Default;
+
     /** 滑动高亮背景 */
     QWidget *m_selectionHighlight;
     void initSelectionHighlight();
     void slideHighlightTo(int buttonIndex);
     QRect indicatorRect(QPushButton *btn) const;
+
+    // 编辑模式拖拽排序
+    UiDropIndicator *m_dropIndicator = nullptr;
+    QPointer<QPushButton> m_dragPressButton;
+    QPoint m_dragPressPos;
+    bool m_suppressNextClick = false;
+    /** 侧边栏底部「应用内更新」按钮（MainWindow 挂进来的），编辑模式下要禁用 */
+    QWidget *m_updateButton = nullptr;
 };
 
 #endif // SIDEBAR_H

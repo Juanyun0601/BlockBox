@@ -15,6 +15,7 @@ class QLabel;
 class QPlainTextEdit;
 class QStackedWidget;
 class QTabBar;
+class QVBoxLayout;
 
 class RustInstanceLogPage : public QWidget
 {
@@ -27,6 +28,9 @@ public:
     QString instanceId() const { return m_instanceId; }
     void refresh();
 
+    /** 实例助手小窗模式：缩小外边距（头部按钮已分两行排列，窄窗也能完整显示） */
+    void setCompactMode(bool compact);
+
     /** 子导航搜索框分发：只显示包含关键词的日志行 */
     Q_INVOKABLE void applyPageFilter(const QString &query);
 
@@ -38,6 +42,9 @@ private:
     QString readLogFile(const QString &path, int maxLines) const;
     void applyFilterToViews();
     void updateLineCount();
+
+    QVBoxLayout *m_outerLayout = nullptr;
+    bool m_compact = false;
 
     QString m_instanceId;
     QString m_filterQuery;

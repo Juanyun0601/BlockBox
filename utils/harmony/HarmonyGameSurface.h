@@ -37,6 +37,16 @@ public:
     void setInputEnabled(bool enabled);
     bool inputEnabled() const { return m_inputEnabled; }
 
+    // 屏幕触屏控件用：按「操作设置」里的键名 / 鼠标键 / 视角增量注入游戏
+    void injectKeyByName(const QString& keyName, bool pressed);
+    void injectMouseButton(int button, bool pressed);
+    void injectCursorDelta(double dx, double dy);
+
+    // 悬浮按键铺开时停止把原始鼠标 / 触屏直接转发给游戏（键盘仍照常转发），
+    // 免得点屏幕按键时游戏也收到一次同样的点击
+    void setDirectTouchPassthrough(bool enabled);
+    bool directTouchPassthrough() const { return m_directTouchPassthrough; }
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -59,6 +69,7 @@ private:
     int (*m_cursorMode)() = nullptr;
 
     bool m_inputEnabled = false;
+    bool m_directTouchPassthrough = true;
     double m_pointerX = 0.0;
     double m_pointerY = 0.0;
     // 光标锁定（FPS 模式）时喂给游戏的是「累计虚拟坐标」，避免视角在屏幕坐标间乱跳

@@ -55,6 +55,21 @@ bool TouchControlOverlay::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
+void TouchControlOverlay::setFloatingOverlay(bool enabled)
+{
+    m_floatingOverlay = enabled;
+    if (!enabled)
+        return;
+    // 独立窗口：不抢游戏焦点、不占任务栏，始终压在游戏窗口上
+    setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                   | Qt::WindowDoesNotAcceptFocus);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    setAttribute(Qt::WA_QuitOnClose, false);
+    setFocusPolicy(Qt::NoFocus);
+}
+
 void TouchControlOverlay::refreshFromSettings()
 {
     m_layout = touchLayout();
@@ -352,10 +367,16 @@ QString TouchControlOverlay::dpadZoneLabel(int zone) const
 void TouchControlOverlay::paintEvent(QPaintEvent *event)
 {
     Q_UNUSED(event);
+    QPainter painter(this);
+
+    // 独立悬浮窗：铺一层肉眼看不出的底色，让整块区域都能接到触屏 / 鼠标，
+    // 拖空白处转视角才不会被系统当成透明区域漏到下面的窗口。
+    if (m_floatingOverlay)
+        painter.fillRect(rect(), QColor(0, 0, 0, 1));
+
     if (!m_layoutLoaded || m_placed.isEmpty())
         return;
 
-    QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     // 不透明度设置直接决定控件浓度（30~100），按下时再加亮一档
@@ -456,6 +477,14 @@ void TouchControlOverlay::paintEvent(QPaintEvent *event)
     }
 }
 
+void TouchControlOverlay::resizeEvent(QResizeEvent *event)
+{
+    // 独立悬浮窗没有父控件帮忙转发尺寸变化：游戏窗口改大小时自己重排按键
+    QWidget::resizeEvent(event);
+    rebuildPlacement();
+    update();
+}
+
 void TouchControlOverlay::showEvent(QShowEvent *event)
 {
     if (parentWidget())
@@ -465,14 +494,30 @@ void TouchControlOverlay::showEvent(QShowEvent *event)
     raise();
 }
 
-void TouchControlOverlay::hideEvent(QHideEvent *event)
+void TouchControlOverlay::releaseAllInput()
 {
-    // 隐藏时清干净在按状态，游戏退出后不会残留"按键一直按着"
+    // 隐藏 / 切换目标窗口时清干净在按状态：桌面悬浮层可能在游戏还在跑时被收起，
+    // 只清状态不发抬起信号会让游戏里的键一直按着，所以先把按住的按钮逐个松开
+    const QVector<int> pressed = m_pressedButtons;
+    for (int index : pressed) {
+        if (index < 0 || index >= m_placed.size())
+            continue;
+        const TouchControl &control = m_placed.at(index).control;
+        if (!control.comboKeys.isEmpty())
+            emit keysReleased(control.comboKeys);
+        else
+            emit actionReleased(control.action);
+    }
     m_pointerRoles.clear();
     m_pressedButtons.clear();
     m_dpadZone = -1;
     m_knobOffset = QPointF();
     if (m_moveX != 0.0 || m_moveY != 0.0)
         emitMoveVector(0.0, 0.0);
+}
+
+void TouchControlOverlay::hideEvent(QHideEvent *event)
+{
+    releaseAllInput();
     QWidget::hideEvent(event);
 }

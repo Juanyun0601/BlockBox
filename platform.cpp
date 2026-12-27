@@ -255,6 +255,15 @@ namespace Platform {
 #endif
     }
 
+    bool supportsDesktopTouchControls()
+    {
+#if defined(Q_OS_WIN) || defined(HARMONY_OS) || defined(Q_OS_HARMONY)
+        return true;
+#else
+        return false;
+#endif
+    }
+
     // Windows: HKCU 注册表 Run 键；macOS: LaunchAgents plist；Linux: autostart .desktop
     namespace AutoStart {
 

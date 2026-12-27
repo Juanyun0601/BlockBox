@@ -36,6 +36,7 @@ class BackgroundWidget;
 class TopBar;
 class TaskBar;
 class SideBar;
+class InterfaceEditBar;
 class InstanceAssistantWindow;
 class GameFloatingIcon;
 class GameAchievementService;
@@ -69,10 +70,12 @@ class BedrockDownloadPage;
 class BedrockVersionDetailPage;
 class BedrockInstanceSelectPage;
 class BedrockInstanceAssistantWindow;
+class RustInstanceAssistantWindow;
 class RustEditionPage;
 class RustInstanceSelectPage;
 class RustInstanceWorkspacePage;
 class RustResourcesPage;
+class StarlingSkinsPage;
 class HorizonDownload;
 class InstanceManagePage;
 class AiChatPage;
@@ -124,6 +127,7 @@ struct ShimuPostInfo;
 struct RedenSchematicInfo;
 struct BuildSchematicInfo;
 class OnboardingWizard;
+class PromoSharePage;
 struct ModInfo;
 struct ModVersionFile;
 class GameLauncher;
@@ -227,7 +231,9 @@ enum class PageIndex {
     /** 拾木空间投影帖详情页（「资源>投影」来源=拾木空间点「查看详情」进入） */
     ShimuPostDetailPage = 58,
     /** 外部站点投影详情页（「资源>投影」来源=Reden / BuildSchematics 点卡片进入） */
-    ExternalSchematicDetailPageIndex = 59
+    ExternalSchematicDetailPageIndex = 59,
+    /** 推荐分享页（第三次启动方块盒子时展示一次：推荐给朋友 / 关注官方账号 / GitHub Star / 反馈问题） */
+    PromoSharePage = 60
 };
 
 /** 侧边栏导航索引（SideBar::buildNavStructure 的顺序）：0首页 1资源 2设置 3AI助手 4实例管理(隐藏) 5社区 6发布 7更多 8反馈 */
@@ -284,6 +290,14 @@ public:
     void showOnboardingPage(bool firstRun = false);
 
     /**
+     * @brief 打开推荐分享页（独立整页，隐藏侧边栏）
+     *
+     * 第三次启动方块盒子时由主程序调用一次；页面上可以复制推荐文案、
+     * 打开官方账号 / GitHub、或跳去反馈问题，点「继续使用方块盒子」回主页。
+     */
+    void showPromoSharePage();
+
+    /**
      * @brief 处理外部一键加入链接（blockbox://join?r=房间号）：按房间号回论坛取房间信息，
      *        再走大厅同款加入流程（陶瓦自动连核心，进服前按版本/加载器挑实例）。
      *        房间已经查不到（房主结束联机）时提示「联机可能已经结束」。
@@ -325,6 +339,14 @@ public:
      * 窗口可能正收在托盘里、被最小化，或本来就在前台，这里统一还原成前台可交互状态。
      */
     void showFromTray();
+
+    /**
+     * @brief 托盘菜单「退出方块盒子」：标记为明确退出后走正常退出流程
+     *
+     * 也供外部（构建脚本 / 命令行）请求正在运行的实例正常退出，避免被强杀后
+     * 下次启动误报「上次没有正常结束」。
+     */
+    void quitFromTray();
 
 signals:
     /** 新手引导页走完（首次启动流程用：主程序据此检查更新等后续动作） */
@@ -384,8 +406,16 @@ private slots:
     void onSessionErrorReportGenerated(const QString &instancePath, const QString& report);
     void onSessionFileCompletionProgress(const QString &instancePath, int completed, int total, const QString &currentFile);
     void onSessionFileCompletionFinished(const QString &instancePath, bool success);
-    /** 游戏内触屏键位的输入转发：摇杆向量 / 视角拖动 / 动作键按下抬起（仅安卓接线） */
+    /** 游戏内触屏键位的输入转发：摇杆向量 / 视角拖动 / 动作键按下抬起 */
     void onTouchControlInput(const QString &action, qreal x, qreal y, bool pressed);
+    /** 当前平台 / 设置下，游戏运行时要不要铺屏幕触屏按键 */
+    bool shouldShowTouchControls() const;
+#if defined(Q_OS_WIN) || defined(HARMONY_OS)
+    /** 电脑端：开始跟随游戏窗口 / 游戏运行状态维护屏幕触屏控件 */
+    void startDesktopTouchOverlay();
+    void updateDesktopTouchOverlay();
+    void stopDesktopTouchOverlay();
+#endif
 
     // ── 多实例并行启动：会话管理 ──
     /// 统一启动入口：同实例已在启动/运行则提示并拒绝，桌面端允许多实例并行
@@ -491,9 +521,6 @@ private:
     /** 托盘菜单「打开设置」：先把窗口叫回来，再跳到设置页 */
     void openSettingsFromTray();
 
-    /** 托盘菜单「退出方块盒子」：标记为明确退出后走正常退出流程 */
-    void quitFromTray();
-
     /// 进社区前先过一道人机验证，已经验过就直接返回 true
     /// @param force 服务端已经明确要求验证时传 true，忽略本地令牌的有效期
     bool ensureHumanCheck(bool force = false);
@@ -516,7 +543,14 @@ private:
     SideBar *m_sideBar;
     SubNavPanel *m_subNavPanel;
     QFrame *m_sideSeparator;
+    /** 左栏与中间分界线的拖拽调宽状态 */
+    bool m_sideResizeActive = false;
+    int m_sideResizeStartGlobalX = 0;
+    int m_sideResizeStartWidth = 0;
     QWidget *m_mainContentArea = nullptr;
+    InterfaceEditBar *m_uiEditBar = nullptr;
+    /** 进入编辑模式时为了编辑子导航而临时展开的气泡；退出编辑模式时收回 */
+    bool m_subNavShownForEdit = false;
     QHBoxLayout *m_wrapperLayout = nullptr;
     QStackedWidget *m_stackedWidget;
 
@@ -530,6 +564,8 @@ private:
     InstanceAssistantWindow *m_overlayAssistantWindow = nullptr;
     /** 基岩版实例助手窗口（首页/AI/快捷指令/联机/资源管理/设置 六标签） */
     BedrockInstanceAssistantWindow *m_bedrockInstanceAssistantWindow = nullptr;
+    /** Rust 版实例助手窗口（首页/AI助手/内容/日志/设置 五标签） */
+    RustInstanceAssistantWindow *m_rustInstanceAssistantWindow = nullptr;
     /** 账户管理页界面（与方块盒子论坛账号打通，桌面端唯一的账户页） */
     ForumAccountPage *m_forumAccountPage = nullptr;
     /** 创作中心（账户管理页内层第二页：自己发布作品的管理与数据） */
@@ -574,6 +610,7 @@ private:
     RustInstanceWorkspacePage *m_rustInstanceWorkspacePage = nullptr;
     /** Rust 版资源页（整合包 / 模组 / 资源包 / 光影包 / 数据包） */
     RustResourcesPage *m_rustResourcesPage = nullptr;
+    StarlingSkinsPage *m_starlingSkinsPage = nullptr;
     /** 手机端正在下载的 Horizon 网页资源（下载完交给 Starling 导入） */
     HorizonDownload *m_horizonWebDownload = nullptr;
     /** 当前内置网页窗口里发起的一次 Horizon 安装（用来把结果显示回浏览器窗口） */
@@ -675,6 +712,8 @@ private:
     MultiThreadDownloadPage *m_multiThreadDownloadPage = nullptr;
     /** 新手引导页（独立整页，按需创建后常驻；不随侧边栏导航出现） */
     OnboardingWizard *m_onboardingPage = nullptr;
+    /** 推荐分享页（第三次启动时展示的独立整页，按需创建后常驻） */
+    PromoSharePage *m_promoSharePage = nullptr;
     /** 本次进入引导页是否为首次启动自动进入（决定走完后是否触发首次启动后续动作） */
     bool m_onboardingFirstRun = false;
     /** 论坛内层页（详情 / 发帖 / 用户主页）的返回动作，由进入入口决定 */
@@ -688,7 +727,22 @@ private:
     bool m_clipboardDialogOpen = false; ///< 剪贴板确认框是否已弹出（防剪贴板变化重入叠加弹窗）
 
     GameFloatingIcon *m_gameFloatingIcon = nullptr; ///< 游戏内悬浮图标（仅安卓：实例助手入口）
-    TouchControlOverlay *m_touchControlOverlay = nullptr; ///< 游戏内触屏键位悬浮层（仅安卓：按操作设置布局）
+    TouchControlOverlay *m_touchControlOverlay = nullptr; ///< 游戏内触屏键位悬浮层（手机 / 触屏电脑：按操作设置布局）
+    /** 屏幕触屏控件当前把输入发给哪个游戏会话（桌面多开时跟随前台游戏窗口） */
+    GameLauncher *m_touchInputSession = nullptr;
+#if defined(Q_OS_WIN) || defined(HARMONY_OS)
+    /** 电脑端：轮询游戏窗口位置 / 焦点，维护屏幕触屏控件
+     *  （Windows 跟着独立游戏窗口，鸿蒙电脑的游戏画在主窗口上） */
+    QTimer *m_desktopTouchOverlayTimer = nullptr;
+#endif
+#ifdef Q_OS_WIN
+    /** 上一次把 Windows 悬浮层摆到的游戏窗口 / 客户区位置，没变就不重复 SetWindowPos */
+    quintptr m_desktopOverlayWindow = 0;
+    int m_desktopOverlayX = 0;
+    int m_desktopOverlayY = 0;
+    int m_desktopOverlayWidth = 0;
+    int m_desktopOverlayHeight = 0;
+#endif
 
     QList<QShortcut *> m_shortcuts;
 
@@ -946,6 +1000,12 @@ private:
     void showMorePage();
     /** 「更多」子导航 / 卡片选了第 childIndex 个分类：转到对应整页 */
     void openMoreFeature(int childIndex);
+    /** 按稳定 id 打开「更多」入口（界面编辑重排/跨栏移动后仍能找对页面） */
+    void openMoreEntryById(const QString &entryId);
+    /** 按稳定 id 打开左栏入口（被搬到更多页的左栏项也走这里） */
+    void openSidebarEntryById(const QString &entryId);
+    /** 更多页入口被搬到左栏后，打开对应页面时高亮它而不是「更多」 */
+    void selectSidebarForMoreEntry(const QString &entryId);
     /**
      * @brief 打开插件管理整页（「设置」子导航最后一项）
      * @param settingsChildIndex 设置子导航里「插件管理」的序号；-1 表示按设置页自动定位
@@ -985,6 +1045,10 @@ private:
     void showMultiThreadDownloadPage();
     /** 新手引导页（首次启动时懒加载创建） */
     void initOnboardingPage();
+    /** 推荐分享页（第三次启动时懒加载创建） */
+    void initPromoSharePage();
+    /** 推荐分享页「前去反馈问题」：切到软件内的反馈页 */
+    void onPromoShareFeedbackRequested();
     /** 引导页走完：回到首页，必要时通知主程序做首次启动后续动作 */
     void onOnboardingFinished();
     /** 引导页「返回设置」/ 顶栏返回 */
@@ -1113,6 +1177,8 @@ private:
 
     void reloadShortcuts();
     Q_INVOKABLE void setShortcutsEnabled(bool enabled);
+    /** 界面编辑模式：锁住会触发正常交互的页面、顶栏卡片、任务栏和快捷键 */
+    void applyEditModeLock(bool enabled);
 
     void showInstanceSelectPage();
     void showAccountManagePage();
@@ -1122,6 +1188,8 @@ private:
     void openInstanceAssistant();
     /** 打开指定实例的助手窗口（窗口多开：每个实例一个独立窗口；已有则置前） */
     void openInstanceAssistantFor(const QString &instancePath);
+    /** 打开 Rust 版实例助手窗口（当前激活实例；还没有实例时先回实例列表） */
+    void openRustInstanceAssistantFor(const QString &instanceId = QString());
     void showSkinEditorPage();
     void showLaunchDetailsPage();
     /** 安卓端：切到整页启动界面（记录来路页面，返回键可离开） */
@@ -1292,6 +1360,8 @@ private:
     /** 设置页「Rust 版账号」入口：直接落到控制台的账号分区 */
     Q_INVOKABLE void showRustAccountPage();
     Q_INVOKABLE void showRustInstanceSelectPage();
+    /** 打开 Android 内置 Rust 版的本地皮肤页 */
+    Q_INVOKABLE void showStarlingSkinsPage();
     /** category 取 RustResourcesPage::Category 的整数值 */
     void showRustResourcesPage(int category);
     /** Rust 版资源下载：交给 Horizon 官方启动器安装到当前 Rust 实例 */

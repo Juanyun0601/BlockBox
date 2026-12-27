@@ -58,6 +58,9 @@ public:
     void setInstanceId(const QString &instanceId);
     QString instanceId() const { return m_instanceId; }
 
+    /** 实例助手小窗模式：把「左说明、右控件」的设置行改成上下排列（只在首次启用时切换一次布局） */
+    void setCompactMode(bool compact);
+
     /** 实例注册表变化后重新读取（重命名 / 删除 / 换版本等） */
     void refreshFromManager();
 
@@ -139,6 +142,8 @@ private:
     QString m_instanceId;
     /** 回填控件期间为 true：避免 setText / setChecked 触发保存 */
     bool m_loading = false;
+    /** 实例助手小窗模式（收紧设置行留白） */
+    bool m_compact = false;
 
     // 实例信息
     QLineEdit *m_nameEdit = nullptr;

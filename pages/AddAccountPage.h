@@ -22,6 +22,7 @@ class QResizeEvent;
 class QScrollArea;
 class QShowEvent;
 class QTabWidget;
+class QVBoxLayout;
 class WebLoginWindow;
 
 class AddAccountPage : public QWidget
@@ -59,6 +60,9 @@ signals:
     /** Rust 版走 Horizon 官方登录成功（携带账号名），调用方可据此刷新顶栏与首页 */
     void rustAccountSignedIn(const QString &accountName);
 
+    /** 安卓端 Rust 版：已向内置引擎添加或登录一个角色 */
+    void starlingAccountAdded(const QString &accountName);
+
 protected:
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -79,6 +83,8 @@ private:
     void startRustSignIn();
     void onRustSignInCode(const QString &url, const QString &code);
     void onRustSignInFinished(bool ok, const QString &message);
+    /** 安卓端 Rust 版：走内置 Starling 账号而不是 Horizon 账号 */
+    bool starlingAndroidMode() const;
 
     QWidget *m_page = nullptr;
     QWidget *m_column = nullptr;
@@ -106,4 +112,7 @@ private:
     QLineEdit *m_thirdPartyUserEdit = nullptr;
     QLineEdit *m_thirdPartyPasswordEdit = nullptr;
     QPushButton *m_thirdPartyLoginBtn = nullptr;
+    QVBoxLayout *m_thirdPartyLayout = nullptr;
+    QWidget *m_elyPanel = nullptr;
+    QPushButton *m_elyLoginBtn = nullptr;
 };

@@ -31,8 +31,8 @@ pwsh -File android/glfw/build-glfw-so.ps1 -Abi all
 ```
 
 产物：`out/arm64-v8a/libglfw.so`、`out/x86_64/libglfw.so`。
-`BlockBox.pro` 会按 `ANDROID_ABIS` 把它们放进 APK 的 `lib/<abi>/`；缺了会在 qmake 阶段告警，
-打出来的包装上去也出不了画面。
+它不再随 APK 内置：`deps/pack_android_graphics.ps1` 会把它打进图形层依赖包，
+用户第一次用手机 Java 版时再下载安装。缺了它打出来的图形层包装上去也出不了画面。
 
 ## 依赖
 

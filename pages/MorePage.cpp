@@ -11,10 +11,19 @@
 
 #include "MorePage.h"
 
+#include <QApplication>
 #include <QColor>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QLabel>
 #include <QLayoutItem>
+#include <QMouseEvent>
+#include <QMimeData>
 #include <QScrollArea>
+#include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "components/ForumKit.h"
@@ -22,6 +31,8 @@
 #include "components/OutlinedLabel.h"
 #include "components/PublishKit.h"
 #include "layouts/FlowLayout.h"
+#include "utils/UiDragDrop.h"
+#include "utils/UiLayoutStore.h"
 #include "utils/plugin/PluginManager.h"
 
 namespace {
@@ -33,12 +44,51 @@ const QColor kDefaultEntryColor2 = QColor(QStringLiteral("#4338CA"));
 /** 插件没提供图标时的兜底图标 */
 const char *const kFallbackEntryIcon = ":/Images/Icons/nav_plugin.svg";
 
+void clearFlow(FlowLayout *flow)
+{
+    if (!flow)
+        return;
+    while (flow->count() > 0) {
+        QLayoutItem *item = flow->takeAt(0);
+        if (!item)
+            continue;
+        if (QWidget *w = item->widget()) {
+            flow->removeWidget(w);
+            delete w;
+        }
+        delete item;
+    }
+}
+
 } // namespace
 
 MorePage::MorePage(QWidget *parent)
     : QWidget(parent)
 {
     buildUi();
+
+    UiLayoutStore *store = UiLayoutStore::instance();
+    connect(store, &UiLayoutStore::layoutChanged, this, [this](const QString &scope) {
+        if (scope == QLatin1String("more") || scope == QLatin1String("sidebar")) {
+            rebuildEntryCards();
+            rebuildPluginCards();
+        }
+    });
+    connect(store, &UiLayoutStore::selectionChanged, this, &MorePage::applyEditHighlights);
+    connect(store, &UiLayoutStore::editModeChanged, this, [this](bool enabled) {
+        applyEditHighlights();
+        if (m_entryCardsHost)
+            m_entryCardsHost->setAcceptDrops(enabled);
+        if (!enabled) {
+            m_dragPressCard = nullptr;
+            if (m_dropIndicator)
+                m_dropIndicator->hideLine();
+        }
+    });
+
+    // 更多页是懒创建的：如果它第一次创建时编辑模式已经打开，也要直接允许拖放
+    if (m_entryCardsHost)
+        m_entryCardsHost->setAcceptDrops(store->isEditMode());
 }
 
 void MorePage::buildUi()
@@ -70,87 +120,13 @@ void MorePage::buildUi()
     layout->addSpacing(10);
     layout->addWidget(PublishKit::makeSectionTitle(content, tr("全部入口")));
 
-    auto *cardsRow = new QWidget(content);
-    cardsRow->setAttribute(Qt::WA_StyledBackground, false);
-    auto *flow = new FlowLayout(cardsRow, 0, 12, 12);
-
-    auto *libraryCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("方块图书馆"),
-        tr("使用教程、插件开发、开放平台 API 与 MCP 文档"),
-        QColor(QStringLiteral("#0EA5E9")), QColor(QStringLiteral("#0369A1")),
-        QStringLiteral(":/Images/Icons/nav_library.svg"), 340, 126);
-    libraryCard->onClick = [this]() { emit libraryRequested(); };
-    flow->addWidget(libraryCard);
-
-    auto *skinStationCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("方块皮肤站"),
-        tr("衣柜、皮肤库与 3D 预览，换皮肤不用开网页"),
-        QColor(QStringLiteral("#8B5CF6")), QColor(QStringLiteral("#6D28D9")),
-        QStringLiteral(":/Images/Icons/nav_skins.svg"), 340, 126);
-    skinStationCard->onClick = [this]() { emit skinStationRequested(); };
-    flow->addWidget(skinStationCard);
-
-    auto *seedMapCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("种子地图"),
-        tr("填个种子就能看群系和地形，不用先有存档"),
-        QColor(QStringLiteral("#10B981")), QColor(QStringLiteral("#047857")),
-        QStringLiteral(":/Images/Icons/map.svg"), 340, 126);
-    seedMapCard->onClick = [this]() { emit seedMapRequested(); };
-    flow->addWidget(seedMapCard);
-
-    auto *projectionCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("投影编辑器"),
-        tr("选一个投影文件，改元数据、转版本、拆方块"),
-        QColor(QStringLiteral("#F59E0B")), QColor(QStringLiteral("#B45309")),
-        QStringLiteral(":/Images/Icons/brush.svg"), 340, 126);
-    projectionCard->onClick = [this]() { emit projectionEditorRequested(); };
-    flow->addWidget(projectionCard);
-
-    auto *transferCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("文件传输"),
-        tr("同一局域网直接互传，不在一个网络就组网后再传"),
-        QColor(QStringLiteral("#F43F5E")), QColor(QStringLiteral("#BE123C")),
-        QStringLiteral(":/Images/Icons/share.svg"), 340, 126);
-    transferCard->onClick = [this]() { emit transferRequested(); };
-    flow->addWidget(transferCard);
-
-    auto *downloadCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("多线程下载"),
-        tr("一条直链拆成几段同时下，大文件能快不少，还能暂停继续"),
-        QColor(QStringLiteral("#3B82F6")), QColor(QStringLiteral("#1D4ED8")),
-        QStringLiteral(":/Images/Icons/download.svg"), 340, 126);
-    downloadCard->onClick = [this]() { emit multiThreadDownloadRequested(); };
-    flow->addWidget(downloadCard);
-
-    auto *memoryCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("内存优化"),
-        tr("看清内存被谁占着，点一下把闲置的还给系统"),
-        QColor(QStringLiteral("#06B6D4")), QColor(QStringLiteral("#0E7490")),
-        QStringLiteral(":/Images/Icons/memory.svg"), 340, 126);
-    memoryCard->onClick = [this]() { emit memoryOptimizeRequested(); };
-    flow->addWidget(memoryCard);
-
-    auto *migrationCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("迁移向导"),
-        tr("从 PCL / HMCL / BakaXL 搬实例，能只挑目录、账户和 Java"),
-        QColor(QStringLiteral("#0EA5E9")), QColor(QStringLiteral("#0369A1")),
-        QStringLiteral(":/Images/Icons/nav_import.svg"), 340, 126);
-    migrationCard->onClick = [this]() {
-        MigrationWizardDialog dialog(window());
-        dialog.exec();
-        emit migrationFinished(dialog.wantsOpenInstances());
-    };
-    flow->addWidget(migrationCard);
-
-    auto *onboardingCard = PublishKit::makeChoiceCard(
-        cardsRow, tr("新手引导"),
-        tr("第一次用启动器？从装 Java 到进游戏重新走一遍"),
-        QColor(QStringLiteral("#14B8A6")), QColor(QStringLiteral("#0F766E")),
-        QStringLiteral(":/Images/Icons/tip.svg"), 340, 126);
-    onboardingCard->onClick = [this]() { emit onboardingRequested(); };
-    flow->addWidget(onboardingCard);
-
-    layout->addWidget(cardsRow);
+    m_entryCardsHost = new QWidget(content);
+    m_entryCardsHost->setAttribute(Qt::WA_StyledBackground, false);
+    m_entryCardsHost->setAcceptDrops(false);
+    m_entryCardsHost->installEventFilter(this);
+    m_entryFlow = new FlowLayout(m_entryCardsHost, 0, 12, 12);
+    layout->addWidget(m_entryCardsHost);
+    rebuildEntryCards();
 
     // ── 插件入口：只在有插件提供入口时出现（默认隐藏） ──
     m_pluginSection = new QWidget(content);
@@ -183,6 +159,58 @@ void MorePage::buildUi()
     outer->addWidget(scroll);
 }
 
+void MorePage::rebuildEntryCards()
+{
+    if (!m_entryFlow || !m_entryCardsHost)
+        return;
+
+    clearFlow(m_entryFlow);
+
+    UiLayoutStore *store = UiLayoutStore::instance();
+    for (const QString &id : store->moreOrder()) {
+        const UiLayoutStore::Meta meta = store->metaFor(id);
+        if (meta.title.isEmpty())
+            continue;
+
+        QColor color1(meta.color1);
+        QColor color2(meta.color2);
+        if (!color1.isValid())
+            color1 = kDefaultEntryColor1;
+        if (!color2.isValid())
+            color2 = color1.darker(130);
+        QString iconPath = meta.iconPath;
+        if (iconPath.isEmpty())
+            iconPath = QString::fromLatin1(kFallbackEntryIcon);
+
+        auto *card = PublishKit::makeChoiceCard(
+            m_entryCardsHost, meta.title, meta.description, color1, color2, iconPath, 340, 126);
+        card->setProperty("uiEditId", id);
+        card->installEventFilter(this);
+        const QString cardId = id;
+        card->onClick = [this, cardId]() {
+            UiLayoutStore *layoutStore = UiLayoutStore::instance();
+            if (layoutStore->isEditMode()) {
+                layoutStore->select(QStringLiteral("more"), cardId);
+                return;
+            }
+            if (cardId == QLatin1String("more:migration"))
+                runMigrationEntry();
+            else
+                emit entryRequested(cardId);
+        };
+        m_entryFlow->addWidget(card);
+    }
+
+    applyEditHighlights();
+}
+
+void MorePage::runMigrationEntry()
+{
+    MigrationWizardDialog dialog(window());
+    dialog.exec();
+    emit migrationFinished(dialog.wantsOpenInstances());
+}
+
 void MorePage::setPluginEntries(const QList<PluginPageEntry> &entries)
 {
     m_pluginEntries = entries;
@@ -194,26 +222,18 @@ void MorePage::rebuildPluginCards()
     if (!m_pluginFlow || !m_pluginSection)
         return;
 
-    // 清掉旧卡片（直接 delete：deleteLater 要等事件循环回到主循环才真正删除，
-    // 期间旧卡片仍挂在宿主上会和新卡片叠在一起）
-    while (m_pluginFlow->count() > 0) {
-        QLayoutItem *item = m_pluginFlow->takeAt(0);
-        if (item) {
-            if (QWidget *w = item->widget()) {
-                m_pluginFlow->removeWidget(w);
-                delete w;
-            }
-            delete item;
-        }
-    }
+    clearFlow(m_pluginFlow);
 
-    if (m_pluginEntries.isEmpty()) {
-        m_pluginSection->setVisible(false);
-        return;
-    }
-
+    UiLayoutStore *store = UiLayoutStore::instance();
     PluginManager *pm = PluginManager::instance();
+    int visibleCount = 0;
+
     for (const PluginPageEntry &entry : m_pluginEntries) {
+        const QString cardId = UiLayoutStore::pluginEntryId(entry.pluginId, entry.id);
+        // 被搬到左栏的插件入口不再在这里重复显示
+        if (store->isInSidebar(cardId))
+            continue;
+
         const PluginInfo info = pm->pluginById(entry.pluginId);
 
         QColor color1 = kDefaultEntryColor1;
@@ -234,13 +254,210 @@ void MorePage::rebuildPluginCards()
 
         auto *card = PublishKit::makeChoiceCard(
             m_pluginCardsHost, entry.title, desc, color1, color2, iconPath, 340, 126);
+        card->setProperty("uiEditId", cardId);
         const QString pluginId = entry.pluginId;
         const QString entryId = entry.id;
-        card->onClick = [this, pluginId, entryId]() {
+        card->onClick = [this, pluginId, entryId, cardId]() {
+            UiLayoutStore *layoutStore = UiLayoutStore::instance();
+            if (layoutStore->isEditMode()) {
+                layoutStore->select(QStringLiteral("more"), cardId);
+                return;
+            }
             emit pluginEntryRequested(pluginId, entryId);
         };
         m_pluginFlow->addWidget(card);
+        ++visibleCount;
     }
 
-    m_pluginSection->setVisible(true);
+    m_pluginSection->setVisible(visibleCount > 0);
+    applyEditHighlights();
+}
+
+void MorePage::applyEditHighlights()
+{
+    UiLayoutStore *store = UiLayoutStore::instance();
+    const bool editing = store->isEditMode()
+                         && store->selectionKind() == QLatin1String("more");
+    const QString selected = editing ? store->selectionId() : QString();
+
+    auto applyToFlow = [this, editing, &selected](FlowLayout *flow) {
+        if (!flow)
+            return;
+        for (int i = 0; i < flow->count(); ++i) {
+            QLayoutItem *item = flow->itemAt(i);
+            QWidget *w = item ? item->widget() : nullptr;
+            if (!w)
+                continue;
+            const bool on = editing && w->property("uiEditId").toString() == selected;
+            if (w->property("editSelected").toBool() == on)
+                continue;
+            w->setProperty("editSelected", on);
+            w->style()->unpolish(w);
+            w->style()->polish(w);
+        }
+    };
+
+    applyToFlow(m_entryFlow);
+    applyToFlow(m_pluginFlow);
+}
+
+bool MorePage::eventFilter(QObject *watched, QEvent *event)
+{
+    UiLayoutStore *store = UiLayoutStore::instance();
+
+    if (event->type() == QEvent::MouseButtonRelease && m_dragPressCard
+        && watched == m_dragPressCard)
+    {
+        m_dragPressCard = nullptr;
+    }
+
+    if (store->isEditMode())
+    {
+        QWidget *card = qobject_cast<QWidget *>(watched);
+        if (card && card->parentWidget() == m_entryCardsHost
+            && card->property("uiEditId").isValid())
+        {
+            if (event->type() == QEvent::MouseButtonPress)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->button() == Qt::LeftButton)
+                {
+                    m_dragPressCard = card;
+                    m_dragPressPos = mouse->globalPosition().toPoint();
+                }
+            }
+            else if (event->type() == QEvent::MouseMove && m_dragPressCard == card)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->buttons() & Qt::LeftButton)
+                {
+                    const QPoint delta = mouse->globalPosition().toPoint() - m_dragPressPos;
+                    if (delta.manhattanLength() >= QApplication::startDragDistance())
+                    {
+                        const QString id = card->property("uiEditId").toString();
+                        if (id.isEmpty())
+                            return false;
+                        const QPoint hotSpot = card->mapFromGlobal(m_dragPressPos);
+                        m_dragPressCard = nullptr;
+                        store->select(QStringLiteral("more"), id);
+                        UiDragDrop::startDrag(card, QStringLiteral("more"), id,
+                                              QString(), hotSpot);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (watched == m_entryCardsHost
+            && (event->type() == QEvent::DragEnter
+                || event->type() == QEvent::DragMove
+                || event->type() == QEvent::DragLeave
+                || event->type() == QEvent::Drop))
+        {
+            return handleCardsDrop(event);
+        }
+    }
+
+    return QWidget::eventFilter(watched, event);
+}
+
+bool MorePage::handleCardsDrop(QEvent *event)
+{
+    if (event->type() == QEvent::DragLeave)
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        event->ignore();
+        return true;
+    }
+
+    const QMimeData *mime = nullptr;
+    QPoint pos;
+    if (event->type() == QEvent::Drop)
+    {
+        auto *drop = static_cast<QDropEvent *>(event);
+        mime = drop->mimeData();
+        pos = drop->position().toPoint();
+    }
+    else
+    {
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        mime = move->mimeData();
+        pos = move->position().toPoint();
+    }
+
+    UiDragDrop::Payload payload;
+    if (!UiDragDrop::parseMimeData(mime, &payload)
+        || (payload.kind != QLatin1String("more")
+            && payload.kind != QLatin1String("sidebar")))
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        return false;
+    }
+
+    // 左栏里的插件入口 / 固定「更多」不能拖进更多页主入口列表
+    if (payload.kind == QLatin1String("sidebar")
+        && (payload.id == QLatin1String("more")
+            || UiLayoutStore::isPluginMoreId(payload.id)))
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        return false;
+    }
+
+    QList<QWidget *> cards;
+    QStringList visibleIds;
+    for (int i = 0; i < m_entryFlow->count(); ++i)
+    {
+        QLayoutItem *item = m_entryFlow->itemAt(i);
+        QWidget *widget = item ? item->widget() : nullptr;
+        if (!widget)
+            continue;
+        cards.append(widget);
+        visibleIds.append(widget->property("uiEditId").toString());
+    }
+    if (cards.isEmpty())
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        return false;
+    }
+
+    const UiDragDrop::FlowDropTarget target = UiDragDrop::flowDropTarget(cards, pos);
+    const int insertionIndex = UiDragDrop::flowInsertionIndex(target);
+
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove)
+    {
+        if (!m_dropIndicator)
+            m_dropIndicator = new UiDropIndicator(m_entryCardsHost);
+        m_dropIndicator->showLine(UiDragDrop::flowIndicatorRect(
+            cards, target, m_entryCardsHost->rect()));
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        move->setDropAction(Qt::MoveAction);
+        move->accept();
+        return true;
+    }
+
+    if (event->type() == QEvent::Drop)
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        auto *drop = static_cast<QDropEvent *>(event);
+        drop->setDropAction(Qt::MoveAction);
+        drop->accept();
+        const QString id = payload.id;
+        const bool fromSidebar = payload.kind == QLatin1String("sidebar");
+        QTimer::singleShot(0, this, [id, visibleIds, insertionIndex, fromSidebar]() {
+            UiLayoutStore *store = UiLayoutStore::instance();
+            if (fromSidebar)
+                store->moveToMoreAt(id, visibleIds, insertionIndex);
+            else
+                store->reorderItem(QStringLiteral("more"), QString(), id,
+                                   visibleIds, insertionIndex);
+        });
+        return true;
+    }
+
+    return false;
 }

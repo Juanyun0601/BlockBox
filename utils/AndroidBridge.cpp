@@ -428,6 +428,25 @@ bool launchApp(const QString &packageName)
 
 bool launchBedrock() { return launchApp(kBedrockPackage); }
 
+bool launchEmbeddedRust()
+{
+    QJniObject activity = activityContext();
+    if (!activity.isValid())
+        return false;
+
+    QJniEnvironment env;
+    const jboolean ok = QJniObject::callStaticMethod<jboolean>(
+        "com/blockbox/launcher/BlockBoxBridge",
+        "launchEmbeddedRust",
+        "(Landroid/app/Activity;)Z",
+        activity.object<jobject>());
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    return ok;
+}
+
 bool installApk(const QString &apkPath)
 {
     QJniObject activity = activityContext();
@@ -639,6 +658,60 @@ bool openFileWithApp(const QString &packageName, const QString &filePath, const 
     intent.callObjectMethod("setPackage",
                             "(Ljava/lang/String;)Landroid/content/Intent;",
                             QJniObject::fromString(packageName).object<jstring>());
+    intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;",
+                            jint(0x10000000) | jint(0x00000001) /* NEW_TASK | GRANT_READ */);
+    return startActivity(intent);
+}
+
+bool importFileIntoEmbeddedRust(const QString &filePath, const QString &mimeType)
+{
+    if (filePath.isEmpty())
+        return false;
+
+    QJniObject activity = activityContext();
+    if (!activity.isValid())
+        return false;
+
+    QJniObject file("java/io/File", "(Ljava/lang/String;)V",
+                    QJniObject::fromString(filePath).object<jstring>());
+    if (!file.isValid())
+        return false;
+
+    QJniEnvironment env;
+    jclass providerClass = env->FindClass("androidx/core/content/FileProvider");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    env->DeleteLocalRef(providerClass);
+
+    QJniObject uri = QJniObject::callStaticObjectMethod(
+        "androidx/core/content/FileProvider",
+        "getUriForFile",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/io/File;)Landroid/net/Uri;",
+        activity.object(),
+        QJniObject::fromString(kAuthority).object<jstring>(),
+        file.object());
+    if (!uri.isValid())
+        return false;
+
+    QJniObject intent("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
+                      QJniObject::fromString("android.intent.action.VIEW").object<jstring>(),
+                      uri.object());
+    intent.callObjectMethod("setDataAndType",
+                            "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+                            uri.object(),
+                            QJniObject::fromString(mimeType).object<jstring>());
+
+    // 同一个 APK 里的内置 Rust 版启动器：显式指定组件，不依赖外部包名/Intent 过滤器。
+    QJniObject packageName = activity.callObjectMethod("getPackageName", "()Ljava/lang/String;");
+    if (!packageName.isValid())
+        return false;
+    intent.callObjectMethod(
+        "setClassName",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        packageName.object<jstring>(),
+        QJniObject::fromString("io.github.juanluci.starling.LauncherActivity").object<jstring>());
     intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;",
                             jint(0x10000000) | jint(0x00000001) /* NEW_TASK | GRANT_READ */);
     return startActivity(intent);
@@ -1241,11 +1314,13 @@ void setWebPageStatus(const QString &, bool) {}
 void setWebPageTranslationScript(const QString &) {}
 bool launchApp(const QString &) { return false; }
 bool launchBedrock() { return false; }
+bool launchEmbeddedRust() { return false; }
 bool installApk(const QString &) { return false; }
 bool shareFile(const QString &, const QString &) { return false; }
 bool isAppInstalled(const QString &) { return false; }
 bool openPathWith(const QString &, const QString &, const QString &) { return false; }
 bool openFileWithApp(const QString &, const QString &, const QString &) { return false; }
+bool importFileIntoEmbeddedRust(const QString &, const QString &) { return false; }
 bool requestHomeScreenShortcut(const QString &, const QString &, const QString &,
                                const QPixmap &, QString *errorMessage)
 {

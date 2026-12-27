@@ -27,12 +27,17 @@
 #include <algorithm>
 #include <QAction>
 #include <QAbstractAnimation>
+#include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QDirIterator>
 #include <QEvent>
 #include <QEasingCurve>
@@ -51,6 +56,7 @@
 #include <QJsonParseError>
 #include <QJsonArray>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -74,6 +80,8 @@
 #include "utils/HomeCarouselStore.h"
 #include "utils/HomePresetCovers.h"
 #include "utils/SettingsManager.h"
+#include "utils/UiDragDrop.h"
+#include "utils/UiLayoutStore.h"
 #include "utils/SystemTools.h"
 #include "utils/UiMetrics.h"
 #include "utils/CommandAssistant/LevelDatReader.h"
@@ -525,6 +533,51 @@ HomePage::HomePage(QWidget *parent)
       m_carouselEmptyProgress->show();
     }
   });
+
+  // 界面编辑：只在编辑模式期间挂应用级过滤器，平时零开销。
+  // 首页里的卡片和小按钮种类多、创建时机也不固定，统一在应用层过滤比逐个装事件过滤器稳。
+  UiLayoutStore *layoutStore = UiLayoutStore::instance();
+  connect(layoutStore, &UiLayoutStore::editModeChanged, this, [this](bool enabled) {
+    QApplication *app = qobject_cast<QApplication *>(QCoreApplication::instance());
+    if (!app)
+      return;
+    if (enabled)
+      app->installEventFilter(this);
+    else
+      app->removeEventFilter(this);
+  });
+  if (layoutStore->isEditMode())
+  {
+    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance()))
+      app->installEventFilter(this);
+    if (m_contentArea)
+      m_contentArea->setAcceptDrops(true);
+  }
+  connect(layoutStore, &UiLayoutStore::layoutChanged, this, [this](const QString &scope)
+  {
+    if (scope == QLatin1String("homeCards"))
+      rebuildContent();
+    else if (scope.startsWith(QLatin1String("homeSmall/quicklinks")))
+      rebuildQuickLinksContent();
+    else if (scope == QLatin1String("homeSmall/websites"))
+      rebuildWebsitesContent();
+  });
+  connect(layoutStore, &UiLayoutStore::selectionChanged, this, &HomePage::applyEditSelection);
+  connect(layoutStore, &UiLayoutStore::editModeChanged, this, [this](bool enabled) {
+    applyEditSelection();
+    updateEditHandles();
+    if (m_contentArea)
+      m_contentArea->setAcceptDrops(enabled);
+    if (!enabled)
+    {
+      m_editPressTarget = nullptr;
+      m_editPressKind.clear();
+      m_editPressId.clear();
+      m_editPressParent.clear();
+      if (m_dropIndicator)
+        m_dropIndicator->hideLine();
+    }
+  });
 }
 
 void HomePage::releaseSkinGlPreview()
@@ -575,6 +628,8 @@ void HomePage::updateCarouselHeight()
 
 HomePage::~HomePage()
 {
+  if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance()))
+    app->removeEventFilter(this);
   if (m_carouselTimer)
   {
     m_carouselTimer->stop();
@@ -591,6 +646,84 @@ HomePage::~HomePage()
 
 bool HomePage::eventFilter(QObject *watched, QEvent *event)
 {
+  UiLayoutStore *layoutStore = UiLayoutStore::instance();
+  if (layoutStore->isEditMode())
+  {
+    if (event->type() == QEvent::MouseMove && m_editPressTarget)
+    {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->buttons() & Qt::LeftButton)
+      {
+        const QPoint delta = mouse->globalPosition().toPoint() - m_editPressGlobalPos;
+        if (delta.manhattanLength() >= QApplication::startDragDistance())
+        {
+          startEditDrag();
+          return true;
+        }
+      }
+    }
+
+    if (event->type() == QEvent::MouseButtonPress
+        || event->type() == QEvent::MouseButtonRelease
+        || event->type() == QEvent::MouseButtonDblClick)
+    {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->button() != Qt::LeftButton)
+      {
+        QWidget *w = qobject_cast<QWidget *>(watched);
+        if (w && m_contentArea
+            && (w == m_contentArea || m_contentArea->isAncestorOf(w)))
+          return true;
+      }
+      if (handleEditMouseEvent(watched, event))
+        return true;
+    }
+
+    // 编辑模式下首页内容不弹右键菜单
+    if (event->type() == QEvent::ContextMenu)
+    {
+      QWidget *w = qobject_cast<QWidget *>(watched);
+      if (w && m_contentArea
+          && (w == m_contentArea || m_contentArea->isAncestorOf(w)))
+        return true;
+    }
+
+    // 3D 皮肤预览的滚轮缩放也要锁住；滚轮交给页面滚动
+    if (event->type() == QEvent::Wheel && m_skin3D)
+    {
+      QWidget *w = qobject_cast<QWidget *>(watched);
+      if (w && (w == m_skin3D || m_skin3D->isAncestorOf(w)))
+        return true;
+    }
+
+    if (watched == m_contentArea
+        && (event->type() == QEvent::DragEnter
+            || event->type() == QEvent::DragMove
+            || event->type() == QEvent::DragLeave
+            || event->type() == QEvent::Drop))
+    {
+      return handleHomeDrop(event);
+    }
+  }
+
+  // 每张大卡片右上角的「调整」按钮跟着卡片一起挪位置
+  if (event->type() == QEvent::Resize)
+  {
+    QWidget *resized = qobject_cast<QWidget *>(watched);
+    if (resized && resized->property("uiEditKind").toString() == QLatin1String("homeCard"))
+    {
+      const QList<QPushButton *> handles = resized->findChildren<QPushButton *>(
+          QStringLiteral("homeCardEditHandle"));
+      for (QPushButton *handle : handles)
+      {
+        if (!handle || handle->parentWidget() != resized)
+          continue;
+        handle->move(resized->width() - handle->width() - 12, 10);
+        handle->raise();
+      }
+    }
+  }
+
   if (event->type() == QEvent::Resize && watched == m_carouselView)
   {
     // 轮播视图宽度随布局确定后，立即按 16:9 重算高度（布局激活不触发本页 resizeEvent）
@@ -625,8 +758,14 @@ bool HomePage::eventFilter(QObject *watched, QEvent *event)
   }
   if (event->type() == QEvent::MouseButtonPress)
   {
+    // 这个过滤器现在也装在 QApplication 上（为了编辑模式），
+    // 这些动态属性只属于首页自己的卡片，别误伤其他页面同名属性。
+    QWidget *pressedWidget = qobject_cast<QWidget *>(watched);
+    const bool inHomeContent = pressedWidget && m_contentArea
+                               && (pressedWidget == m_contentArea
+                                   || m_contentArea->isAncestorOf(pressedWidget));
     auto *mouseEvent = static_cast<QMouseEvent*>(event);
-    if (mouseEvent->button() == Qt::LeftButton)
+    if (inHomeContent && mouseEvent->button() == Qt::LeftButton)
     {
       QVariant taskVar = watched->property("openTaskList");
       if (taskVar.isValid())
@@ -649,6 +788,332 @@ bool HomePage::eventFilter(QObject *watched, QEvent *event)
     }
   }
   return QWidget::eventFilter(watched, event);
+}
+
+// 首页进入编辑模式后，点大卡片或卡内小按钮只做“选中”，不触发原来的跳转
+bool HomePage::handleEditMouseEvent(QObject *watched, QEvent *event)
+{
+  QWidget *widget = qobject_cast<QWidget *>(watched);
+  if (!widget || !m_contentArea)
+    return false;
+  if (widget != m_contentArea && !m_contentArea->isAncestorOf(widget))
+    return false;
+
+  auto *mouseEvent = static_cast<QMouseEvent *>(event);
+  if (mouseEvent->button() != Qt::LeftButton)
+    return false;
+
+  QWidget *smallButton = nullptr;
+  QWidget *card = nullptr;
+  for (QWidget *p = widget; p && p != m_contentArea; p = p->parentWidget())
+  {
+    const QString kind = p->property("uiEditKind").toString();
+    if (!smallButton && kind == QLatin1String("homeSmall"))
+      smallButton = p;
+    if (!card && kind == QLatin1String("homeCard"))
+      card = p;
+  }
+
+  // 按下和松开都要吃掉，否则按钮会停在按下的样子；点空白处不拦
+  if (event->type() == QEvent::MouseButtonPress)
+  {
+    UiLayoutStore *store = UiLayoutStore::instance();
+    m_editPressGlobalPos = mouseEvent->globalPosition().toPoint();
+    if (smallButton)
+    {
+      m_editPressTarget = smallButton;
+      m_editPressKind = QStringLiteral("homeSmall");
+      m_editPressId = smallButton->property("uiEditId").toString();
+      m_editPressParent = smallButton->property("uiEditParent").toString();
+      store->select(QStringLiteral("homeSmall"), m_editPressId, m_editPressParent);
+      return true;
+    }
+    if (card)
+    {
+      m_editPressTarget = card;
+      m_editPressKind = QStringLiteral("homeCard");
+      m_editPressId = card->property("uiEditId").toString();
+      m_editPressParent.clear();
+      store->select(QStringLiteral("homeCard"), m_editPressId);
+      return true;
+    }
+    m_editPressTarget = nullptr;
+    m_editPressKind.clear();
+    m_editPressId.clear();
+    m_editPressParent.clear();
+    return false;
+  }
+
+  // MouseButtonRelease：拖拽/点选结束后清掉按下记录；松开事件挡下来
+  m_editPressTarget = nullptr;
+  m_editPressKind.clear();
+  m_editPressId.clear();
+  m_editPressParent.clear();
+  return smallButton || card;
+}
+
+void HomePage::startEditDrag()
+{
+  QWidget *source = m_editPressTarget;
+  const QString kind = m_editPressKind;
+  const QString id = m_editPressId;
+  const QString parent = m_editPressParent;
+  const QPoint globalPos = m_editPressGlobalPos;
+
+  m_editPressTarget = nullptr;
+  m_editPressKind.clear();
+  m_editPressId.clear();
+  m_editPressParent.clear();
+
+  if (!source || id.isEmpty())
+    return;
+  const QPoint hotSpot = source->mapFromGlobal(globalPos);
+  UiDragDrop::startDrag(source, kind, id, parent, hotSpot);
+}
+
+bool HomePage::handleHomeDrop(QEvent *event)
+{
+  if (event->type() == QEvent::DragLeave)
+  {
+    if (m_dropIndicator)
+      m_dropIndicator->hideLine();
+    event->ignore();
+    return true;
+  }
+
+  const QMimeData *mime = nullptr;
+  QPoint pos;
+  const bool isDrop = event->type() == QEvent::Drop;
+  if (isDrop)
+  {
+    auto *drop = static_cast<QDropEvent *>(event);
+    mime = drop->mimeData();
+    pos = drop->position().toPoint();
+  }
+  else
+  {
+    auto *move = static_cast<QDragMoveEvent *>(event);
+    mime = move->mimeData();
+    pos = move->position().toPoint();
+  }
+
+  if (!m_contentArea || !m_contentLayout)
+    return false;
+
+  UiDragDrop::Payload payload;
+  if (!UiDragDrop::parseMimeData(mime, &payload)
+      || (payload.kind != QLatin1String("homeCard")
+          && payload.kind != QLatin1String("homeSmall")))
+  {
+    if (m_dropIndicator)
+      m_dropIndicator->hideLine();
+    return false;
+  }
+
+  QString scope;
+  QString key;
+  QList<QWidget *> widgets;
+  QStringList visibleIds;
+  int insertionIndex = -1;
+  QRect indicatorRect;
+  bool valid = false;
+
+  if (payload.kind == QLatin1String("homeCard"))
+  {
+    scope = QStringLiteral("homeCard");
+    for (int i = 0; i < m_contentLayout->count(); ++i)
+    {
+      QLayoutItem *item = m_contentLayout->itemAt(i);
+      QWidget *section = item ? item->widget() : nullptr;
+      if (!section
+          || section->property("uiEditKind").toString() != QLatin1String("homeCard"))
+        continue;
+      widgets.append(section);
+      visibleIds.append(section->property("uiEditId").toString());
+    }
+    if (!widgets.isEmpty())
+    {
+      insertionIndex = UiDragDrop::verticalInsertionIndex(widgets, pos.y());
+      indicatorRect = UiDragDrop::verticalIndicatorRect(
+          widgets, insertionIndex, m_contentArea->rect());
+      valid = true;
+    }
+  }
+  else
+  {
+    QWidget *container = nullptr;
+    FlowLayout *flow = nullptr;
+    auto checkContainer = [&](QWidget *candidate, FlowLayout *candidateFlow,
+                              const QString &candidateKey) {
+      if (!candidate || !candidateFlow)
+        return false;
+      const QPoint topLeft = candidate->mapTo(m_contentArea, QPoint(0, 0));
+      if (!QRect(topLeft, candidate->size()).contains(pos))
+        return false;
+      container = candidate;
+      flow = candidateFlow;
+      key = candidateKey;
+      return true;
+    };
+    if (!checkContainer(m_quickLinksContainer, m_quickLinksLayout, quickLinksOrderKey()))
+      checkContainer(m_websitesContainer, m_websitesLayout, QStringLiteral("websites"));
+
+    if (!container || !flow || key != payload.parent)
+    {
+      if (m_dropIndicator)
+        m_dropIndicator->hideLine();
+      if (!isDrop)
+      {
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        move->setDropAction(Qt::MoveAction);
+        move->accept();
+        return true;
+      }
+      return false;
+    }
+
+    scope = QStringLiteral("homeSmall");
+    for (int i = 0; i < flow->count(); ++i)
+    {
+      QLayoutItem *item = flow->itemAt(i);
+      QWidget *card = item ? item->widget() : nullptr;
+      if (!card)
+        continue;
+      widgets.append(card);
+      visibleIds.append(card->property("uiEditId").toString());
+    }
+    if (!widgets.isEmpty())
+    {
+      const QPoint topLeft = container->mapTo(m_contentArea, QPoint(0, 0));
+      const QPoint localPos = pos - topLeft;
+      const UiDragDrop::FlowDropTarget target =
+          UiDragDrop::flowDropTarget(widgets, localPos);
+      insertionIndex = UiDragDrop::flowInsertionIndex(target);
+      indicatorRect = UiDragDrop::flowIndicatorRect(widgets, target, container->rect());
+      indicatorRect.translate(topLeft);
+      valid = true;
+    }
+  }
+
+  if (!valid)
+  {
+    if (m_dropIndicator)
+      m_dropIndicator->hideLine();
+    if (!isDrop)
+    {
+      auto *move = static_cast<QDragMoveEvent *>(event);
+      move->setDropAction(Qt::MoveAction);
+      move->accept();
+      return true;
+    }
+    return false;
+  }
+
+  if (!isDrop)
+  {
+    if (!m_dropIndicator)
+      m_dropIndicator = new UiDropIndicator(m_contentArea);
+    m_dropIndicator->showLine(indicatorRect);
+    auto *move = static_cast<QDragMoveEvent *>(event);
+    move->setDropAction(Qt::MoveAction);
+    move->accept();
+    return true;
+  }
+
+  if (m_dropIndicator)
+    m_dropIndicator->hideLine();
+  auto *drop = static_cast<QDropEvent *>(event);
+  drop->setDropAction(Qt::MoveAction);
+  drop->accept();
+  const QString id = payload.id;
+  QTimer::singleShot(0, this, [this, scope, key, id, visibleIds, insertionIndex]() {
+    UiLayoutStore::instance()->reorderItem(scope, key, id, visibleIds, insertionIndex);
+  });
+  return true;
+}
+
+void HomePage::applyEditSelection()
+{
+  UiLayoutStore *store = UiLayoutStore::instance();
+  QWidget *target = nullptr;
+
+  if (store->isEditMode())
+  {
+    const QString kind = store->selectionKind();
+    if (kind == QLatin1String("homeCard"))
+    {
+      target = m_sectionWidgets.value(store->selectionId(), nullptr);
+    }
+    else if (kind == QLatin1String("homeSmall"))
+    {
+      const QString id = store->selectionId();
+      const QString parentKey = store->selectionParent();
+      QWidget *root = parentKey.startsWith(QLatin1String("quicklinks"))
+                          ? m_quickLinksContainer : m_websitesContainer;
+      if (root)
+      {
+        const QList<QWidget *> children = root->findChildren<QWidget *>();
+        for (QWidget *child : children)
+        {
+          if (!child)
+            continue;
+          if (child->property("uiEditKind").toString() == QLatin1String("homeSmall")
+              && child->property("uiEditId").toString() == id
+              && child->property("uiEditParent").toString() == parentKey)
+          {
+            target = child;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (m_editHighlightWidget == target)
+    return;
+
+  if (m_editHighlightWidget)
+  {
+    m_editHighlightWidget->setProperty("editSelected", false);
+    m_editHighlightWidget->style()->unpolish(m_editHighlightWidget);
+    m_editHighlightWidget->style()->polish(m_editHighlightWidget);
+  }
+  m_editHighlightWidget = target;
+  if (m_editHighlightWidget)
+  {
+    m_editHighlightWidget->setProperty("editSelected", true);
+    m_editHighlightWidget->style()->unpolish(m_editHighlightWidget);
+    m_editHighlightWidget->style()->polish(m_editHighlightWidget);
+  }
+}
+
+void HomePage::updateEditHandles()
+{
+  const bool editing = UiLayoutStore::instance()->isEditMode();
+  for (auto it = m_sectionWidgets.begin(); it != m_sectionWidgets.end(); ++it)
+  {
+    QWidget *section = it.value();
+    if (!section)
+      continue;
+    QPushButton *handle = section->findChild<QPushButton *>(
+        QStringLiteral("homeCardEditHandle"));
+    if (!handle || handle->parentWidget() != section)
+      continue;
+    handle->setVisible(editing);
+    if (!editing)
+      continue;
+    handle->move(qMax(0, section->width() - handle->width() - 12), 10);
+    handle->raise();
+  }
+}
+
+QString HomePage::quickLinksOrderKey() const
+{
+  if (m_rustMode)
+    return QStringLiteral("quicklinks/rust");
+  if (m_bedrockMode)
+    return QStringLiteral("quicklinks/bedrock");
+  return QStringLiteral("quicklinks/java");
 }
 
 // ============================================================================
@@ -989,19 +1454,14 @@ void HomePage::initUI()
   m_mainLayout->setContentsMargins(0, 0, 0, 0);
   m_mainLayout->setSpacing(0);
 
-  // 默认模式轮播槽：圆角描边后不再全出血贴边，侧边距与下方内容区对齐；
+  // 所有首页大卡片（含轮播图）都放在同一个内容区里，这样轮播图也能参与排序；
   // 顶部留出与侧边距一致的 24px 呼吸空间，封面图与皮肤模型不再顶到顶栏
-  m_carouselSlot = new QWidget();
-  m_carouselSlotLayout = new QVBoxLayout(m_carouselSlot);
-  m_carouselSlotLayout->setContentsMargins(24, 24, 24, 0);
-  m_carouselSlotLayout->setSpacing(0);
-  m_mainLayout->addWidget(m_carouselSlot);
-
-  // 内容区域：带 24px 侧边距
   m_contentArea = new QWidget();
   m_contentLayout = new QVBoxLayout(m_contentArea);
-  m_contentLayout->setContentsMargins(24, 16, 24, 24);
+  m_contentLayout->setContentsMargins(24, 24, 24, 24);
   m_contentLayout->setSpacing(20);
+  m_contentArea->setAcceptDrops(false);
+  m_contentArea->installEventFilter(this);
   m_mainLayout->addWidget(m_contentArea);
 
   rebuildContent();
@@ -1021,37 +1481,17 @@ void HomePage::rebuildContent()
   while ((item = m_contentLayout->takeAt(0)) != nullptr)
     delete item;
 
-  // 清空轮播槽
-  if (m_carouselSlotLayout)
-  {
-    while ((item = m_carouselSlotLayout->takeAt(0)) != nullptr)
-      delete item;
-  }
-
-  // ── 默认布局：轮播 + 预设区块 ──
+  // ── 首页大卡片：顺序由「界面编辑」保存，轮播图也是其中一张 ──
   QSet<QString> usedTypes;
-  usedTypes << HomeCardType::Carousel << HomeCardType::QuickLinks
-            << HomeCardType::Recent << HomeCardType::Friends
-            << HomeCardType::HotThreads
-            << HomeCardType::News
-            << HomeCardType::Websites
-            << HomeCardType::Performance;
-
-  QWidget *cw = sectionWidget(HomeCardType::Carousel);
-  if (m_carouselSlotLayout && cw)
-    m_carouselSlotLayout->addWidget(cw);
-
-  const QStringList order = {
-      HomeCardType::QuickLinks,
-      HomeCardType::Recent,
-      HomeCardType::Friends,
-      HomeCardType::HotThreads,
-      HomeCardType::News,
-      HomeCardType::Websites,
-      HomeCardType::Performance,
-  };
+  const QStringList order = UiLayoutStore::instance()->homeCardOrder();
   for (const QString &type : order)
-    m_contentLayout->addWidget(sectionWidget(type));
+  {
+    QWidget *section = sectionWidget(type);
+    if (!section)
+      continue;
+    usedTypes << type;
+    m_contentLayout->addWidget(section);
+  }
   m_contentLayout->addStretch();
 
   // 隐藏当前布局未使用的区块，避免残留叠放
@@ -1060,6 +1500,9 @@ void HomePage::rebuildContent()
 
   // 布局稳定后按实际宽度刷新轮播高度
   QTimer::singleShot(0, this, [this]() { updateCarouselHeight(); });
+
+  applyEditSelection();
+  updateEditHandles();
 }
 
 QWidget* HomePage::sectionWidget(const QString &type)
@@ -1100,7 +1543,26 @@ QWidget* HomePage::sectionWidget(const QString &type)
     w = createSystemSection();
 
   if (w)
+  {
+    // 界面编辑模式下点这张大卡片时，靠这两个属性找回它
+    w->setProperty("uiEditKind", QStringLiteral("homeCard"));
+    w->setProperty("uiEditId", type);
     m_sectionWidgets.insert(type, w);
+
+    // 卡片右上角的「调整」按钮：不依赖点卡片空白处，编辑模式下直接可见、可点
+    auto *handle = new QPushButton(tr("调整"), w);
+    handle->setObjectName(QStringLiteral("homeCardEditHandle"));
+    handle->setFixedSize(56, 28);
+    handle->setCursor(Qt::PointingHandCursor);
+    handle->setToolTip(tr("选中这张卡片，用底部的编辑条调整顺序"));
+    handle->setVisible(UiLayoutStore::instance()->isEditMode());
+    handle->raise();
+    QObject::connect(handle, &QPushButton::clicked, this, [type]() {
+      UiLayoutStore::instance()->select(QStringLiteral("homeCard"), type);
+    });
+    w->installEventFilter(this);
+    handle->move(qMax(0, w->width() - handle->width() - 12), 10);
+  }
   return w;
 }
 
@@ -1111,6 +1573,7 @@ QWidget* HomePage::sectionWidget(const QString &type)
 QWidget* HomePage::createCarouselSection()
 {
   auto *container = new QWidget();
+  container->setObjectName("homeCard");
   auto *vlay = new QVBoxLayout(container);
   vlay->setContentsMargins(0, 0, 0, 0);
   vlay->setSpacing(8);
@@ -1863,90 +2326,108 @@ void HomePage::rebuildQuickLinksContent()
     return;
   }
 
-  // 清除现有卡片
-  QLayoutItem *item;
-  while ((item = m_quickLinksLayout->takeAt(0)) != nullptr)
-  {
-    if (item->widget())
-    {
-      item->widget()->deleteLater();
+  // 清除现有卡片（直接删：删完马上要按新顺序重建，deleteLater 会让旧卡片还留在树上）
+  while (QLayoutItem *item = m_quickLinksLayout->takeAt(0)) {
+    if (QWidget *w = item->widget()) {
+      m_quickLinksLayout->removeWidget(w);
+      delete w;
     }
     delete item;
   }
 
   struct QuickLinkEntry
   {
+    QString id;
     QString icon;
     QString label;
     void (HomePage::*signal)();
   };
 
+  QList<QuickLinkEntry> entries;
   if (m_rustMode)
   {
     // Rust 版模式：与侧边栏「资源」一一对应（新游戏 / 社区资源）
-    QList<QuickLinkEntry> entries = {
-      {"nav_install",       tr("安装新实例"), &HomePage::rustInstallVersionRequested},
-      {"nav_download",      tr("下载整合包"), &HomePage::rustModpackDownloadRequested},
-      {"nav_import",        tr("导入整合包"), &HomePage::rustModpackImportRequested},
-      {"nav_mods",          tr("模组"),       &HomePage::rustModsRequested},
-      {"nav_resourcepacks", tr("资源包"),     &HomePage::rustResourcepacksRequested},
-      {"nav_shaders",       tr("光影包"),     &HomePage::rustShadersRequested},
-      {"nav_datapacks",     tr("数据包"),     &HomePage::rustDatapacksRequested},
+    entries = {
+      {"rust:install",       "nav_install",       tr("安装新实例"), &HomePage::rustInstallVersionRequested},
+      {"rust:downloadModpack", "nav_download",    tr("下载整合包"), &HomePage::rustModpackDownloadRequested},
+      {"rust:importModpack", "nav_import",        tr("导入整合包"), &HomePage::rustModpackImportRequested},
+      {"rust:mods",          "nav_mods",          tr("模组"),       &HomePage::rustModsRequested},
+      {"rust:resourcepacks", "nav_resourcepacks", tr("资源包"),     &HomePage::rustResourcepacksRequested},
+      {"rust:shaders",       "nav_shaders",       tr("光影包"),     &HomePage::rustShadersRequested},
+      {"rust:datapacks",     "nav_datapacks",     tr("数据包"),     &HomePage::rustDatapacksRequested},
     };
-
-    for (const auto &entry : entries)
-    {
-      QString iconPath = QString(":/Images/Icons/%1.svg").arg(entry.icon);
-      auto *card = createQuickLinkCard(iconPath, entry.label, nullptr);
-      QObject::connect(static_cast<QPushButton*>(card), &QPushButton::clicked,
-                       this, entry.signal);
-      m_quickLinksLayout->addWidget(card);
-    }
-    return;
   }
-
-  if (m_bedrockMode)
+  else if (m_bedrockMode)
   {
     // 基岩版模式：只展示基岩版资源入口
-    QList<QuickLinkEntry> entries = {
-      {"nav_install",       tr("安装新实例"), &HomePage::installVersionClicked},
-      {"nav_resourcepacks", tr("资源包"),     &HomePage::bedrockResourcepacksClicked},
-      {"nav_textures",      tr("材质包"),     &HomePage::texturesClicked},
-      {"nav_worlds",        tr("地图"),       &HomePage::bedrockWorldsClicked},
-      {"nav_scripts",       tr("脚本"),       &HomePage::scriptsClicked},
+    entries = {
+      {"bedrock:install",       "nav_install",       tr("安装新实例"), &HomePage::installVersionClicked},
+      {"bedrock:resourcepacks", "nav_resourcepacks", tr("资源包"),     &HomePage::bedrockResourcepacksClicked},
+      {"bedrock:textures",      "nav_textures",      tr("材质包"),     &HomePage::texturesClicked},
+      {"bedrock:worlds",        "nav_worlds",        tr("地图"),       &HomePage::bedrockWorldsClicked},
+      {"bedrock:scripts",       "nav_scripts",       tr("脚本"),       &HomePage::scriptsClicked},
     };
-
-    for (const auto &entry : entries)
-    {
-      QString iconPath = QString(":/Images/Icons/%1.svg").arg(entry.icon);
-      auto *card = createQuickLinkCard(iconPath, entry.label, nullptr);
-      QObject::connect(static_cast<QPushButton*>(card), &QPushButton::clicked,
-                       this, entry.signal);
-      m_quickLinksLayout->addWidget(card);
-    }
-    return;
+  }
+  else
+  {
+    // Java 版模式：原有入口
+    entries = {
+      {"java:install",       "nav_install",      tr("安装新实例"),  &HomePage::installNewInstanceClicked},
+      {"java:downloadModpack", "nav_download",   tr("下载整合包"),  &HomePage::downloadModpackClicked},
+      {"java:importModpack", "nav_import",       tr("导入整合包"),  &HomePage::importModpackClicked},
+      {"java:mods",          "nav_mods",         tr("模组"),        &HomePage::modsClicked},
+      {"java:datapacks",     "nav_datapacks",    tr("数据包"),      &HomePage::datapacksClicked},
+      {"java:resourcepacks", "nav_resourcepacks", tr("资源包"),     &HomePage::resourcepacksClicked},
+      {"java:shaders",       "nav_shaders",      tr("光影包"),      &HomePage::shadersClicked},
+      {"java:worlds",        "nav_worlds",       tr("世界"),        &HomePage::worldsClicked},
+    };
   }
 
-  // Java 版模式：原有入口
-  QList<QuickLinkEntry> entries = {
-    {"nav_install",      tr("安装新实例"),  &HomePage::installNewInstanceClicked},
-    {"nav_download",     tr("下载整合包"),  &HomePage::downloadModpackClicked},
-    {"nav_import",       tr("导入整合包"),  &HomePage::importModpackClicked},
-    {"nav_mods",         tr("模组"),        &HomePage::modsClicked},
-    {"nav_datapacks",    tr("数据包"),      &HomePage::datapacksClicked},
-    {"nav_resourcepacks", tr("资源包"),     &HomePage::resourcepacksClicked},
-    {"nav_shaders",      tr("光影包"),      &HomePage::shadersClicked},
-    {"nav_worlds",       tr("世界"),        &HomePage::worldsClicked},
-  };
+  const QString key = quickLinksOrderKey();
+  const QStringList order = UiLayoutStore::instance()->homeSmallOrder(key);
+  QList<QuickLinkEntry> ordered;
+  QSet<QString> used;
+  for (const QString &id : order)
+  {
+    for (const QuickLinkEntry &entry : entries)
+    {
+      if (entry.id == id && !used.contains(id))
+      {
+        ordered.append(entry);
+        used.insert(id);
+        break;
+      }
+    }
+  }
+  for (const QuickLinkEntry &entry : entries)
+  {
+    if (!used.contains(entry.id))
+    {
+      ordered.append(entry);
+      used.insert(entry.id);
+    }
+  }
 
-  for (const auto &entry : entries)
+  for (const QuickLinkEntry &entry : ordered)
   {
     QString iconPath = QString(":/Images/Icons/%1.svg").arg(entry.icon);
     auto *card = createQuickLinkCard(iconPath, entry.label, nullptr);
-    QObject::connect(static_cast<QPushButton*>(card), &QPushButton::clicked,
-                     this, entry.signal);
+    card->setProperty("uiEditKind", QStringLiteral("homeSmall"));
+    card->setProperty("uiEditId", entry.id);
+    card->setProperty("uiEditParent", key);
+    QObject::connect(static_cast<QPushButton*>(card), &QPushButton::clicked, this,
+                     [this, entry, key]() {
+                       UiLayoutStore *store = UiLayoutStore::instance();
+                       if (store->isEditMode()) {
+                         store->select(QStringLiteral("homeSmall"), entry.id, key);
+                         return;
+                       }
+                       (this->*entry.signal)();
+                     });
     m_quickLinksLayout->addWidget(card);
   }
+
+  applyEditSelection();
 }
 
 QWidget* HomePage::createQuickLinkCard(const QString &iconPath, const QString &label,
@@ -2237,7 +2718,7 @@ void HomePage::rebuildRustInstanceContent()
     row->setSpacing(10);
     auto *label = new QLabel(
 #ifdef Q_OS_ANDROID
-        tr("手机版的实例由 Starling 自己管理；先安装手机版再从这里启动"),
+        tr("Rust 版的实例由内置启动器管理；点「打开 Rust 版」进入它自己的实例、模组和存档页"),
 #else
         tr("还没有 Rust 版实例，先安装版本再新建一个实例"),
 #endif
@@ -2739,38 +3220,78 @@ QWidget* HomePage::createWebsitesSection()
   titleLabel->setObjectName("homeSectionTitle");
   vlay->addWidget(titleLabel);
 
-  auto *container = new QWidget();
-  container->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  auto *layout = new FlowLayout(container, 0, 10, 10);
+  m_websitesContainer = new QWidget(section);
+  m_websitesContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  m_websitesLayout = new FlowLayout(m_websitesContainer, 0, 10, 10);
+  vlay->addWidget(m_websitesContainer);
 
-  struct WebsiteEntry
-  {
-    QString name;
-    QString url;
-  };
-
-  QList<WebsiteEntry> websites = {
-    {"Minecraft官网",    "https://www.minecraft.net"},
-    {"Minecraft Wiki",  "https://minecraft.wiki"},
-    {"MC百科",          "https://www.mcmod.cn"},
-    {"CurseForge",      "https://www.curseforge.com/minecraft"},
-    {"Modrinth",        "https://modrinth.com"},
-    {"苦力怕论坛",       "https://klpbbs.com"},
-    {"MineBBS",         "https://www.minebbs.com"},
-    {"Chunkbase",       "https://www.chunkbase.com"},
-  };
-
-  for (const auto &site : websites)
-  {
-    auto *card = createWebsiteCard(site.name, site.url);
-    layout->addWidget(card);
-  }
-
-  vlay->addWidget(container);
+  rebuildWebsitesContent();
   return section;
 }
 
-QWidget* HomePage::createWebsiteCard(const QString &name, const QString &url)
+void HomePage::rebuildWebsitesContent()
+{
+  if (!m_websitesLayout)
+    return;
+
+  while (QLayoutItem *item = m_websitesLayout->takeAt(0)) {
+    if (QWidget *w = item->widget()) {
+      m_websitesLayout->removeWidget(w);
+      delete w;
+    }
+    delete item;
+  }
+
+  struct WebsiteEntry
+  {
+    QString id;
+    QString name;
+    QString url;
+  };
+  const QList<WebsiteEntry> websites = {
+    {"site:minecraft",  "Minecraft官网",    "https://www.minecraft.net"},
+    {"site:wiki",       "Minecraft Wiki",  "https://minecraft.wiki"},
+    {"site:mcmod",      "MC百科",          "https://www.mcmod.cn"},
+    {"site:curseforge", "CurseForge",      "https://www.curseforge.com/minecraft"},
+    {"site:modrinth",   "Modrinth",        "https://modrinth.com"},
+    {"site:klpbbs",     "苦力怕论坛",       "https://klpbbs.com"},
+    {"site:minebbs",    "MineBBS",         "https://www.minebbs.com"},
+    {"site:chunkbase",  "Chunkbase",       "https://www.chunkbase.com"},
+  };
+
+  const QString key = QStringLiteral("websites");
+  const QStringList order = UiLayoutStore::instance()->homeSmallOrder(key);
+  QSet<QString> used;
+  auto addSite = [this, key](const WebsiteEntry &site) {
+    QWidget *card = createWebsiteCard(site.name, site.url, site.id, key);
+    m_websitesLayout->addWidget(card);
+  };
+  for (const QString &id : order)
+  {
+    for (const WebsiteEntry &site : websites)
+    {
+      if (site.id == id && !used.contains(id))
+      {
+        addSite(site);
+        used.insert(id);
+        break;
+      }
+    }
+  }
+  for (const WebsiteEntry &site : websites)
+  {
+    if (!used.contains(site.id))
+    {
+      addSite(site);
+      used.insert(site.id);
+    }
+  }
+
+  applyEditSelection();
+}
+
+QWidget* HomePage::createWebsiteCard(const QString &name, const QString &url,
+                                     const QString &id, const QString &key)
 {
   auto *card = new QPushButton();
   card->setObjectName("websiteCard");
@@ -2778,6 +3299,9 @@ QWidget* HomePage::createWebsiteCard(const QString &name, const QString &url)
   card->setCursor(Qt::PointingHandCursor);
   card->setFlat(true);
   card->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  card->setProperty("uiEditKind", QStringLiteral("homeSmall"));
+  card->setProperty("uiEditId", id);
+  card->setProperty("uiEditParent", key);
 
   auto *cardLayout = new QVBoxLayout(card);
   cardLayout->setContentsMargins(10, 8, 10, 8);
@@ -2799,8 +3323,13 @@ QWidget* HomePage::createWebsiteCard(const QString &name, const QString &url)
   urlLabel->setWordWrap(true);
   cardLayout->addWidget(urlLabel);
 
-  QObject::connect(card, &QPushButton::clicked, [url]()
+  QObject::connect(card, &QPushButton::clicked, this, [this, url, id, key]()
   {
+    UiLayoutStore *store = UiLayoutStore::instance();
+    if (store->isEditMode()) {
+      store->select(QStringLiteral("homeSmall"), id, key);
+      return;
+    }
     QDesktopServices::openUrl(QUrl(url));
   });
 

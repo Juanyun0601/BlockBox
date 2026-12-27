@@ -23,9 +23,19 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 扫码登录：手机端用相机取景识别电脑上的登录二维码（运行时才向用户申请） -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 内置 Rust 版（Starling/Sunrise）游戏本体：手柄震动、原生模组录音（按需申请）、
+         下载与首次资源准备时保持前台 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 相机不是必需硬件：没有摄像头的设备（部分平板 / 电视盒）也要能装上，
          这些设备里扫码页会引导用户改用「直接输入登录码」 -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- 内置 Rust 引擎：新机型走 Vulkan，旧机型也保留 OpenGL ES 兜底，不能把
+         只有 Java 版的设备挡在安装门外 -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003"
+        android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <!-- 安卓 11+ 的应用可见性声明：不声明的话 getPackageManager / getLaunchIntentForPackage
          只看得到自己，检测「基岩版装没装」「手机版 Rust 版装没装」会永远返回没装。
@@ -94,6 +104,101 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- 内置 Rust 版（Starling/Sunrise）游戏本体：
+             LauncherActivity 是系统桌面图标、文件导入和重启画面的入口，真正跑游戏的是
+             GameActivity（NativeActivity，加载 libsunrise_android.so）。它们都在方块盒子
+             自己的包内，用户不需要另装一份 Starling。 -->
+        <activity
+            android:name="io.github.juanluci.starling.LauncherActivity"
+            android:exported="true"
+            android:label="BlockBox Rust 版"
+            android:process=":launcher"
+            android:taskAffinity="com.blockbox.launcher.rust.launcher"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <!-- 其它应用 / 文件管理器把 zip、模组包、整合包或星灵包交给方块盒子的内置
+                 Rust 版导入；和独立 Starling 的导入入口保持同一套文件类型。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.starling" />
+                <data android:pathPattern=".*\\..*\\.starling" />
+                <data android:pathPattern=".*\\..*\\..*\\.starling" />
+                <data android:pathPattern=".*\\.smod" />
+                <data android:pathPattern=".*\\..*\\.smod" />
+                <data android:pathPattern=".*\\..*\\..*\\.smod" />
+                <data android:pathPattern=".*\\.hnmod" />
+                <data android:pathPattern=".*\\..*\\.hnmod" />
+                <data android:pathPattern=".*\\..*\\..*\\.hnmod" />
+                <data android:pathPattern=".*\\.adpkg" />
+                <data android:pathPattern=".*\\..*\\.adpkg" />
+                <data android:pathPattern=".*\\..*\\..*\\.adpkg" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="io.github.juanluci.starling.GameActivity"
+            android:exported="false"
+            android:process=":rust"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.blockbox.launcher.rust"
+            android:screenOrientation="sensorLandscape"
+            android:resizeableActivity="false"
+            android:theme="@style/Starling.Game"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender">
+            <meta-data android:name="android.app.lib_name" android:value="sunrise_android" />
+            <meta-data android:name="android.app.func_name" android:value="starling_on_create" />
+        </activity>
+        <activity
+            android:name="io.github.juanluci.starling.DiagnosticsActivity"
+            android:exported="false"
+            android:process=":diagnostics"
+            android:theme="@style/Starling.Game"
+            android:hardwareAccelerated="false" />
+        <service
+            android:name="io.github.juanluci.starling.WorkService"
+            android:exported="false"
+            android:process=":rust"
+            android:foregroundServiceType="dataSync" />
+        <provider
+            android:name="io.github.juanluci.starling.UpdateProvider"
+            android:authorities="com.blockbox.launcher.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider
+            android:name="io.github.juanluci.starling.GameFolderProvider"
+            android:authorities="com.blockbox.launcher.documents"
+            android:exported="true"
+            android:process=":documents"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
         </provider>
 
         <!-- 陶瓦联机（Terracotta）：EasyTier 在安卓上需要 VpnService 提供 TUN 网卡。

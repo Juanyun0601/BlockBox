@@ -24,7 +24,7 @@ class CrashReportDialog : public AppDialogBase
 public:
     /// 用户离开弹窗时选择的动作
     enum Choice {
-        Later = 0, ///< 暂不发送（保留本地报告，下次启动再问）
+        Later = 0, ///< 暂不发送（保留本地报告，之后可在设置里手动发送，不再每次启动都弹）
         Send,      ///< 同意并发送
         Delete     ///< 删除本地报告
     };

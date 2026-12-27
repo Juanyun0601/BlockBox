@@ -207,6 +207,14 @@ public:
     // 按下按钮时整组 key state=1 发出，抬起时整组 state=0
     void sendTouchInputKeys(const QStringList &keys, bool pressed);
 
+    // 屏幕触屏控件开 / 关：鸿蒙端游戏画在启动器窗口上，悬浮按键铺开后
+    // 原始触屏 / 鼠标不再直接转发给游戏（否则点按键会同时点到游戏），
+    // 关掉悬浮按键后恢复；安卓端本来就走注入，不受影响。
+    void setTouchControlsActive(bool active);
+
+    // Windows：当前会话游戏所在的顶层窗口句柄（没找到时返回 0）
+    quintptr gameWindowId() const;
+
     // Account related methods
     bool checkAccountStatus();
     bool refreshMicrosoftToken(const QString &refreshToken);
@@ -268,12 +276,14 @@ private:
     bool m_gameStartedSuccessfully = false; // 标记游戏窗口是否已成功出现（用于区分启动期崩溃）
     bool m_userCancelled = false;          // 标记本次进程结束是否由用户手动取消触发（区分"用户取消"与"游戏自然退出"）
 
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(HARMONY_OS)
     // 触屏摇杆当前输出到游戏的方向键状态：只在变化时按键，避免重复按下
     bool m_touchMoveForward = false;
     bool m_touchMoveBack = false;
     bool m_touchMoveLeft = false;
     bool m_touchMoveRight = false;
+#endif
+#ifdef Q_OS_ANDROID
     // 安卓进程内 JVM 句柄（游戏线程里创建，界面上的「停止游戏」用它请求退出）
     std::atomic<bb::harmony::JvmHost *> m_androidJvm{nullptr};
 #endif

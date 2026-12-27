@@ -1377,6 +1377,7 @@ void InstanceResourcesPage::clearCards()
     for (QWidget *w : m_cardWidgets)
     {
         m_cardLayout->removeWidget(w);
+        w->hide();
         w->deleteLater();
     }
     m_cardWidgets.clear();

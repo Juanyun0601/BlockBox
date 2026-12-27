@@ -20,6 +20,7 @@
 
 #include "platform.h"
 #include "utils/SettingsManager.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -171,6 +172,13 @@ QString instancesRoot()
 
 QString instanceDir(const QString &instanceId)
 {
+    // 手机端的实例 id 就是内置 Starling 的配置编号，目录由引擎自己的 profile 决定。
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        bool ok = false;
+        const uint profile = instanceId.toUInt(&ok);
+        if (ok)
+            return HorizonAndroidApp::profileDir(profile);
+    }
     return instancesRoot() + QLatin1Char('/') + instanceId;
 }
 
@@ -221,6 +229,9 @@ QString screenshotsDir(const QString &instanceId)
 
 QString modsDir(const QString &instanceId)
 {
+    // Starling 的模组是沙箱包，放在 sunrise-mods，而不是 Java 版/旧 Horizon 的 mods。
+    if (HorizonAndroidApp::isAndroidRuntime())
+        return instanceDir(instanceId) + QStringLiteral("/sunrise-mods");
     return instanceDir(instanceId) + QStringLiteral("/mods");
 }
 

@@ -1,15 +1,15 @@
 /**
  * @file   OutlinedTextEdit.h
- * @brief  带文字外描边的只读 QTextEdit（AI 回答流式输出阶段使用）
+ * @brief  带文字外描边的只读 QTextEdit（AI 回答流式输出、日志等长文本使用）
  * @author BlockBox Team
  */
 #ifndef OUTLINEDTEXTEDIT_H
 #define OUTLINEDTEXTEDIT_H
 
+#include <QCache>
+#include <QColor>
 #include <QPixmap>
 #include <QTextEdit>
-
-#include "TextOutlineLayer.h"
 
 /**
  * @class OutlinedTextEdit
@@ -17,11 +17,9 @@
  *
  * 直接使用编辑器自身的 QTextDocument 离屏渲染文字并生成描边环
  * （TextOutlineLayer：盘状膨胀 + 抠掉字形本体），排版零复刻、逐像素对齐。
- * 供 AI 助手页流式回答使用，使流式纯文本阶段与收尾后的 Markdown 标签
- * 描边观感一致；描边颜色默认跟随 ThemeManager 文字边框颜色。
- *
- * 仅设计用于只读场景；描边层按 viewport 坐标渲染，滚动偏移同时参与缓存指纹，
- * 滚到任何位置都会在重绘时按当前偏移重建，描边与正文始终重合。
+ * 描边按「文档坐标上的切片」缓存：流式回答滚到底、日志滚动、窗口改宽时
+ * 只重画新露出来的切片，已经看过的内容直接复用缓存位图。
+ * 供 AI 助手页流式回答、启动日志等只读纯文本场景使用。
  */
 class OutlinedTextEdit : public QTextEdit
 {
@@ -40,7 +38,7 @@ public:
     QColor outlineColor() const;
     void setOutlineColor(const QColor &color);
 
-    /// 描边开关（思考内容等不需要描边的流式编辑器可关闭）
+    /// 描边开关（不需要描边的流式编辑器可关闭）
     bool outlineEnabled() const;
     void setOutlineEnabled(bool enabled);
 
@@ -48,17 +46,32 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
-    /// 当前描边层指纹（视口尺寸 / 描边参数 / 文档修订号 / 滚动偏移）
-    TextOutlineLayer::CacheKey currentCacheKey() const;
-    bool outlineDirty() const;
-    void renderOutlineLayer();
+    /// 一张描边切片：覆盖文档坐标里固定的一条横向区域
+    struct OutlineTile
+    {
+        QPixmap pixmap;
+        quint64 signature = 0;
+    };
+
+    /// 只给脏区覆盖到的文档切片生成/复用描边位图并绘制
+    void paintOutline(const QRect &dirtyLogical);
+    /// 结构参数（宽度/字体/颜色…）变化时丢掉全部切片缓存
+    void clearOutlineCache();
+    /// 文档里与指定设备像素行范围相交的文本块
+    struct BlockSlice
+    {
+        int topDev = 0;
+        int bottomDev = 0;
+        quint64 hash = 0;
+    };
 
     int m_outlineWidth;
     QColor m_outlineColor;
     bool m_customColor;
     bool m_outlineEnabled;
-    QPixmap m_outlineLayer;       ///< 描边层缓存（含设备像素比）
-    TextOutlineLayer::CacheKey m_cacheKey;  ///< 描边层缓存指纹
+
+    QCache<int, OutlineTile> m_tiles; ///< 按切片序号缓存的描边位图（含文档内容指纹）
+    QString m_geometryKey;            ///< 切片几何/样式指纹；变化即整缓存作废
 };
 
 #endif // OUTLINEDTEXTEDIT_H

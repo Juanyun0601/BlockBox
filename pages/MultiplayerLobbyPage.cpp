@@ -34,7 +34,6 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFrame>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
@@ -1123,11 +1122,6 @@ QWidget *MultiplayerLobbyPage::createRoomMasonryCard(const ForumLobbyRoom &room)
     logo->setAlignment(Qt::AlignCenter);
     logo->setPixmap(roomLogoPixmap(room, MasonryContentCard::logoSizeFor(true, kBannerH)));
     MasonryContentCard::placeLogo(logo, true, kBannerW, kBannerH);
-    auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-    logoShadow->setBlurRadius(4);
-    logoShadow->setOffset(0, 1);
-    logoShadow->setColor(QColor(0, 0, 0, 180));
-    logo->setGraphicsEffect(logoShadow);
     logo->raise();
     loadRoomCoverInto(banner, logo, room.cover, kBannerW, kBannerH);
 
@@ -1178,17 +1172,18 @@ QWidget *MultiplayerLobbyPage::createRoomMasonryCard(const ForumLobbyRoom &room)
     auto *chips = new QWidget(body);
     auto *chipRow = new QHBoxLayout(chips);
     chipRow->setContentsMargins(0, 0, 0, 0);
-    chipRow->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        auto *chip = new QLabel(text, chips);
-        chip->setObjectName(QStringLiteral("contentChip"));
-        chipRow->addWidget(chip);
+    chipRow->setSpacing(12);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipRow->addWidget(CardMetaLabel::makeMasonryChip(iconPath, text, chips));
     };
     if (!room.gameVersion.isEmpty())
-        addChip(room.gameVersion);
+        addChip(CardMetaIcons::version(), room.gameVersion);
     if (!room.loader.isEmpty())
-        addChip(room.loader);
-    addChip(room.coreLabel.isEmpty() ? ForumLobbyService::coreDisplayName(room.core)
+        addChip(CardMetaIcons::loader(), room.loader);
+    addChip(CardMetaIcons::type(),
+            room.coreLabel.isEmpty() ? ForumLobbyService::coreDisplayName(room.core)
                                      : room.coreLabel);
     chipRow->addStretch(1);
     bodyLayout->addWidget(chips);

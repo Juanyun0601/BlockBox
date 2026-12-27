@@ -26,6 +26,8 @@
 #include "utils/content/ContentDownloader.h"
 #include "utils/DownloadTaskManager.h"
 #include "utils/UpdateChecker.h"
+#include "utils/TouchScroll.h"
+#include "utils/MobileResourceListHint.h"
 
 #include <QCryptographicHash>
 #include <QApplication>
@@ -40,7 +42,6 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
-#include <QGraphicsDropShadowEffect>
 #include <QMenu>
 #include <QMimeData>
 #include "components/AppMessageBox.h"
@@ -108,6 +109,8 @@ InstanceFilePage::InstanceFilePage(FileType type, QWidget *parent)
     m_categoryManager = new LocalCategoryManager(this);
     initUI();
     setupConnections();
+    TouchScroll::enableRightSideSelection(m_scrollArea);
+    MobileResourceListHint::attach(this);
 }
 
 InstanceFilePage::~InstanceFilePage()
@@ -1147,11 +1150,6 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
             logo->setAlignment(Qt::AlignCenter);
             logo->setPixmap(MasonryContentCard::makeRoundIcon(icon, badgeSize));
             MasonryContentCard::placeLogo(logo, true, bannerW, bannerH);
-            auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-            logoShadow->setBlurRadius(4);
-            logoShadow->setOffset(0, 1);
-            logoShadow->setColor(QColor(0, 0, 0, 180));
-            logo->setGraphicsEffect(logoShadow);
             logo->raise();
         }
         else
@@ -1165,11 +1163,6 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
             logo->setAlignment(Qt::AlignCenter);
             logo->setPixmap(MasonryContentCard::makeLogoPixmap(c1, c2, letter, badgeSize));
             MasonryContentCard::placeLogo(logo, true, bannerW, bannerH);
-            auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-            logoShadow->setBlurRadius(4);
-            logoShadow->setOffset(0, 1);
-            logoShadow->setColor(QColor(0, 0, 0, 180));
-            logo->setGraphicsEffect(logoShadow);
             logo->raise();
         }
     }
@@ -1192,18 +1185,25 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
     chipsWidget->setObjectName("contentCardChips");
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
+    chipsLayout->setSpacing(12);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(
+            CardMetaLabel::makeMasonryChip(iconPath, text, chipsWidget));
+    };
+    auto addStatusChip = [&](const QString &text) {
+        auto *chip = new QLabel(text, chipsWidget);
         chip->setObjectName("contentChip");
         chipsLayout->addWidget(chip);
     };
     if (entry.fileSize > 0 || m_fileType != Save)
-        addChip((m_fileType == Save) ? tr("文件夹") : formatFileSize(entry.fileSize));
+        addChip(m_fileType == Save ? CardMetaIcons::category() : CardMetaIcons::size(),
+                (m_fileType == Save) ? tr("文件夹") : formatFileSize(entry.fileSize));
     if (entry.lastModified.isValid())
-        addChip(entry.lastModified.toString("yyyy-MM-dd"));
+        addChip(CardMetaIcons::time(), entry.lastModified.toString("yyyy-MM-dd"));
     if (!entry.enabled)
-        addChip(tr("已禁用"));
+        addStatusChip(tr("已禁用"));
     if (supportsUpdateCheck())
     {
         QLabel *updateChip = new QLabel(tr("可更新"), chipsWidget);
@@ -1217,14 +1217,18 @@ QWidget *InstanceFilePage::createMasonryCard(const FileEntry &entry)
     }
 
     // 分类标签（手动分类，默认隐藏）
-    QLabel *categoryChip = new QLabel(chipsWidget);
-    categoryChip->setObjectName("contentChip");
+    auto *categoryChip = CardMetaLabel::makeMasonryChip(
+        CardMetaIcons::category(), QString(), chipsWidget);
     categoryChip->setProperty("categoryChip", true);
     const QString catName = m_categoryManager->categoryNameOf(entry.fileName);
     if (!catName.isEmpty())
     {
         categoryChip->setText(catName);
         categoryChip->show();
+    }
+    else
+    {
+        categoryChip->hide();
     }
     chipsLayout->addWidget(categoryChip);
 
@@ -1776,12 +1780,18 @@ bool InstanceFilePage::eventFilter(QObject *watched, QEvent *event)
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
         if (mouseEvent->button() == Qt::LeftButton)
         {
-            // 按下左键开始滑动多选：抓取鼠标，拖拽经过的卡片将被快速勾选
-            m_dragSelectActive = true;
-            m_dragMoved = false;
             m_dragPressPos = mouseEvent->globalPos();
             m_dragAnchorIdx = idx;
             m_dragLastHoverIdx = idx;
+            m_dragMoved = false;
+            if (!TouchScroll::isRightSelectionStart(card, mouseEvent->globalPos()))
+            {
+                // 手机端左侧只做轻点选中；拖动交给列表滚动，不能先抓住鼠标
+                m_dragSelectActive = false;
+                return false;
+            }
+            // 右侧：抓取鼠标，拖拽经过的卡片将被快速勾选
+            m_dragSelectActive = true;
             card->grabMouse();
             return true;
         }
@@ -1790,12 +1800,31 @@ bool InstanceFilePage::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::MouseMove)
     {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
+        // 手机端左侧起手：即使列表滚动没接走事件，也不把这当成选中
+        if (!m_dragSelectActive && m_dragAnchorIdx >= 0
+            && (mouseEvent->buttons() & Qt::LeftButton)
+            && (mouseEvent->globalPos() - m_dragPressPos).manhattanLength()
+                   >= QApplication::startDragDistance())
+        {
+            m_dragMoved = true;
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return false;
+        }
         if (m_dragSelectActive && (mouseEvent->buttons() & Qt::LeftButton))
         {
             // 超过拖拽阈值才视为滑动多选，避免与单击冲突
             if (!m_dragMoved &&
                 (mouseEvent->globalPos() - m_dragPressPos).manhattanLength() >= QApplication::startDragDistance())
             {
+                // 手机端左侧留给列表滚动，只有从右侧起手才进入滑动多选
+                if (!TouchScroll::isRightSelectionStart(card, m_dragPressPos))
+                {
+                    m_dragSelectActive = false;
+                    m_dragMoved = true;
+                    card->releaseMouse();
+                    return true;
+                }
                 m_dragMoved = true;
                 selectCardDuringDrag(m_dragAnchorIdx);
             }
@@ -1833,6 +1862,15 @@ bool InstanceFilePage::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::MouseButtonRelease)
     {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
+        // 手机端左侧轻点：没有变成拖动，照常切换这张卡片的选中状态
+        if (!m_dragSelectActive && mouseEvent->button() == Qt::LeftButton
+            && m_dragAnchorIdx >= 0 && !m_dragMoved)
+        {
+            toggleCardSelection(m_dragAnchorIdx);
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return true;
+        }
         if (m_dragSelectActive && mouseEvent->button() == Qt::LeftButton)
         {
             m_dragSelectActive = false;
@@ -1973,6 +2011,7 @@ void InstanceFilePage::clearCards()
             m_cardGridLayout->removeWidget(w);
         if (m_cardFlowLayout)
             m_cardFlowLayout->removeWidget(w);
+        w->hide();
         w->deleteLater();
     }
     m_cardWidgets.clear();

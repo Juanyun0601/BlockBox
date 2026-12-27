@@ -20,6 +20,7 @@ class QLabel;
 class QPushButton;
 class QStackedWidget;
 class RustInstanceSettingsPage;
+class StarlingSettingsPage;
 class RustInstanceContentPage;
 class RustInstanceLogPage;
 struct ResourceReference;
@@ -63,6 +64,7 @@ signals:
     void rollbackRequested(const QString &instanceId);
     void prepareRequested(const QString &instanceId);
     void accountRequested();
+    void skinsRequested();
     void instanceRemoved(const QString &instanceId);
     void browseResourcesRequested(int category);
     void askAiRequested(const ResourceReference &ref);
@@ -89,6 +91,7 @@ private:
     QStackedWidget *m_stack = nullptr;
 
     RustInstanceSettingsPage *m_settingsPage = nullptr;
+    StarlingSettingsPage *m_starlingSettingsPage = nullptr;
     RustInstanceContentPage *m_savesPage = nullptr;
     RustInstanceContentPage *m_modsPage = nullptr;
     RustInstanceContentPage *m_rpPage = nullptr;

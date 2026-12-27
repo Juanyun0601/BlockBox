@@ -1,0 +1,4 @@
+{
+  "__comment__": "内置进方块盒子的 Starling/Sunrise Android 引擎版本。改这里后重新打包，打包脚本会把上游安装包里的原生引擎库和引擎资产同步进方块盒子 APK；运行时不再下载或安装独立的 Starling APK。",
+  "version": "0.9.3"
+}

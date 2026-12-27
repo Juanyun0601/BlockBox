@@ -7,12 +7,15 @@
 #include "AddAccountPage.h"
 #include "MicrosoftLoginDialog.h"
 #include "components/WebLoginWindow.h"
+#include "pages/settings/StarlingElyLoginDialog.h"
+#include "pages/settings/StarlingMicrosoftLoginDialog.h"
 
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QProgressBar>
@@ -31,6 +34,7 @@
 #include "utils/AuthManager.h"
 #include "utils/IconHelper.h"
 #include "utils/SettingsManager.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonPaths.h"
 #include "utils/horizon/HorizonRuntimeService.h"
 #include "utils/horizon/HorizonSession.h"
@@ -110,6 +114,11 @@ void AddAccountPage::open()
     resetForm();
     updateColumnWidth();
     updateColumnHeight();
+}
+
+bool AddAccountPage::starlingAndroidMode() const
+{
+    return m_rustMode && HorizonAndroidApp::isAndroidRuntime();
 }
 
 void AddAccountPage::openThirdPartyLogin(const QString &serverUrl)
@@ -333,6 +342,14 @@ void AddAccountPage::buildUi()
         // Rust 版：正版账号由 Horizon 官方启动器的设备码登录完成，所以先分流出去
         if (m_rustMode)
         {
+            if (starlingAndroidMode()) {
+                StarlingMicrosoftLoginDialog dialog(this);
+                if (dialog.exec() == QDialog::Accepted) {
+                    const QJsonObject account = HorizonAndroidApp::currentStarlingAccount();
+                    emit starlingAccountAdded(account.value(QStringLiteral("name")).toString());
+                }
+                return;
+            }
             startRustSignIn();
             return;
         }
@@ -438,6 +455,16 @@ void AddAccountPage::buildUi()
             return;
         }
 
+        if (starlingAndroidMode()) {
+            QString error;
+            if (!HorizonAndroidApp::addStarlingOfflineAccount(username, &error)) {
+                NotificationManager::showError(window(), error);
+                return;
+            }
+            emit starlingAccountAdded(username);
+            return;
+        }
+
         if (SettingsManager::instance() && SettingsManager::instance()->accountExists(username))
         {
             NotificationManager::showError(window(), tr("该用户名已存在"));
@@ -464,6 +491,7 @@ void AddAccountPage::buildUi()
     // ── 第三方（authlib-injector） ──
     auto *thirdPartyTab = new QWidget(m_tabs);
     auto *thirdPartyLayout = new QVBoxLayout(thirdPartyTab);
+    m_thirdPartyLayout = thirdPartyLayout;
     thirdPartyLayout->setContentsMargins(0, 0, 0, 0);
     thirdPartyLayout->setSpacing(14);
 
@@ -516,6 +544,32 @@ void AddAccountPage::buildUi()
     m_thirdPartyLoginBtn->setMinimumHeight(44);
     m_thirdPartyLoginBtn->setCursor(Qt::PointingHandCursor);
     thirdPartyLayout->addWidget(m_thirdPartyLoginBtn);
+
+    // 安卓端 Rust 版的「第三方」实际就是 Ely.by；这段单独放在同一个页签里，
+    // 电脑端模式隐藏它，安卓 Rust 模式隐藏上面的 authlib 表单。
+    m_elyPanel = new QWidget(thirdPartyTab);
+    QVBoxLayout *elyLayout = new QVBoxLayout(m_elyPanel);
+    elyLayout->setContentsMargins(0, 0, 0, 0);
+    elyLayout->setSpacing(14);
+    elyLayout->addWidget(buildLoginHint(
+        tr("安卓端 Rust 版支持用 Ely.by 账号登录；账号登录成功后会被内置引擎保存，"
+           "并作为角色卡片显示。"),
+        m_elyPanel));
+    m_elyLoginBtn = new QPushButton(tr("使用 Ely.by 账号登录"), m_elyPanel);
+    m_elyLoginBtn->setObjectName(QStringLiteral("loginPrimaryBtn"));
+    m_elyLoginBtn->setMinimumHeight(44);
+    m_elyLoginBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_elyLoginBtn, &QPushButton::clicked, this, [this]() {
+        StarlingElyLoginDialog dialog(this);
+        if (dialog.exec() == QDialog::Accepted) {
+            const QJsonObject account = HorizonAndroidApp::currentStarlingAccount();
+            emit starlingAccountAdded(account.value(QStringLiteral("name")).toString());
+        }
+    });
+    elyLayout->addWidget(m_elyLoginBtn);
+    elyLayout->addStretch();
+    thirdPartyLayout->insertWidget(0, m_elyPanel);
+    m_elyPanel->hide();
 
     // 服务器连通性检测：连不上就如实显示「无法连接」，不再写死「在线」
     const auto checkCurrentServer = [this]() {
@@ -778,6 +832,8 @@ void AddAccountPage::setRustMode(bool rust)
 
 void AddAccountPage::applyRustModeUi()
 {
+    const bool starling = starlingAndroidMode();
+
     if (m_microsoftLoginBtn)
     {
         m_microsoftLoginBtn->setEnabled(true);
@@ -788,10 +844,13 @@ void AddAccountPage::applyRustModeUi()
     if (m_microsoftHeroDesc)
     {
         m_microsoftHeroDesc->setText(
-            m_rustMode
-                ? tr("Rust 版的正版账号由 Horizon 官方启动器校验：点下面的按钮，"
-                     "在方块盒子的登录窗口里完成一次微软登录，之后所有 Rust 版实例共用这个账号。")
-                : tr("在方块盒子的登录窗口里完成授权，登录后自动同步正版皮肤、成就与联机身份。"));
+            starling
+                ? tr("安卓端 Rust 版的正版账号由内置 Starling 引擎保存：点下面的按钮完成微软登录，"
+                     "之后所有 Rust 版实例共用这个账号。")
+                : (m_rustMode
+                       ? tr("Rust 版的正版账号由 Horizon 官方启动器校验：点下面的按钮，"
+                            "在方块盒子的登录窗口里完成一次微软登录，之后所有 Rust 版实例共用这个账号。")
+                       : tr("在方块盒子的登录窗口里完成授权，登录后自动同步正版皮肤、成就与联机身份。")));
     }
 
     // Rust 版没有 Java 的皮肤 / 成就那套，标签条整条收起来
@@ -812,7 +871,14 @@ void AddAccountPage::applyRustModeUi()
     if (m_microsoftStatus)
     {
         m_microsoftStatus->clear();
-        if (m_rustMode)
+        if (starling) {
+            const QJsonObject account = HorizonAndroidApp::currentStarlingAccount();
+            if (!account.isEmpty()) {
+                m_microsoftStatus->setText(
+                    tr("当前 Rust 版角色：%1。重新登录会换成另一个账号。")
+                        .arg(account.value(QStringLiteral("name")).toString()));
+            }
+        } else if (m_rustMode)
         {
             auto *session = HorizonSession::instance();
             if (session && session->hasAccount())
@@ -820,6 +886,22 @@ void AddAccountPage::applyRustModeUi()
                     tr("已登录：%1。重新登录会换成另一个账号。").arg(session->accountName()));
         }
     }
+
+    // 安卓 Rust 模式的第三个登录方式对应内置引擎支持的 Ely.by；电脑端仍显示
+    // authlib-injector 的第三方登录表单。
+    if (m_thirdPartyLayout) {
+        for (int i = 0; i < m_thirdPartyLayout->count(); ++i) {
+            QWidget *widget = m_thirdPartyLayout->itemAt(i)->widget();
+            if (widget && widget != m_elyPanel)
+                widget->setVisible(!starling);
+        }
+    }
+    if (m_elyPanel)
+        m_elyPanel->setVisible(starling);
+    if (m_segButtons.size() > 2)
+        m_segButtons.at(2)->setText(starling ? tr("Ely.by") : tr("第三方"));
+    if (m_tabs)
+        m_tabs->setTabText(2, starling ? tr("Ely.by") : tr("第三方"));
 
     updateColumnHeight();
 }

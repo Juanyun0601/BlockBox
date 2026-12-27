@@ -240,6 +240,23 @@ public final class BlockBoxBridge {
         }
     }
 
+    /** 启动内置的 Rust 版（Starling/Sunrise，同包内）：由 LauncherActivity 拉起原生游戏。 */
+    public static boolean launchEmbeddedRust(Activity activity) {
+        if (activity == null) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent();
+            intent.setClassName(activity.getPackageName(), "io.github.juanluci.starling.LauncherActivity");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
+            return true;
+        } catch (Throwable error) {
+            Log.w(TAG, "launchEmbeddedRust failed", error);
+            return false;
+        }
+    }
+
     /** 等比缩到位图最长边不超过 maxSide */
     private static Bitmap scaleToFit(Bitmap source, int maxSide) {
         int longest = Math.max(source.getWidth(), source.getHeight());

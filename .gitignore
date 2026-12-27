@@ -61,3 +61,15 @@ libs/chunker-cli-*.jar
 .tmp_card_action_visual/
 
 .tmp_rust_instance_manage_probe/
+
+# 打包前由 android/sync_starling_engine.ps1 从上游安装包里取出的 Rust 版引擎库与资产
+# （体积大，不入库；Java 桥接与资源在 android/src、android/res 中）
+android/libs/
+android/.starling-cache/
+android/starling_engine.json
+android/assets/prepare-kit.zip
+android/assets/lowbudget.zip
+android/assets/StarlingVisuals.zip
+android/assets/diagnostic-fonts/
+android/assets/starling-engine-notice.txt
+android/assets/starling-engine-license.txt

@@ -58,6 +58,28 @@ const QColor kRustAccent(QStringLiteral("#EA580C")); // 锈橙色，与版本入
 /** 「未分类」在内部用这个标记，避免和「全部实例」的空字符串撞车 */
 const QString kUncategorized = QStringLiteral("__bb_uncategorized__");
 const char kSortKey[] = "rust_instance_select/sortMode";
+
+QVector<HorizonInstance> androidProfileInstances()
+{
+    QVector<HorizonInstance> result;
+    if (!HorizonAndroidApp::isAndroidRuntime())
+        return result;
+    const QVector<HorizonAndroidApp::ProfileInfo> profiles = HorizonAndroidApp::profiles();
+    for (const HorizonAndroidApp::ProfileInfo &profile : profiles) {
+        HorizonInstance inst;
+        inst.id = QString::number(profile.id);
+        inst.name = profile.name;
+        inst.tag = QStringLiteral("26.3");
+        inst.minecraftDir = profile.dir;
+        const QFileInfo info(profile.dir);
+        if (info.exists()) {
+            inst.createdAt = info.birthTime().isValid() ? info.birthTime() : info.lastModified();
+            inst.lastPlayed = info.lastModified();
+        }
+        result.append(inst);
+    }
+    return result;
+}
 } // namespace
 
 RustInstanceSelectPage::RustInstanceSelectPage(QWidget *parent)
@@ -432,6 +454,8 @@ void RustInstanceSelectPage::initRightMainBar()
     m_batchBtn->setCursor(Qt::PointingHandCursor);
     connect(m_batchBtn, &QPushButton::toggled, this, &RustInstanceSelectPage::onBatchToggled);
     m_topLayout->addWidget(m_batchBtn);
+    if (HorizonAndroidApp::isAndroidRuntime())
+        m_batchBtn->hide();
 
     QPushButton *buildsBtn = new QPushButton(tr("版本与更新"));
     buildsBtn->setObjectName("instanceActionBtn");
@@ -562,16 +586,20 @@ void RustInstanceSelectPage::initRightMainBar()
     });
     connect(m_instanceListWidget, &QListWidget::itemSelectionChanged, this,
             &RustInstanceSelectPage::onBatchSelectionChanged);
-    m_instanceListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(m_instanceListWidget, &QListWidget::customContextMenuRequested, this,
-            [this](const QPoint &pos) {
-        QListWidgetItem *item = m_instanceListWidget->itemAt(pos);
-        if (!item)
-            return;
-        const QString id = item->data(Qt::UserRole).toString();
-        if (!id.isEmpty())
-            showInstanceMenu(id, m_instanceListWidget->mapToGlobal(pos));
-    });
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        m_instanceListWidget->setContextMenuPolicy(Qt::NoContextMenu);
+    } else {
+        m_instanceListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(m_instanceListWidget, &QListWidget::customContextMenuRequested, this,
+                [this](const QPoint &pos) {
+            QListWidgetItem *item = m_instanceListWidget->itemAt(pos);
+            if (!item)
+                return;
+            const QString id = item->data(Qt::UserRole).toString();
+            if (!id.isEmpty())
+                showInstanceMenu(id, m_instanceListWidget->mapToGlobal(pos));
+        });
+    }
 }
 
 void RustInstanceSelectPage::refresh()
@@ -647,13 +675,17 @@ bool RustInstanceSelectPage::matchesSearch(const HorizonInstance &inst, const QS
 QVector<HorizonInstance> RustInstanceSelectPage::filteredInstances() const
 {
     HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+    QVector<HorizonInstance> source =
+        HorizonAndroidApp::isAndroidRuntime() ? androidProfileInstances() : manager->instances();
     QVector<HorizonInstance> result;
-    for (const HorizonInstance &inst : manager->instances()) {
-        if (m_currentCategory == kUncategorized) {
-            if (!inst.category.isEmpty())
+    for (const HorizonInstance &inst : source) {
+        if (!HorizonAndroidApp::isAndroidRuntime()) {
+            if (m_currentCategory == kUncategorized) {
+                if (!inst.category.isEmpty())
+                    continue;
+            } else if (!m_currentCategory.isEmpty() && inst.category != m_currentCategory) {
                 continue;
-        } else if (!m_currentCategory.isEmpty() && inst.category != m_currentCategory) {
-            continue;
+            }
         }
         if (!matchesSearch(inst, m_searchQuery))
             continue;
@@ -730,15 +762,11 @@ void RustInstanceSelectPage::rebuildCards(bool skipSizeCalculation)
     }
 
     if (list.isEmpty()) {
-        if (HorizonInstanceManager::instance()->instances().isEmpty()) {
-            if (HorizonAndroidApp::isAndroidRuntime()) {
-                m_emptyLabel->setText(
-                    tr("手机版 Rust 版（Starling）的实例由它自己管理，方块盒子这边没有可管理的实例。\n"
-                       "点「版本与更新」安装手机版，装好后用「启动游戏」打开它。"));
-            } else {
-                m_emptyLabel->setText(
-                    tr("还没有 Rust 版实例\n先在「版本与更新」里装好运行时和游戏版本，再回来新建实例。"));
-            }
+        if (HorizonAndroidApp::isAndroidRuntime()) {
+            m_emptyLabel->setText(tr("还没有可用的 Rust 版配置。\n点「版本与更新」里的打开启动器，或在上面新建一个配置。"));
+        } else if (HorizonInstanceManager::instance()->instances().isEmpty()) {
+            m_emptyLabel->setText(
+                tr("还没有 Rust 版实例\n先在「版本与更新」里装好运行时和游戏版本，再回来新建实例。"));
         } else if (!m_searchQuery.isEmpty()) {
             m_emptyLabel->setText(tr("没有找到符合条件的实例\n换个关键词，或者切回「全部实例」看看。"));
         } else {
@@ -756,6 +784,11 @@ void RustInstanceSelectPage::rebuildCards(bool skipSizeCalculation)
 
 QString RustInstanceSelectPage::stateText(const HorizonInstance &inst) const
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        if (!HorizonAndroidApp::resourcesReady())
+            return tr("待准备资源");
+        return tr("可启动");
+    }
     if (inst.tag.isEmpty())
         return tr("未绑定版本");
     if (!HorizonPaths::isTagInstalled(inst.tag))
@@ -915,28 +948,52 @@ void RustInstanceSelectPage::addListCard(const HorizonInstance &inst, QListWidge
         btnLayout->addWidget(playBtn);
     }
 
-    QPushButton *settingsBtn = createBtn(":/Images/Icons/instance_settings.svg", tr("实例设置"),
-                                        themeColor);
-    connect(settingsBtn, &QPushButton::clicked, this,
-            [this, id]() { emit settingsRequested(id); });
-    btnLayout->addWidget(settingsBtn);
+    if (!HorizonAndroidApp::isAndroidRuntime()) {
+        QPushButton *settingsBtn = createBtn(":/Images/Icons/instance_settings.svg", tr("实例设置"),
+                                            themeColor);
+        connect(settingsBtn, &QPushButton::clicked, this,
+                [this, id]() { emit settingsRequested(id); });
+        btnLayout->addWidget(settingsBtn);
 
-    QPushButton *healthBtn = createBtn(":/Images/Icons/check.svg", tr("启动前体检"),
-                                       QColor(QStringLiteral("#0EA5E9")));
-    if (healthBtn->icon().isNull())
-        healthBtn->setText(tr("检"));
-    connect(healthBtn, &QPushButton::clicked, this,
-            [this, id]() { emit healthCheckRequested(id); });
-    btnLayout->addWidget(healthBtn);
+        QPushButton *healthBtn = createBtn(":/Images/Icons/check.svg", tr("启动前体检"),
+                                           QColor(QStringLiteral("#0EA5E9")));
+        if (healthBtn->icon().isNull())
+            healthBtn->setText(tr("检"));
+        connect(healthBtn, &QPushButton::clicked, this,
+                [this, id]() { emit healthCheckRequested(id); });
+        btnLayout->addWidget(healthBtn);
+    }
+
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        bool ok = false;
+        const uint profile = id.toUInt(&ok);
+        if (ok && profile != HorizonAndroidApp::activeProfileId()) {
+            QPushButton *currentBtn =
+                createBtn(":/Images/Icons/check.svg", tr("设为当前配置"), themeColor);
+            connect(currentBtn, &QPushButton::clicked, this,
+                    [this, id]() { setActiveProfile(id); });
+            btnLayout->addWidget(currentBtn);
+        }
+    }
+
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        QPushButton *manageBtn =
+            createBtn(":/Images/Icons/instance_settings.svg", tr("管理实例"), themeColor);
+        connect(manageBtn, &QPushButton::clicked, this,
+                [this, id]() { emit manageRequested(id); });
+        btnLayout->addWidget(manageBtn);
+    }
 
     QPushButton *folderBtn = createBtn(":/Images/Icons/folder.svg", tr("打开实例文件夹"),
                                        themeColor);
     connect(folderBtn, &QPushButton::clicked, this, [this, id]() { openInstanceFolder(id); });
     btnLayout->addWidget(folderBtn);
 
-    QPushButton *renameBtn = createBtn(":/Images/Icons/modify.svg", tr("重命名"), themeColor);
-    connect(renameBtn, &QPushButton::clicked, this, [this, id]() { renameInstance(id); });
-    btnLayout->addWidget(renameBtn);
+    if (!HorizonAndroidApp::isAndroidRuntime()) {
+        QPushButton *renameBtn = createBtn(":/Images/Icons/modify.svg", tr("重命名"), themeColor);
+        connect(renameBtn, &QPushButton::clicked, this, [this, id]() { renameInstance(id); });
+        btnLayout->addWidget(renameBtn);
+    }
 
     QPushButton *deleteBtn = createBtn(":/Images/Icons/delete.svg", tr("删除实例"),
                                        QColor("#F44336"));
@@ -944,11 +1001,13 @@ void RustInstanceSelectPage::addListCard(const HorizonInstance &inst, QListWidge
     connect(deleteBtn, &QPushButton::clicked, this, [this, id]() { deleteInstance(id); });
     btnLayout->addWidget(deleteBtn);
 
-    QPushButton *moreBtn = createBtn(":/Images/Icons/grid.svg", tr("更多"), themeColor);
-    connect(moreBtn, &QPushButton::clicked, this, [this, id, moreBtn]() {
-        showInstanceMenu(id, moreBtn->mapToGlobal(QPoint(0, moreBtn->height())));
-    });
-    btnLayout->addWidget(moreBtn);
+    if (!HorizonAndroidApp::isAndroidRuntime()) {
+        QPushButton *moreBtn = createBtn(":/Images/Icons/grid.svg", tr("更多"), themeColor);
+        connect(moreBtn, &QPushButton::clicked, this, [this, id, moreBtn]() {
+            showInstanceMenu(id, moreBtn->mapToGlobal(QPoint(0, moreBtn->height())));
+        });
+        btnLayout->addWidget(moreBtn);
+    }
 
     mainLayout->addLayout(btnLayout);
 
@@ -1010,11 +1069,6 @@ QWidget *RustInstanceSelectPage::buildMasonryCard(const HorizonInstance &inst, Q
         logo->setPixmap(MasonryContentCard::makeLogoPixmap(c1, c2, QStringLiteral("R"), badgeSize));
     }
     MasonryContentCard::placeLogo(logo, true, cardW - 2, bannerH);
-    auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-    logoShadow->setBlurRadius(4);
-    logoShadow->setOffset(0, 1);
-    logoShadow->setColor(QColor(0, 0, 0, 180));
-    logo->setGraphicsEffect(logoShadow);
     logo->raise();
 
     QWidget *body = new QWidget(card);
@@ -1027,27 +1081,33 @@ QWidget *RustInstanceSelectPage::buildMasonryCard(const HorizonInstance &inst, Q
     bv->addWidget(nameLabel);
 
     QWidget *chipsWidget = new QWidget(body);
-    // 卡片只有 260 宽，四个小标签一行放不下：用流式布局自动折行，避免文字被截断
-    FlowLayout *chipsLayout = new FlowLayout(nullptr, 0, 6, 6);
+    // 卡片只有 260 宽，几个小标签一行放不下：用流式布局自动折行，避免文字被截断
+    FlowLayout *chipsLayout = new FlowLayout(nullptr, 0, 12, 6);
     chipsWidget->setLayout(chipsLayout);
-    auto addChip = [&](const QString &text, const QColor &color = QColor()) {
-        QLabel *chip = new QLabel(text);
+    auto addMetaChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(
+            CardMetaLabel::makeMasonryChip(iconPath, text, chipsWidget));
+    };
+    auto addStatusChip = [&](const QString &text, const QColor &color = QColor()) {
+        QLabel *chip = new QLabel(text, chipsWidget);
         chip->setObjectName("contentChip");
         if (color.isValid())
             chip->setStyleSheet(QStringLiteral("color:%1;").arg(color.name()));
         chipsLayout->addWidget(chip);
     };
     if (isInstanceRunning(inst.id))
-        addChip(tr("运行中"), QColor(QStringLiteral("#16A34A")));
-    addChip(inst.tag.isEmpty() ? tr("未绑定版本") : inst.tag);
-    addChip(stateText(inst));
+        addStatusChip(tr("运行中"), QColor(QStringLiteral("#16A34A")));
+    addMetaChip(CardMetaIcons::version(), inst.tag.isEmpty() ? tr("未绑定版本") : inst.tag);
+    addStatusChip(stateText(inst));
 
-    QLabel *sizeChip = new QLabel(sizeText(inst.id));
-    sizeChip->setObjectName("contentChip");
+    auto *sizeChip = CardMetaLabel::makeMasonryChip(CardMetaIcons::size(),
+                                                    sizeText(inst.id), chipsWidget);
     chipsLayout->addWidget(sizeChip);
     m_sizeLabels[inst.id].append(sizeChip);
 
-    addChip(inst.lastPlayed.isValid()
+    addMetaChip(CardMetaIcons::time(), inst.lastPlayed.isValid()
                 ? inst.lastPlayed.toString(QStringLiteral("yyyy-MM-dd HH:mm"))
                 : tr("从未游玩"));
     bv->addWidget(chipsWidget);
@@ -1083,25 +1143,48 @@ QWidget *RustInstanceSelectPage::buildMasonryCard(const HorizonInstance &inst, Q
         btnLayout->addWidget(playBtn);
     }
 
-    QPushButton *settingsBtn = createBtn(":/Images/Icons/instance_settings.svg", tr("实例设置"));
-    connect(settingsBtn, &QPushButton::clicked, this,
-            [this, id]() { emit settingsRequested(id); });
-    btnLayout->addWidget(settingsBtn);
+    if (!HorizonAndroidApp::isAndroidRuntime()) {
+        QPushButton *settingsBtn = createBtn(":/Images/Icons/instance_settings.svg", tr("实例设置"));
+        connect(settingsBtn, &QPushButton::clicked, this,
+                [this, id]() { emit settingsRequested(id); });
+        btnLayout->addWidget(settingsBtn);
 
-    QPushButton *healthBtn = createBtn(":/Images/Icons/check.svg", tr("启动前体检"));
-    connect(healthBtn, &QPushButton::clicked, this,
-            [this, id]() { emit healthCheckRequested(id); });
-    btnLayout->addWidget(healthBtn);
+        QPushButton *healthBtn = createBtn(":/Images/Icons/check.svg", tr("启动前体检"));
+        connect(healthBtn, &QPushButton::clicked, this,
+                [this, id]() { emit healthCheckRequested(id); });
+        btnLayout->addWidget(healthBtn);
+    }
+
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        bool ok = false;
+        const uint profile = id.toUInt(&ok);
+        if (ok && profile != HorizonAndroidApp::activeProfileId()) {
+            QPushButton *currentBtn = createBtn(":/Images/Icons/check.svg", tr("设为当前配置"));
+            connect(currentBtn, &QPushButton::clicked, this,
+                    [this, id]() { setActiveProfile(id); });
+            btnLayout->addWidget(currentBtn);
+        }
+    }
+
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        QPushButton *manageBtn =
+            createBtn(":/Images/Icons/instance_settings.svg", tr("管理实例"));
+        connect(manageBtn, &QPushButton::clicked, this,
+                [this, id]() { emit manageRequested(id); });
+        btnLayout->addWidget(manageBtn);
+    }
 
     QPushButton *folderBtn = createBtn(":/Images/Icons/folder.svg", tr("打开实例文件夹"));
     connect(folderBtn, &QPushButton::clicked, this, [this, id]() { openInstanceFolder(id); });
     btnLayout->addWidget(folderBtn);
 
-    QPushButton *moreBtn = createBtn(":/Images/Icons/grid.svg", tr("更多"));
-    connect(moreBtn, &QPushButton::clicked, this, [this, id, moreBtn]() {
-        showInstanceMenu(id, moreBtn->mapToGlobal(QPoint(0, moreBtn->height())));
-    });
-    btnLayout->addWidget(moreBtn);
+    if (!HorizonAndroidApp::isAndroidRuntime()) {
+        QPushButton *moreBtn = createBtn(":/Images/Icons/grid.svg", tr("更多"));
+        connect(moreBtn, &QPushButton::clicked, this, [this, id, moreBtn]() {
+            showInstanceMenu(id, moreBtn->mapToGlobal(QPoint(0, moreBtn->height())));
+        });
+        btnLayout->addWidget(moreBtn);
+    }
     btnLayout->addStretch();
     bv->addLayout(btnLayout);
 
@@ -1142,6 +1225,11 @@ void RustInstanceSelectPage::launchInstance(const QString &id)
 
 void RustInstanceSelectPage::renameInstance(const QString &id)
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        NotificationManager::showInfo(
+            this, tr("Rust 版配置没有单独的名字，统一按 Profile 编号区分。"));
+        return;
+    }
     HorizonInstanceManager *manager = HorizonInstanceManager::instance();
     const HorizonInstance inst = manager->instanceById(id);
     if (inst.id.isEmpty())
@@ -1159,6 +1247,31 @@ void RustInstanceSelectPage::renameInstance(const QString &id)
 
 void RustInstanceSelectPage::deleteInstance(const QString &id)
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        bool ok = false;
+        const uint profile = id.toUInt(&ok);
+        if (!ok || profile == 0) {
+            NotificationManager::showInfo(this, tr("默认配置不能删除。"));
+            return;
+        }
+        const AppMessageBox::StandardButton reply = AppMessageBox::question(
+            this, tr("删除配置"),
+            tr("确定删除 Profile %1 吗？\n这个配置的存档、模组和资源包会一起删掉，不能恢复。")
+                .arg(QString::number(profile + 1)),
+            AppMessageBox::Yes | AppMessageBox::No, AppMessageBox::No);
+        if (reply != AppMessageBox::Yes)
+            return;
+        QString error;
+        if (!HorizonAndroidApp::deleteProfile(profile, &error)) {
+            NotificationManager::showError(this, error);
+            return;
+        }
+        NotificationManager::showSuccess(
+            this, tr("已删除配置 Profile %1").arg(profile + 1));
+        emit profileChanged();
+        refresh();
+        return;
+    }
     HorizonInstanceManager *manager = HorizonInstanceManager::instance();
     const HorizonInstance inst = manager->instanceById(id);
     if (inst.id.isEmpty())
@@ -1184,10 +1297,45 @@ void RustInstanceSelectPage::deleteInstance(const QString &id)
 
 void RustInstanceSelectPage::openInstanceFolder(const QString &id)
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        bool ok = false;
+        const uint profile = id.toUInt(&ok);
+        const QString dir = HorizonAndroidApp::profileDir(ok ? profile
+                                                             : HorizonAndroidApp::activeProfileId());
+        if (dir.isEmpty()) {
+            NotificationManager::showError(this, tr("找不到这个配置的目录。"));
+            return;
+        }
+        QDir().mkpath(dir);
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir))) {
+            NotificationManager::showInfo(
+                this, tr("请在文件管理器里打开：%1").arg(QDir::toNativeSeparators(dir)));
+        }
+        return;
+    }
     const HorizonInstance inst = HorizonInstanceManager::instance()->instanceById(id);
     if (inst.id.isEmpty())
         return;
     QDesktopServices::openUrl(QUrl::fromLocalFile(HorizonPaths::instanceDir(id)));
+}
+
+void RustInstanceSelectPage::setActiveProfile(const QString &id)
+{
+    if (!HorizonAndroidApp::isAndroidRuntime())
+        return;
+    bool ok = false;
+    const uint profile = id.toUInt(&ok);
+    if (!ok)
+        return;
+    QString error;
+    if (!HorizonAndroidApp::selectProfile(profile, &error)) {
+        NotificationManager::showError(this, error);
+        return;
+    }
+    NotificationManager::showSuccess(
+        this, tr("已切换到配置 Profile %1").arg(profile + 1));
+    emit profileChanged();
+    refresh();
 }
 
 void RustInstanceSelectPage::duplicateInstance(const QString &id)
@@ -1691,9 +1839,16 @@ QString RustInstanceSelectPage::backupInstancesStatic(const QStringList &instanc
 void RustInstanceSelectPage::onCreateInstanceClicked()
 {
     if (HorizonAndroidApp::isAndroidRuntime()) {
-        NotificationManager::showInfo(
-            this, tr("手机版的实例由 Starling 自己管理；先到「版本与更新」安装手机版 Rust 版。"));
-        emit manageBuildsRequested();
+        quint32 newId = 0;
+        QString error;
+        if (!HorizonAndroidApp::createProfile(&newId, &error)) {
+            NotificationManager::showError(this, error);
+            return;
+        }
+        NotificationManager::showSuccess(
+            this, tr("已创建配置 Profile %1").arg(newId + 1));
+        emit profileChanged();
+        refresh();
         return;
     }
     const QStringList installed = HorizonPaths::installedTags();
@@ -1721,7 +1876,9 @@ void RustInstanceSelectPage::onCreateInstanceClicked()
 
 void RustInstanceSelectPage::onOpenDataDirClicked()
 {
-    const QString dir = HorizonPaths::instancesRoot();
+    const QString dir = HorizonAndroidApp::isAndroidRuntime()
+                            ? HorizonAndroidApp::gameFolder()
+                            : HorizonPaths::instancesRoot();
     QDir().mkpath(dir);
     QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
@@ -1738,6 +1895,30 @@ QMap<QString, qint64> RustInstanceSelectPage::calculateSizesStatic(const QString
 
 void RustInstanceSelectPage::startAsyncSizeCalculation()
 {
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        QStringList ids;
+        for (const HorizonInstance &inst : androidProfileInstances())
+            ids << inst.id;
+        if (ids.isEmpty())
+            return;
+        m_sizeWatcher.setFuture(QtConcurrent::run([ids]() {
+            QMap<QString, qint64> result;
+            for (const QString &id : ids) {
+                qint64 total = 0;
+                QDirIterator it(HorizonAndroidApp::profileDir(id.toUInt()),
+                                QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden,
+                                QDirIterator::Subdirectories);
+                while (it.hasNext()) {
+                    it.next();
+                    total += it.fileInfo().size();
+                }
+                result[id] = total;
+            }
+            return result;
+        }));
+        return;
+    }
+
     QStringList ids;
     for (const HorizonInstance &inst : HorizonInstanceManager::instance()->instances())
         ids << inst.id;
@@ -1749,11 +1930,11 @@ void RustInstanceSelectPage::startAsyncSizeCalculation()
 void RustInstanceSelectPage::onAsyncSizesCalculated()
 {
     m_sizes = m_sizeWatcher.future().result();
-    for (const HorizonInstance &inst : HorizonInstanceManager::instance()->instances()) {
-        const QList<QLabel *> labels = m_sizeLabels.value(inst.id);
+    for (auto it = m_sizeLabels.cbegin(); it != m_sizeLabels.cend(); ++it) {
+        const QList<QLabel *> labels = it.value();
         for (QLabel *label : labels) {
             if (label)
-                label->setText(sizeText(inst.id));
+                label->setText(sizeText(it.key()));
         }
     }
     // 按占用排序时，大小回来之后重新排一次（不再触发新一轮统计）

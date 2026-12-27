@@ -1,10 +1,10 @@
 /**
  * @file   MobileControlSettings.h
- * @brief  移动端「操作设置」数据层
+ * @brief  「操作设置」数据层
  * @author BlockBox Team
  * @date   2026-11-20
  *
- * 手机 / 平板上的操作方式、触屏布局与手柄参数统一放在这里读写：
+ * 手机 / 平板以及触屏电脑上的操作方式、触屏布局与手柄参数统一放在这里读写：
  * 设置页只负责界面，具体启动与游戏内控制都通过这套取值保持一致。
  * 所有取值都写入 QSettings（键前缀 mobile/control/），没有配置时用默认值。
  */
@@ -200,6 +200,14 @@ void setInvertLookY(bool inverted);
 
 bool autoJump();
 void setAutoJump(bool enabled);
+
+// ── 电脑触屏控件 ──
+/**
+ * 触屏电脑上，游戏运行时是否在游戏窗口上显示屏幕按键。
+ * 没有单独保存过，或还没点过开关时默认关闭；需要的人可以在操作设置里打开。
+ */
+bool desktopTouchControls();
+void setDesktopTouchControls(bool enabled);
 
 // ── 键位布局编辑器 ──
 /** 键位编辑器是否全屏编辑（记住上次的选择，下次打开沿用） */

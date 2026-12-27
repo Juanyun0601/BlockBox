@@ -777,10 +777,37 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
                 }
                 entries = kept;
 
-                // 用 ZL2 自带的 LWJGL 3.4.1（jar + 同版本安卓原生库）替换实例里的桌面版：
-                // 桌面版 LWJGL 会去找 windows/macos 原生库，和随包带的安卓原生库版本也对不上
+                // 用图形层包里的 LWJGL 3.4.1（jar + 同版本安卓原生库）替换实例里的桌面版：
+                // 桌面版 LWJGL 会去找 windows/macos 原生库，和图形层包里的安卓原生库版本也对不上
                 // （真机日志：Incompatible Java and native library versions detected）。
                 {
+                    // 图形层包里自带 LWJGL jar。拼 classpath 之前必须先铺到 natives/lwjgl，
+                    // 否则刚装完图形层包的第一次启动还会拿到桌面版 LWJGL，游戏会起不来。
+                    {
+                        const QString jarDir =
+                            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                            + QStringLiteral("/BlockBox/natives/")
+                            + QSysInfo::currentCpuArchitecture()
+                            + QStringLiteral("/lwjgl");
+                        const AndroidGraphicsLayer::Layer layer =
+                            AndroidGraphicsLayer::resolve(mcVersion);
+                        if (layer.isUsable()) {
+                            QDir().mkpath(jarDir);
+                            QDirIterator jars(layer.dir, { QStringLiteral("*.jar") },
+                                              QDir::Files, QDirIterator::Subdirectories);
+                            while (jars.hasNext()) {
+                                const QString src = jars.next();
+                                const QString target = jarDir + QLatin1Char('/')
+                                                       + QFileInfo(src).fileName();
+                                if (QFileInfo::exists(target)
+                                    && QFileInfo(target).size() == QFileInfo(src).size()) {
+                                    continue;
+                                }
+                                QFile::remove(target);
+                                QFile::copy(src, target);
+                            }
+                        }
+                    }
                     const QDir lwjglDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                                         + QStringLiteral("/BlockBox/natives/")
                                         + QSysInfo::currentCpuArchitecture()
@@ -1053,90 +1080,96 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
                 }
             }
 
-            // ── 把 APK assets 里的 LWJGL / SDL3 原生库释放到内部目录 ──
-            // 这些库不能进 ANDROID_EXTRA_LIBS：那会被写进 libs.xml，Qt 开屏就
-            // System.loadLibrary 一遍，SDL3 的 JNI_OnLoad 找不到 org.libsdl.app.SDLActivity
-            // 会把整个进程 abort（真机白闪回桌面就是这么来的）。
+            // ── 图形层（窗口层 / GL 翻译层 / LWJGL 原生库与 jar）──
+            // 不再随 APK 内置，而是从应用私有目录里的「图形层包」来（按需下载）。
+            // 启动前把包里的库与 jar 铺到内部 natives 目录：后面的预加载、
+            // LWJGL 的 librarypath 和 classpath 替换都按这个目录找。
             {
-                QString abiTag = QSysInfo::currentCpuArchitecture();
-                if (abiTag == QLatin1String("arm64") || abiTag == QLatin1String("aarch64")) {
-                    abiTag = QStringLiteral("arm64-v8a");
-                } else if (abiTag == QLatin1String("x86") || abiTag == QLatin1String("x86_64")) {
-                    abiTag = QStringLiteral("x86_64");
-                }
-                // 清掉可能残留的旧版 LWJGL 原生库（早期版本放在主目录里，
-                // 新版放在 lwjgl/ 子目录，两套混着会让 LWJGL 加载到不匹配的那份）
-                for (const QString& stale : QDir(nativesDir).entryList({ QStringLiteral("liblwjgl*.so") }, QDir::Files)) {
-                    QFile::remove(nativesDir + QLatin1Char('/') + stale);
-                }
-                const QDir assetDir(QStringLiteral("assets:/game-libs/") + abiTag);
-                // 递归拷贝（LWJGL 的 jar / 原生库放在 lwjgl/ 子目录里）
-                QDirIterator it(assetDir.absolutePath(), QDir::Files, QDirIterator::Subdirectories);
-                while (it.hasNext()) {
-                    const QString src = it.next();
-                    const QString rel = assetDir.relativeFilePath(src);
-                    const QString target = nativesDir + QLatin1Char('/') + rel;
-                    // 大小不一致就覆盖：升级包里带的是新版原生库，旧文件留着会继续用错版本
-                    if (QFileInfo::exists(target)) {
-                        QFile existing(target);
-                        if (existing.size() == QFileInfo(src).size()) {
-                            continue;
+                const AndroidGraphicsLayer::Layer layer =
+                    AndroidGraphicsLayer::resolve(mcVersion);
+                if (!layer.isUsable()) {
+                    qWarning() << "[AndroidLaunch] 图形层还没装好:" << layer.detail;
+                } else if (layer.source == AndroidGraphicsLayer::Source::Bundled) {
+                    // 图形层来自 APK 的 lib 目录：这些库用 System.loadLibrary 就能拿到，
+                    // 不需要（也不能）从应用数据目录铺开——否则 LWJGL 会按绝对路径去
+                    // dlopen 应用数据目录，被匿名命名空间拒绝。
+                    // 顺手把 natives 里的旧 .so 清掉，逼 LWJGL 回退到 loadLibrary。
+                    int removed = 0;
+                    for (const QString& dir : { nativesDir, nativesDir + QStringLiteral("/lwjgl") }) {
+                        for (const QString& stale : QDir(dir).entryList(
+                                 { QStringLiteral("lib*.so") }, QDir::Files)) {
+                            if (QFile::remove(QDir(dir).filePath(stale))) {
+                                ++removed;
+                            }
                         }
                     }
-                    QDir().mkpath(QFileInfo(target).absolutePath());
-                    QFile in(src);
-                    if (!in.open(QIODevice::ReadOnly)) {
-                        continue;
+                    qWarning() << "[AndroidLaunch] 图形层用 APK lib 内置版本，清理 natives 旧库:" << removed;
+                    // 但 libbbsdl.so 必须留在 natives 里：游戏那边的 CallbackBridge 补丁按
+                    // natives/<abi>/libbbsdl.so 这个路径加载它来调 SDL_SetMainReady。
+                    {
+                        const QString src = QCoreApplication::applicationDirPath()
+                        + QStringLiteral("/libbbsdl.so");
+                        const QString dst = nativesDir + QStringLiteral("/libbbsdl.so");
+                        if (QFileInfo::exists(src) && !QFileInfo::exists(dst)) {
+                            QFile::copy(src, dst);
+                        }
                     }
-                    QFile out(target);
-                    if (out.open(QIODevice::WriteOnly)) {
-                        out.write(in.readAll());
+                } else {
+                    // 清掉可能残留的旧版 LWJGL 原生库（早期版本放在主目录里，
+                    // 新版放在 lwjgl/ 子目录，两套混着会让 LWJGL 加载到不匹配的那份）
+                    for (const QString& stale : QDir(nativesDir).entryList(
+                             { QStringLiteral("liblwjgl*.so") }, QDir::Files)) {
+                        QFile::remove(nativesDir + QLatin1Char('/') + stale);
                     }
-                }
-                // 精简包：图形层不在 APK 里，改从数据目录的 graphics-layer/<abi>/ 拷进来；
-                // 同时放到内部 graphics/<abi>（图形层检测会扫这里）和 natives/<abi>（JVM 加载用）
-                {
-                    const QString layerDir =
-                        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                        + QStringLiteral("/Android/data/com.blockbox.launcher/files/BlockBox/graphics-layer/")
-                        + abiTag;
-                    const QString detectDir =
-                        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-                        + QStringLiteral("/BlockBox/graphics/") + abiTag;
-                    QDirIterator it(layerDir, QDir::Files, QDirIterator::Subdirectories);
-                    int copied = 0;
-                    while (it.hasNext()) {
-                        const QString src = it.next();
-                        const QString rel = QDir(layerDir).relativeFilePath(src);
-                        for (const QString& root : { detectDir, nativesDir }) {
-                            const QString target = root + QLatin1Char('/') + rel;
-                            QDir().mkpath(QFileInfo(target).absolutePath());
-                            QFile in(src);
-                            if (!in.open(QIODevice::ReadOnly)) {
+
+                    const QString lwjglDir = nativesDir + QStringLiteral("/lwjgl");
+                    QDir().mkpath(lwjglDir);
+                    const QStringList libDirs = {layer.dir, layer.dir + QStringLiteral("/lib")};
+                    int copiedLibs = 0;
+                    for (const QString& srcDir : libDirs) {
+                        const QDir dir(srcDir);
+                        if (!dir.exists())
+                            continue;
+                        for (const QFileInfo& file : dir.entryInfoList(
+                                 { QStringLiteral("*.so") }, QDir::Files)) {
+                            const QString name = file.fileName();
+                            // LWJGL 自己的原生库与它的依赖放 lwjgl/，其余运行库放根下；
+                            // 预加载清单和 LWJGL 的搜索路径都是按这个位置找的
+                            const bool lwjglSide = name.startsWith(QStringLiteral("liblwjgl"))
+                                                   || name == QStringLiteral("libfreetype.so")
+                                                   || name == QStringLiteral("libshaderc.so");
+                            const QString target = (lwjglSide ? lwjglDir : nativesDir)
+                                                   + QLatin1Char('/') + name;
+                            if (QFileInfo::exists(target)
+                                && QFileInfo(target).size() == file.size()) {
                                 continue;
                             }
-                            QFile out(target);
-                            if (out.open(QIODevice::WriteOnly)) {
-                                out.write(in.readAll());
-                                ++copied;
-                            }
+                            QFile::remove(target);
+                            if (QFile::copy(file.absoluteFilePath(), target))
+                                ++copiedLibs;
                         }
                     }
-                    if (copied > 0) {
-                        qWarning() << "[AndroidLaunch] 已安装图形层文件:" << copied;
-                    }
-                    // 图形层检测还要求窗口层 libglfw.so：它随 App 装在 lib 目录，这里补一份到检测目录
-                    {
-                        const QString glfwSrc = QCoreApplication::applicationDirPath()
-                                                + QStringLiteral("/libglfw.so");
-                        const QString glfwDst = detectDir + QStringLiteral("/libglfw.so");
-                        if (QFileInfo::exists(glfwSrc) && !QFileInfo::exists(glfwDst)) {
-                            QDir().mkpath(detectDir);
-                            QFile::copy(glfwSrc, glfwDst);
+
+                    // LWJGL 的 jar：classpath 替换只认 nativesDir/lwjgl 里的 jar，
+                    // 所以从图形层包里一起铺过来
+                    int copiedJars = 0;
+                    QDirIterator jars(layer.dir, { QStringLiteral("*.jar") },
+                                      QDir::Files, QDirIterator::Subdirectories);
+                    while (jars.hasNext()) {
+                        const QString src = jars.next();
+                        const QString target = lwjglDir + QLatin1Char('/')
+                                               + QFileInfo(src).fileName();
+                        if (QFileInfo::exists(target)
+                            && QFileInfo(target).size() == QFileInfo(src).size()) {
+                            continue;
                         }
+                        QFile::remove(target);
+                        if (QFile::copy(src, target))
+                            ++copiedJars;
                     }
+                    qWarning() << "[AndroidLaunch] 已从图形层包铺开原生库:" << copiedLibs
+                               << "jar:" << copiedJars << "来源:" << layer.dir;
                 }
-                qWarning() << "[AndroidLaunch] 已从 assets 释放游戏原生库到" << nativesDir;
             }
 
             // 游戏目录下的 logs/ 要先建好：log4j 打开 logs/latest.log 失败会直接中断启动
@@ -1197,49 +1230,6 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
                             break;
                         }
                     }
-                    // 没随包带的旧库（早期版本拷进 natives 目录的）会盖过 APK lib 里的新版，
-                    // 让 LWJGL 走 System.load(路径) 触发匿名命名空间限制 —— 清掉它们。
-                    {
-                        const QStringList staleNames = {
-                            QStringLiteral("libSDL3.so"), QStringLiteral("liblwjgl.so"),
-                            QStringLiteral("liblwjgl_opengl.so"), QStringLiteral("liblwjgl_stb.so"),
-                            QStringLiteral("liblwjgl_tinyfd.so"), QStringLiteral("liblwjgl_vma.so"),
-                            QStringLiteral("liblwjgl_nanovg.so"), QStringLiteral("liblwjgl_spng.so"),
-                            QStringLiteral("libfreetype.so"), QStringLiteral("libshaderc.so"),
-                            QStringLiteral("libjnidispatch.so"), QStringLiteral("libopenal.so"),
-                            QStringLiteral("libgl4es_114.so"), QStringLiteral("libng_gl4es.so"),
-                            QStringLiteral("libshaderconv.so"), QStringLiteral("libc++_shared.so"),
-                            QStringLiteral("libspirv-cross-c-shared.so"), QStringLiteral("libshaderc.so"),
-                        };
-                        int removed = 0;
-                        for (const QString& name : staleNames) {
-                            const QString p1 = nativesDir + QLatin1Char(47) + name;
-                            const QString p2 = nativesDir + QStringLiteral("/lwjgl/") + name;
-                            if (QFileInfo::exists(p1) && QFile::remove(p1)) {
-                                ++removed;
-                            }
-                            if (QFileInfo::exists(p2) && QFile::remove(p2)) {
-                                ++removed;
-                            }
-                        }
-                        // 图形层「检测目录」里也可能有旧版本留下的 .so（旧包拷贝进去的），
-                        // LWJGL 扫描到就会去 dlopen（匿名命名空间被拒），一并清掉。
-                        {
-                            const QString gfxDir =
-                                QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-                                + QStringLiteral("/BlockBox/graphics/")
-                                + QSysInfo::currentCpuArchitecture();
-                            const QDir gdir(gfxDir);
-                            for (const QFileInfo& f : gdir.entryInfoList(QStringList() << QStringLiteral("*.so"), QDir::Files)) {
-                                if (QFile::remove(f.absoluteFilePath())) {
-                                    ++removed;
-                                }
-                            }
-                        }
-                        if (removed > 0) {
-                            qWarning() << "[AndroidLaunch] 清理了 native 目录里的旧库:" << removed;
-                        }
-                    }
                 }
             // LWJGL / JNA / netty 的平台库目录也要改到内部目录：
             // 启动行里原始值是实例目录（外部存储），dlopen 会被 linker 的 namespace 拒绝
@@ -1263,7 +1253,7 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
                 }
                 spec.vmOptions.swap(rewritten);
             }
-            // JNA 要用随包带的安卓版原生库，默认它会把桌面版从 jar 里解出来（dlopen 必失败）
+            // JNA 要用图形层包里的安卓版原生库，默认它会把桌面版从 jar 里解出来（dlopen 必失败）
             spec.vmOptions.push_back("-Djna.boot.library.path=" + nativeSearch.join(QLatin1Char(':')).toStdString());
             spec.vmOptions.push_back("-Djna.library.path=" + nativeSearch.join(QLatin1Char(':')).toStdString());
             spec.vmOptions.push_back("-Duser.dir=" + gameDir.toStdString());
@@ -1403,7 +1393,7 @@ void GameLauncher::proceedWithLaunch(const LaunchConfig& config, const QString& 
                                 }
                                 m_errorMessage = QStringLiteral(
                                     "游戏需要图形层才能出画面，但现在用不了：%1\n"
-                                    "可以到「设置 → 图形层」重新检测 / 安装，或重新安装方块盒子。")
+                                    "可以到「设置 → 图形层」安装 / 更新图形层包后再试。")
                                     .arg(graphicsError);
                                 m_status = Failed;
                                 emit launchStatusChanged(m_status);
@@ -1569,6 +1559,54 @@ QString GameLauncher::currentInstancePath() const
 
 void GameLauncher::sendTouchInput(const QString &action, qreal x, qreal y, bool pressed)
 {
+#if defined(HARMONY_OS)
+    // 鸿蒙：游戏画在启动器窗口上，屏幕按键直接把键鼠事件注入游戏原生层
+    if (m_harmonySurface) {
+        const auto moveKey = [this](const QString &keyName, bool want, bool *state) {
+            if (*state == want)
+                return;
+            *state = want;
+            m_harmonySurface->injectKeyByName(keyName, want);
+        };
+        if (action == QLatin1String("move")) {
+            constexpr qreal kDeadZone = 0.35;
+            moveKey(QStringLiteral("W"), y < -kDeadZone, &m_touchMoveForward);
+            moveKey(QStringLiteral("S"), y > kDeadZone, &m_touchMoveBack);
+            moveKey(QStringLiteral("A"), x < -kDeadZone, &m_touchMoveLeft);
+            moveKey(QStringLiteral("D"), x > kDeadZone, &m_touchMoveRight);
+            return;
+        }
+        if (action == QLatin1String("look")) {
+            m_harmonySurface->injectCursorDelta(x, y);
+            return;
+        }
+        if (action == QLatin1String("jump")) {
+            m_harmonySurface->injectKeyByName(QStringLiteral("Space"), pressed);
+            return;
+        }
+        if (action == QLatin1String("sneak")) {
+            m_harmonySurface->injectKeyByName(QStringLiteral("Shift"), pressed);
+            return;
+        }
+        if (action == QLatin1String("sprint")) {
+            m_harmonySurface->injectKeyByName(QStringLiteral("Ctrl"), pressed);
+            return;
+        }
+        if (action == QLatin1String("attack")) {
+            m_harmonySurface->injectMouseButton(0, pressed);
+            return;
+        }
+        if (action == QLatin1String("use")) {
+            m_harmonySurface->injectMouseButton(1, pressed);
+            return;
+        }
+        if (action == QLatin1String("inventory")) {
+            m_harmonySurface->injectKeyByName(QStringLiteral("E"), pressed);
+            return;
+        }
+        return;
+    }
+#endif
 #ifdef Q_OS_ANDROID
     // 安卓：游戏跑在本进程里，没有进程间管道可写，直接把触屏操作翻成
     // 键鼠事件交给图形层的窗口层（它在游戏线程的 glfwPollEvents 里派发）。
@@ -1635,6 +1673,13 @@ void GameLauncher::sendTouchInput(const QString &action, qreal x, qreal y, bool 
 
 void GameLauncher::sendTouchInputKeys(const QStringList &keys, bool pressed)
 {
+#if defined(HARMONY_OS)
+    if (m_harmonySurface && !keys.isEmpty()) {
+        for (const QString &key : keys)
+            m_harmonySurface->injectKeyByName(key, pressed);
+        return;
+    }
+#endif
 #ifdef Q_OS_ANDROID
     // 安卓：自定义键位（"Ctrl" + "Q" 这类）同样直接翻成按键注入
     if (!keys.isEmpty()) {
@@ -1658,6 +1703,61 @@ void GameLauncher::sendTouchInputKeys(const QStringList &keys, bool pressed)
     const QByteArray line = "BBIN "
         + QJsonDocument(input).toJson(QJsonDocument::Compact) + '\n';
     m_gameProcess->write(line);
+}
+
+void GameLauncher::setTouchControlsActive(bool active)
+{
+#if defined(HARMONY_OS)
+    if (m_harmonySurface)
+        m_harmonySurface->setDirectTouchPassthrough(!active);
+#else
+    Q_UNUSED(active);
+#endif
+}
+
+quintptr GameLauncher::gameWindowId() const
+{
+#ifdef Q_OS_WIN
+    if (!m_gameProcess || m_gameProcess->state() != QProcess::Running)
+        return 0;
+    const DWORD pid = DWORD(m_gameProcess->processId());
+    if (pid == 0)
+        return 0;
+
+    struct Search
+    {
+        DWORD pid;
+        HWND best;
+        long area;
+    } search{pid, nullptr, 0};
+
+    EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
+        auto *data = reinterpret_cast<Search *>(lParam);
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr)
+            return TRUE;
+        DWORD windowPid = 0;
+        GetWindowThreadProcessId(hwnd, &windowPid);
+        if (windowPid != data->pid)
+            return TRUE;
+        RECT rect{};
+        if (!GetWindowRect(hwnd, &rect))
+            return TRUE;
+        const long width = rect.right - rect.left;
+        const long height = rect.bottom - rect.top;
+        if (width < 320 || height < 240)
+            return TRUE;
+        const long area = width * height;
+        if (area > data->area) {
+            data->area = area;
+            data->best = hwnd;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+
+    return reinterpret_cast<quintptr>(search.best);
+#else
+    return 0;
+#endif
 }
 
 void GameLauncher::stopGame()

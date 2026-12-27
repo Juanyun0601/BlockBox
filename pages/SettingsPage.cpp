@@ -178,8 +178,9 @@ void SettingsPage::initRightContent()
     m_aboutSettings->setObjectName("settingsAboutContent");
     m_projectionEditorSettings = new QWidget(m_contentStack);
     m_projectionEditorSettings->setObjectName("settingsProjectionEditorContent");
-    // 操作设置是手机 / 平板专属：桌面端没有触屏与手柄操作，不创建这一页
-    if (Platform::isMobile()) {
+    // 操作设置：手机 / 平板一直有；电脑端在支持屏幕触屏控件的平台
+    // （Windows、鸿蒙电脑）也保留，给触屏电脑开屏幕按键用。
+    if (Platform::isMobile() || Platform::supportsDesktopTouchControls()) {
         m_controlSettings = new QWidget(m_contentStack);
         m_controlSettings->setObjectName("settingsControlContent");
     }

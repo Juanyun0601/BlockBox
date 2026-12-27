@@ -22,8 +22,11 @@
 #include "components/CustomCheckBox.h"
 #include "components/NotificationManager.h"
 #include "components/OutlinedLabel.h"
+#include "components/NotificationManager.h"
+#include "pages/settings/StarlingSettingsPage.h"
 #include "platform.h"
 #include "utils/SettingsManager.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
 #include "utils/horizon/HorizonRuntimeService.h"
@@ -43,6 +46,10 @@ void SettingsRustPage::showEvent(QShowEvent *event)
 
 void SettingsRustPage::refreshInfo()
 {
+    if (m_starlingSettingsPage) {
+        m_starlingSettingsPage->refresh();
+        return;
+    }
     refreshRuntimeInfo();
     refreshInstanceInfo();
     loadSettings();
@@ -50,6 +57,18 @@ void SettingsRustPage::refreshInfo()
 
 void SettingsRustPage::initUI()
 {
+#ifdef Q_OS_ANDROID
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        // 安卓端直接显示内置 Starling 引擎的设置，不再摆一套用不到的 Horizon 设置。
+        QVBoxLayout *androidLayout = new QVBoxLayout(this);
+        androidLayout->setContentsMargins(0, 0, 0, 0);
+        androidLayout->setSpacing(0);
+        m_starlingSettingsPage = new StarlingSettingsPage(this);
+        androidLayout->addWidget(m_starlingSettingsPage);
+        return;
+    }
+#endif
+
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 8, 24, 24);
     layout->setSpacing(16);
@@ -73,16 +92,16 @@ void SettingsRustPage::initUI()
     layout->addWidget(headerCard);
 
 #ifdef Q_OS_ANDROID
-    // 安卓端 Rust 版跑的是社区移植版（Starling），这里的运行时 / 镜像 / 26.3 设置
-    // 都是给电脑用的，手机上一个都碰不到，先说清楚免得用户白点。
+    // 安卓端 Rust 版跑的是内置的 Starling/Sunrise 引擎，这里的运行时 / 镜像 / 26.3 设置
+    // 都是给电脑上的 Horizon 用的，手机上一个都碰不到，先说清楚免得用户白点。
     QFrame *androidNote = new QFrame(this);
     androidNote->setObjectName("settingsHeaderCard");
     androidNote->setAttribute(Qt::WA_StyledBackground, true);
     auto *androidNoteLayout = new QVBoxLayout(androidNote);
     androidNoteLayout->setContentsMargins(24, 12, 24, 12);
     QLabel *androidNoteText = new QLabel(
-        tr("安卓端用不到下面这些设置：手机上的 Rust 版是社区移植的 Starling（原名 Horizon Android）App，"
-           "运行时、镜像和 26.3 资源都由它自己管理。安装、更新与启动请回到「Rust 版」页面操作。"),
+        tr("安卓端用不到下面这些设置：Rust 版本体和启动器已经内置在方块盒子里了，"
+           "运行时、镜像和 26.3 资源都由内置引擎自己管理。打开「Rust 版」页面即可进入。"),
         androidNote);
     androidNoteText->setObjectName("settingDescription");
     androidNoteText->setWordWrap(true);

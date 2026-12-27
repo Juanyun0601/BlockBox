@@ -1,7 +1,14 @@
 #include "TopBar.h"
 
+#include <QApplication>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QEvent>
+#include <QLayoutItem>
 #include <QMouseEvent>
+#include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollArea>
@@ -12,15 +19,19 @@
 #include "platform.h"
 #include "utils/ResourceManager.h"
 #include "utils/ThemeManager.h"
+#include "utils/UiDragDrop.h"
+#include "utils/UiLayoutStore.h"
 
 TopBar::TopBar(QWidget *parent)
     : QWidget(parent)
     , m_mainLayout(nullptr)
     , m_topLayout(nullptr)
     , m_logoLabel(nullptr)
+    , m_funcCardLayout(nullptr)
     , m_backButton(nullptr)
     , m_scrollToTopBtn(nullptr)
     , m_refreshBtn(nullptr)
+    , m_editBtn(nullptr)
     , m_titleContainer(nullptr)
     , m_searchIcon(nullptr)
     , m_titleLabel(nullptr)
@@ -93,6 +104,15 @@ void TopBar::initUI()
     m_refreshBtn->setIconSize(QSize(18, 18));
     m_refreshBtn->setFixedSize(28, 28);
     m_refreshBtn->setToolTip(tr("刷新页面"));
+
+    // 界面编辑开关：点一下进入编辑模式，再点一下退出（编辑条里也有「完成」）
+    m_editBtn = new QPushButton();
+    m_editBtn->setObjectName("topBarEditBtn");
+    m_editBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/edit.svg"));
+    m_editBtn->setIconSize(QSize(18, 18));
+    m_editBtn->setFixedSize(28, 28);
+    m_editBtn->setCheckable(true);
+    m_editBtn->setToolTip(tr("界面编辑：调整左栏、顶栏、更多页和首页卡片的顺序"));
 
     // ---- Leftmost section: app logo ----
     m_logoLabel = new QLabel(this);
@@ -178,13 +198,43 @@ void TopBar::initUI()
 
     m_mainLayout->addLayout(m_topLayout);
 
-    // Connect signals
-    connect(m_backButton, &QPushButton::clicked, this, &TopBar::backClicked);
-    connect(m_scrollToTopBtn, &QPushButton::clicked, this, &TopBar::scrollToTopClicked);
-    connect(m_refreshBtn, &QPushButton::clicked, this, &TopBar::refreshClicked);
+    // Connect signals：编辑模式下这些按钮先被「选中」用于排序，不执行原动作
+    connect(m_backButton, &QPushButton::clicked, this,
+            [this]() { handleFuncButtonClicked(QStringLiteral("back")); });
+    connect(m_scrollToTopBtn, &QPushButton::clicked, this,
+            [this]() { handleFuncButtonClicked(QStringLiteral("scrollTop")); });
+    connect(m_refreshBtn, &QPushButton::clicked, this,
+            [this]() { handleFuncButtonClicked(QStringLiteral("refresh")); });
     // 扫码按钮只在手机端存在（m_scanBtn 可能为空，桌面端直接跳过）
     if (m_scanBtn)
-        connect(m_scanBtn, &QPushButton::clicked, this, &TopBar::scanQrClicked);
+        connect(m_scanBtn, &QPushButton::clicked, this,
+                [this]() { handleFuncButtonClicked(QStringLiteral("scan")); });
+    connect(m_editBtn, &QPushButton::clicked, this, [this](bool checked) {
+        UiLayoutStore::instance()->setEditMode(checked);
+    });
+
+    UiLayoutStore *layoutStore = UiLayoutStore::instance();
+    connect(layoutStore, &UiLayoutStore::layoutChanged, this, [this](const QString &scope) {
+        if (scope == QLatin1String("topbar"))
+            applyButtonOrder();
+    });
+    connect(layoutStore, &UiLayoutStore::editModeChanged, this, [this](bool enabled) {
+        updateEditButtonState();
+        updateFuncButtonHighlight();
+        applyEditLock(enabled);
+        if (m_funcCard)
+            m_funcCard->setAcceptDrops(enabled);
+        if (!enabled) {
+            m_dragPressBtn = nullptr;
+            if (m_dropIndicator)
+                m_dropIndicator->hideLine();
+        }
+    });
+    connect(layoutStore, &UiLayoutStore::selectionChanged, this,
+            &TopBar::updateFuncButtonHighlight);
+    if (m_funcCard)
+        m_funcCard->setAcceptDrops(layoutStore->isEditMode());
+    applyEditLock(layoutStore->isEditMode());
     connect(m_instanceSelectBtn, &QPushButton::clicked, this, &TopBar::instanceSelectClicked);
     connect(m_instanceSettingsBtn, &QPushButton::clicked, this, &TopBar::instanceSettingsClicked);
     connect(m_instanceAssistantBtn, &QPushButton::clicked, this, &TopBar::instanceAssistantClicked);
@@ -217,6 +267,8 @@ void TopBar::initUI()
         m_backButton->setIcon(themedBack);
         m_scrollToTopBtn->setIcon(themedScroll);
         m_refreshBtn->setIcon(themedRefresh);
+        if (m_editBtn)
+            m_editBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/edit.svg"));
         // 扫码按钮只有手机端才有，图标同样要跟着主题文字色重画
         if (m_scanBtn)
             m_scanBtn->setIcon(ResourceManager::instance()->loadThemedIcon(":/Images/Icons/scan.svg"));
@@ -244,6 +296,59 @@ void TopBar::initUI()
 
 bool TopBar::eventFilter(QObject *watched, QEvent *event)
 {
+    UiLayoutStore *layoutStore = UiLayoutStore::instance();
+
+    if (event->type() == QEvent::MouseButtonRelease && m_dragPressBtn
+        && watched == m_dragPressBtn)
+    {
+        m_dragPressBtn = nullptr;
+    }
+
+    if (layoutStore->isEditMode())
+    {
+        QPushButton *button = qobject_cast<QPushButton *>(watched);
+        if (button && !funcButtonId(button).isEmpty())
+        {
+            if (event->type() == QEvent::MouseButtonPress)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->button() == Qt::LeftButton)
+                {
+                    m_dragPressBtn = button;
+                    m_dragPressPos = mouse->globalPosition().toPoint();
+                }
+            }
+            else if (event->type() == QEvent::MouseMove && m_dragPressBtn == button)
+            {
+                auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->buttons() & Qt::LeftButton)
+                {
+                    const QPoint delta = mouse->globalPosition().toPoint() - m_dragPressPos;
+                    if (delta.manhattanLength() >= QApplication::startDragDistance())
+                    {
+                        const QString id = funcButtonId(button);
+                        const QPoint hotSpot = button->mapFromGlobal(m_dragPressPos);
+                        m_dragPressBtn = nullptr;
+                        button->setDown(false);
+                        layoutStore->select(QStringLiteral("topbar"), id);
+                        UiDragDrop::startDrag(button, QStringLiteral("topbar"), id,
+                                              QString(), hotSpot);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (watched == m_funcCard
+            && (event->type() == QEvent::DragEnter
+                || event->type() == QEvent::DragMove
+                || event->type() == QEvent::DragLeave
+                || event->type() == QEvent::Drop))
+        {
+            return handleFuncCardDrop(event);
+        }
+    }
+
     // 版本切换卡片：光晕层随卡片尺寸同步
     if (watched == m_editionCard && event->type() == QEvent::Resize) {
         QResizeEvent *re = static_cast<QResizeEvent *>(event);
@@ -258,12 +363,16 @@ bool TopBar::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::MouseButtonRelease && m_editionCard
         && (watched == m_editionCard
             || (watched->isWidgetType() && m_editionCard->isAncestorOf(static_cast<QWidget *>(watched))))) {
+        if (UiLayoutStore::instance()->isEditMode())
+            return true;
         emit editionSwitchRequested();
         return true;
     }
 
     if (watched == m_titleContainer && event->type() == QEvent::MouseButtonRelease)
     {
+        if (UiLayoutStore::instance()->isEditMode())
+            return true;
         emit searchClicked();
         return true;
     }
@@ -279,6 +388,9 @@ QWidget* TopBar::createFuncCard()
     QHBoxLayout *layout = new QHBoxLayout(card);
     layout->setContentsMargins(6, 6, 6, 6);
     layout->setSpacing(2);
+    m_funcCardLayout = layout;
+    card->setAcceptDrops(false);
+    card->installEventFilter(this);
 
     layout->addWidget(m_backButton);
     layout->addWidget(m_scrollToTopBtn);
@@ -299,7 +411,237 @@ QWidget* TopBar::createFuncCard()
     }
 #endif
 
+    // 编辑模式下这几个功能按钮可以拖拽排序（编辑开关本身不参与）
+    const QList<QPushButton *> dragButtons = { m_backButton, m_scrollToTopBtn, m_refreshBtn };
+    for (QPushButton *button : dragButtons) {
+        if (button)
+            button->installEventFilter(this);
+    }
+    if (m_scanBtn)
+        m_scanBtn->installEventFilter(this);
+
+    // 界面编辑开关固定在刷新按钮右边，由 applyButtonOrder 统一排入
+    applyButtonOrder();
+
     return card;
+}
+
+void TopBar::applyButtonOrder()
+{
+    if (!m_funcCardLayout)
+        return;
+
+    const QStringList order = UiLayoutStore::instance()->topbarOrder();
+    while (QLayoutItem *item = m_funcCardLayout->takeAt(0))
+        delete item;
+
+    auto addButton = [this](QPushButton *button) {
+        if (button && m_funcCardLayout->indexOf(button) < 0)
+            m_funcCardLayout->addWidget(button);
+    };
+
+    for (const QString &id : order) {
+        if (id == QLatin1String("back"))
+            addButton(m_backButton);
+        else if (id == QLatin1String("scrollTop"))
+            addButton(m_scrollToTopBtn);
+        else if (id == QLatin1String("refresh"))
+            addButton(m_refreshBtn);
+        else if (id == QLatin1String("scan"))
+            addButton(m_scanBtn);
+    }
+
+    // 旧配置可能没有某个按钮：补在末尾，别让按钮从界面上消失
+    addButton(m_backButton);
+    addButton(m_scrollToTopBtn);
+    addButton(m_refreshBtn);
+    addButton(m_scanBtn);
+
+    // 编辑开关固定在刷新按钮右边；刷新按钮被挪走时它也跟着走
+    if (m_editBtn) {
+        const int refreshIndex = m_refreshBtn ? m_funcCardLayout->indexOf(m_refreshBtn) : -1;
+        if (refreshIndex >= 0)
+            m_funcCardLayout->insertWidget(refreshIndex + 1, m_editBtn);
+        else
+            m_funcCardLayout->addWidget(m_editBtn);
+    }
+}
+
+QString TopBar::funcButtonId(QPushButton *button) const
+{
+    if (!button)
+        return QString();
+    if (button == m_backButton)
+        return QStringLiteral("back");
+    if (button == m_scrollToTopBtn)
+        return QStringLiteral("scrollTop");
+    if (button == m_refreshBtn)
+        return QStringLiteral("refresh");
+    if (button == m_scanBtn)
+        return QStringLiteral("scan");
+    return QString();
+}
+
+bool TopBar::handleFuncCardDrop(QEvent *event)
+{
+    if (event->type() == QEvent::DragLeave)
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        event->ignore();
+        return true;
+    }
+
+    const QMimeData *mime = nullptr;
+    QPoint pos;
+    if (event->type() == QEvent::Drop)
+    {
+        auto *drop = static_cast<QDropEvent *>(event);
+        mime = drop->mimeData();
+        pos = drop->position().toPoint();
+    }
+    else
+    {
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        mime = move->mimeData();
+        pos = move->position().toPoint();
+    }
+
+    UiDragDrop::Payload payload;
+    if (!UiDragDrop::parseMimeData(mime, &payload)
+        || payload.kind != QLatin1String("topbar"))
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        return false;
+    }
+
+    QList<QWidget *> widgets;
+    QStringList visibleIds;
+    for (int i = 0; i < m_funcCardLayout->count(); ++i)
+    {
+        QLayoutItem *item = m_funcCardLayout->itemAt(i);
+        QPushButton *button = item ? qobject_cast<QPushButton *>(item->widget()) : nullptr;
+        if (!button || button == m_editBtn)
+            continue;
+        const QString id = funcButtonId(button);
+        if (id.isEmpty() || button->isHidden())
+            continue;
+        widgets.append(button);
+        visibleIds.append(id);
+    }
+    if (widgets.isEmpty())
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        return false;
+    }
+
+    const UiDragDrop::FlowDropTarget target = UiDragDrop::flowDropTarget(widgets, pos);
+    const int insertionIndex = UiDragDrop::flowInsertionIndex(target);
+
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove)
+    {
+        if (!m_dropIndicator)
+            m_dropIndicator = new UiDropIndicator(m_funcCard);
+        m_dropIndicator->showLine(UiDragDrop::flowIndicatorRect(
+            widgets, target, m_funcCard->rect()));
+        auto *move = static_cast<QDragMoveEvent *>(event);
+        move->setDropAction(Qt::MoveAction);
+        move->accept();
+        return true;
+    }
+
+    if (event->type() == QEvent::Drop)
+    {
+        if (m_dropIndicator)
+            m_dropIndicator->hideLine();
+        auto *drop = static_cast<QDropEvent *>(event);
+        drop->setDropAction(Qt::MoveAction);
+        drop->accept();
+        const QString id = payload.id;
+        QTimer::singleShot(0, this, [id, visibleIds, insertionIndex]() {
+            UiLayoutStore::instance()->reorderItem(
+                QStringLiteral("topbar"), QString(), id, visibleIds, insertionIndex);
+        });
+        return true;
+    }
+
+    return false;
+}
+
+void TopBar::applyEditLock(bool enabled)
+{
+    const bool interactive = !enabled;
+    if (m_editionCard)
+        m_editionCard->setEnabled(interactive);
+    if (m_titleContainer)
+        m_titleContainer->setEnabled(interactive);
+    if (m_accountCard)
+        m_accountCard->setEnabled(interactive);
+    if (m_forumCard)
+        m_forumCard->setEnabled(interactive);
+    if (m_gameCard)
+        m_gameCard->setEnabled(interactive);
+}
+
+void TopBar::handleFuncButtonClicked(const QString &id)
+{
+    UiLayoutStore *store = UiLayoutStore::instance();
+    if (store->isEditMode()) {
+        store->select(QStringLiteral("topbar"), id);
+        return;
+    }
+
+    if (id == QLatin1String("back"))
+        emit backClicked();
+    else if (id == QLatin1String("scrollTop"))
+        emit scrollToTopClicked();
+    else if (id == QLatin1String("refresh"))
+        emit refreshClicked();
+    else if (id == QLatin1String("scan"))
+        emit scanQrClicked();
+}
+
+void TopBar::updateFuncButtonHighlight()
+{
+    UiLayoutStore *store = UiLayoutStore::instance();
+    const bool editing = store->isEditMode() && store->selectionKind() == QLatin1String("topbar");
+    const QString selected = editing ? store->selectionId() : QString();
+
+    struct FuncButton
+    {
+        const char *id;
+        QPushButton *button;
+    };
+    const FuncButton buttons[] = {
+        { "back", m_backButton },
+        { "scrollTop", m_scrollToTopBtn },
+        { "refresh", m_refreshBtn },
+        { "scan", m_scanBtn },
+    };
+
+    for (const FuncButton &item : buttons) {
+        if (!item.button)
+            continue;
+        const bool on = (selected == QLatin1String(item.id));
+        if (item.button->property("editSelected").toBool() == on)
+            continue;
+        item.button->setProperty("editSelected", on);
+        item.button->style()->unpolish(item.button);
+        item.button->style()->polish(item.button);
+    }
+}
+
+void TopBar::updateEditButtonState()
+{
+    if (!m_editBtn)
+        return;
+    const bool on = UiLayoutStore::instance()->isEditMode();
+    if (m_editBtn->isChecked() == on)
+        return;
+    QSignalBlocker blocker(m_editBtn);
+    m_editBtn->setChecked(on);
 }
 
 QWidget* TopBar::createEditionCard()

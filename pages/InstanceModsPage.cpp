@@ -29,6 +29,8 @@
 #include "utils/mod/ModrinthAPI.h"
 #include "utils/content/ContentDownloader.h"
 #include "utils/DownloadTaskManager.h"
+#include "utils/TouchScroll.h"
+#include "utils/MobileResourceListHint.h"
 
 #include <QApplication>
 #include <QCursor>
@@ -104,6 +106,8 @@ InstanceModsPage::InstanceModsPage(QWidget *parent)
     m_categoryManager = new LocalCategoryManager(this);
     initUI();
     setupConnections();
+    TouchScroll::enableRightSideSelection(m_scrollArea);
+    MobileResourceListHint::attach(this);
 }
 
 InstanceModsPage::~InstanceModsPage()
@@ -1022,8 +1026,8 @@ QWidget *InstanceModsPage::createMasonryCardWidget(const ModInfo &info, QWidget 
                     "border-radius: 9px; padding: 2px 8px; font-size: 11px;");
                 cl->insertWidget(cl->count() - 1, disabledChip);
             }
-            QLabel *categoryChip = new QLabel();
-            categoryChip->setObjectName("contentChip");
+            auto *categoryChip = CardMetaLabel::makeMasonryChip(
+                CardMetaIcons::category(), QString(), chipsWidget);
             categoryChip->setProperty("categoryChip", true);
             categoryChip->hide();
             cl->insertWidget(cl->count() - 1, categoryChip);
@@ -1987,12 +1991,18 @@ bool InstanceModsPage::eventFilter(QObject *watched, QEvent *event)
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
         if (mouseEvent->button() == Qt::LeftButton)
         {
-            // 按下左键开始滑动多选：抓取鼠标，拖拽经过的卡片将被快速勾选
-            m_dragSelectActive = true;
-            m_dragMoved = false;
             m_dragPressPos = mouseEvent->globalPos();
             m_dragAnchorIdx = idx;
             m_dragLastHoverIdx = idx;
+            m_dragMoved = false;
+            if (!TouchScroll::isRightSelectionStart(card, mouseEvent->globalPos()))
+            {
+                // 手机端左侧只做轻点选中；拖动交给列表滚动，不能先抓住鼠标
+                m_dragSelectActive = false;
+                return false;
+            }
+            // 右侧：抓取鼠标，拖拽经过的卡片将被快速勾选
+            m_dragSelectActive = true;
             card->grabMouse();
             return true;
         }
@@ -2001,12 +2011,31 @@ bool InstanceModsPage::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::MouseMove)
     {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
+        // 手机端左侧起手：即使列表滚动没接走事件，也不把这当成选中
+        if (!m_dragSelectActive && m_dragAnchorIdx >= 0
+            && (mouseEvent->buttons() & Qt::LeftButton)
+            && (mouseEvent->globalPos() - m_dragPressPos).manhattanLength()
+                   >= QApplication::startDragDistance())
+        {
+            m_dragMoved = true;
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return false;
+        }
         if (m_dragSelectActive && (mouseEvent->buttons() & Qt::LeftButton))
         {
             // 超过拖拽阈值才视为滑动多选，避免与单击冲突
             if (!m_dragMoved &&
                 (mouseEvent->globalPos() - m_dragPressPos).manhattanLength() >= QApplication::startDragDistance())
             {
+                // 手机端左侧留给列表滚动，只有从右侧起手才进入滑动多选
+                if (!TouchScroll::isRightSelectionStart(card, m_dragPressPos))
+                {
+                    m_dragSelectActive = false;
+                    m_dragMoved = true;
+                    card->releaseMouse();
+                    return true;
+                }
                 m_dragMoved = true;
                 selectCardDuringDrag(m_dragAnchorIdx);
             }
@@ -2044,6 +2073,15 @@ bool InstanceModsPage::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::MouseButtonRelease)
     {
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
+        // 手机端左侧轻点：没有变成拖动，照常切换这张卡片的选中状态
+        if (!m_dragSelectActive && mouseEvent->button() == Qt::LeftButton
+            && m_dragAnchorIdx >= 0 && !m_dragMoved)
+        {
+            toggleCardSelection(m_dragAnchorIdx);
+            m_dragAnchorIdx = -1;
+            m_dragLastHoverIdx = -1;
+            return true;
+        }
         if (m_dragSelectActive && mouseEvent->button() == Qt::LeftButton)
         {
             m_dragSelectActive = false;
@@ -2078,6 +2116,7 @@ void InstanceModsPage::clearCards()
             m_cardGridLayout->removeWidget(w);
         if (m_cardFlowLayout)
             m_cardFlowLayout->removeWidget(w);
+        w->hide();
         w->deleteLater();
     }
     m_cardWidgets.clear();

@@ -133,6 +133,9 @@ AiService::AiService(QObject* parent)
     , m_currentReply(nullptr)
     , m_searchManager(new QNetworkAccessManager(this))
     , m_searchReply(nullptr)
+    , m_webpageReply(nullptr)
+    , m_webpageExtractText(true)
+    , m_webpageMaxLength(10000)
     , m_titleReply(nullptr)
     , m_optimizeReply(nullptr)
     , m_currentToolCallIndex(-1)
@@ -757,6 +760,14 @@ void AiService::stopStreaming()
         reply->abort();
         reply->deleteLater();
     }
+    // 网页访问也可能还在等结果：同样先置空再中止，旧回调会直接 return，避免停止后继续跑工具流程
+    if (m_webpageReply)
+    {
+        QNetworkReply* reply = m_webpageReply;
+        m_webpageReply = nullptr;
+        reply->abort();
+        reply->deleteLater();
+    }
     // 标题生成请求是独立的非流式请求，用户主动停止或发起新对话时一并中止，
     // 避免旧标题回调干扰新对话（onTitleReplyFinished 会因 reply != m_titleReply 直接 return）
     if (m_titleReply)
@@ -1091,12 +1102,13 @@ void AiService::parseSseData(const QString& data)
 
 void AiService::executeWebSearch(const QString &query)
 {
-    // 中止可能存在的上一个搜索请求
+    // 中止可能存在的上一个搜索请求：先置空成员再 abort，避免 abort 同步触发 finished 时重入覆盖指针
     if (m_searchReply)
     {
-        m_searchReply->abort();
-        m_searchReply->deleteLater();
+        QNetworkReply* reply = m_searchReply;
         m_searchReply = nullptr;
+        reply->abort();
+        reply->deleteLater();
     }
 
     // 使用 Bing 搜索（中国境内可用），请求 HTML 结果页
@@ -1216,12 +1228,13 @@ void AiService::onSearchReplyFinished()
 
 void AiService::executeFetchWebpage(const QString &url, bool extractText, int maxLength)
 {
-    // 中止可能存在的上一个网页访问请求
+    // 中止可能存在的上一个网页访问请求：先置空成员再 abort，避免 abort 同步触发 finished 时重入覆盖指针
     if (m_webpageReply)
     {
-        m_webpageReply->abort();
-        m_webpageReply->deleteLater();
+        QNetworkReply* reply = m_webpageReply;
         m_webpageReply = nullptr;
+        reply->abort();
+        reply->deleteLater();
     }
 
     // 验证URL
@@ -1320,8 +1333,8 @@ void AiService::onWebpageReplyFinished()
         }
     }
 
-    m_webpageReply->deleteLater();
     m_webpageReply = nullptr;
+    reply->deleteLater();
 
     // 提取 tool_call id（取当前正在执行的 tool_call，多工具队列时可能非首项）
     QString toolCallId;

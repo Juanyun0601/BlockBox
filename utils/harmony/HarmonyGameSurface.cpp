@@ -119,6 +119,49 @@ int QtKeyToGlfw(int key)
     }
 }
 
+// 「操作设置」里保存的键名（"W" / "Space" / "Shift"…）→ GLFW 键码，
+// 与安卓窗口层的 bb_glfw_android_keycode 保持同一套名字。
+int KeyNameToGlfw(const QString& keyName)
+{
+    const QByteArray bytes = keyName.trimmed().toUtf8();
+    if (bytes.isEmpty()) {
+        return -1;
+    }
+    if (bytes.size() == 1) {
+        const char c = bytes.at(0);
+        if (c >= 'a' && c <= 'z') {
+            return 'A' + (c - 'a');
+        }
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            return c;
+        }
+    }
+    struct NamedKey { const char* name; int code; };
+    static const NamedKey kNames[] = {
+        {"Space", 32}, {"Apostrophe", 39}, {"Comma", 44}, {"Minus", 45},
+        {"Period", 46}, {"Slash", 47}, {"Semicolon", 59}, {"Equal", 61},
+        {"LeftBracket", 91}, {"Backslash", 92}, {"RightBracket", 93},
+        {"GraveAccent", 96}, {"Escape", 256}, {"Enter", 257}, {"Tab", 258},
+        {"Backspace", 259}, {"Insert", 260}, {"Delete", 261}, {"Right", 262},
+        {"Left", 263}, {"Down", 264}, {"Up", 265}, {"PageUp", 266},
+        {"PageDown", 267}, {"Home", 268}, {"End", 269}, {"CapsLock", 280},
+        {"ScrollLock", 281}, {"NumLock", 282}, {"PrintScreen", 283},
+        {"Pause", 284}, {"F1", 290}, {"F2", 291}, {"F3", 292}, {"F4", 293},
+        {"F5", 294}, {"F6", 295}, {"F7", 296}, {"F8", 297}, {"F9", 298},
+        {"F10", 299}, {"F11", 300}, {"F12", 301}, {"LeftShift", 340},
+        {"Shift", 340}, {"LeftControl", 341}, {"Ctrl", 341},
+        {"Control", 341}, {"LeftAlt", 342}, {"Alt", 342},
+        {"LeftSuper", 343}, {"RightShift", 344}, {"RightControl", 345},
+        {"RightAlt", 346},
+    };
+    for (const NamedKey& entry : kNames) {
+        if (qstrcmp(bytes.constData(), entry.name) == 0) {
+            return entry.code;
+        }
+    }
+    return -1;
+}
+
 // OHOS 上 Qt 的 winId 是 WindowNode*，其首个字段就是 OHNativeWindow*
 void* NativeWindowOf(QWindow* window)
 {
@@ -236,10 +279,75 @@ void HarmonyGameSurface::setInputEnabled(bool enabled)
     }
 }
 
+void HarmonyGameSurface::injectKeyByName(const QString& keyName, bool pressed)
+{
+    if (!m_injectKey) {
+        return;
+    }
+    const int code = KeyNameToGlfw(keyName);
+    if (code < 0) {
+        return;
+    }
+    m_injectKey(code, code, pressed ? 1 : 0, 0);
+}
+
+void HarmonyGameSurface::injectMouseButton(int button, bool pressed)
+{
+    if (m_injectMouseButton) {
+        m_injectMouseButton(button, pressed ? 1 : 0, 0);
+    }
+}
+
+void HarmonyGameSurface::injectCursorDelta(double dx, double dy)
+{
+    if (!m_injectCursorPos) {
+        return;
+    }
+    const bool locked = (m_cursorMode != nullptr)
+        && (m_cursorMode() == 0x00034003 /* CURSOR_DISABLED */);
+    if (locked) {
+        // 锁视角时游戏吃的是累计虚拟坐标，和 fromMouse 的用法一致
+        m_virtualX += dx;
+        m_virtualY += dy;
+        m_pointerX = m_virtualX;
+        m_pointerY = m_virtualY;
+        m_injectCursorPos(m_virtualX, m_virtualY);
+    } else {
+        // 菜单里没有锁定光标：按真实光标位置累加，点击才落得准
+        m_pointerX += dx;
+        m_pointerY += dy;
+        m_virtualX = m_pointerX;
+        m_virtualY = m_pointerY;
+        m_injectCursorPos(m_pointerX, m_pointerY);
+    }
+}
+
+void HarmonyGameSurface::setDirectTouchPassthrough(bool enabled)
+{
+    m_directTouchPassthrough = enabled;
+}
+
 bool HarmonyGameSurface::eventFilter(QObject* watched, QEvent* event)
 {
     if (!m_inputEnabled || !m_injectKey) {
         return QObject::eventFilter(watched, event);
+    }
+    // 悬浮按键铺在窗口上时，鼠标 / 触屏由悬浮层处理并转成注入输入，
+    // 原始事件不再直接喂给游戏，避免同一个点击被响应两次；键盘照常转发。
+    if (!m_directTouchPassthrough) {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseMove:
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::TouchCancel:
+        case QEvent::Wheel:
+            return QObject::eventFilter(watched, event);
+        default:
+            break;
+        }
     }
     switch (event->type()) {
     case QEvent::KeyPress:
@@ -399,6 +507,14 @@ void HarmonyGameSurface::updateSize(int, int) {}
 void HarmonyGameSurface::setInputEnabled(bool enabled)
 {
     m_inputEnabled = enabled;
+}
+
+void HarmonyGameSurface::injectKeyByName(const QString&, bool) {}
+void HarmonyGameSurface::injectMouseButton(int, bool) {}
+void HarmonyGameSurface::injectCursorDelta(double, double) {}
+void HarmonyGameSurface::setDirectTouchPassthrough(bool enabled)
+{
+    m_directTouchPassthrough = enabled;
 }
 
 bool HarmonyGameSurface::eventFilter(QObject* watched, QEvent* event)

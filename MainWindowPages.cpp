@@ -47,6 +47,7 @@
 #include "pages/LaunchDetailsPage.h"
 #include "pages/LoaderDetailPage.h"
 #include "pages/OnboardingWizard.h"
+#include "pages/PromoSharePage.h"
 #include "components/MigrationWizardDialog.h"
 #include "pages/ResourcesPage.h"
 #include "pages/SettingsPage.h"
@@ -99,6 +100,7 @@
 #include "utils/SettingsManager.h"
 #include "utils/TouchScroll.h"
 #include "utils/VersionDownloader.h"
+#include "utils/horizon/HorizonAndroidApp.h"
 #include "utils/horizon/HorizonInstanceManager.h"
 #include "utils/horizon/HorizonPaths.h"
 #include "utils/horizon/HorizonSession.h"
@@ -581,6 +583,10 @@ void MainWindow::initEssentialPages()
     QWidget *placeholderExternalSchematicDetail = new QWidget(this);
     m_stackedWidget->addWidget(placeholderExternalSchematicDetail);
 
+    // 推荐分享页占位（第三次启动时展示一次；保持 PageIndex 枚举与页面栈索引对齐）
+    QWidget *placeholderPromoShare = new QWidget(this);
+    m_stackedWidget->addWidget(placeholderPromoShare);
+
     // 手机端：把启动时就存在的各页面内容滚动区统一开启手指拖动滚动
     // （懒加载页面在切换到时由页面切换钩子补挂，见 mainwindow.cpp）
     for (int i = 0; i < m_stackedWidget->count(); ++i)
@@ -752,6 +758,9 @@ void MainWindow::ensurePageInitialized(PageIndex pageIndex)
         break;
     case PageIndex::OnboardingPage:
         initOnboardingPage();
+        break;
+    case PageIndex::PromoSharePage:
+        initPromoSharePage();
         break;
     case PageIndex::ForumReportPage:
         initForumReportPage();
@@ -1027,6 +1036,8 @@ void MainWindow::buildForumAccountManagePage()
                 m_pendingSkinEditorAccountType = accountType;
                 onSkinEditorClicked();
             });
+    connect(m_forumAccountPage, &ForumAccountPage::starlingSkinsRequested, this,
+            &MainWindow::showStarlingSkinsPage);
 
     // 皮肤编辑页可能先于论坛账户页创建：这里补建「应用后刷新」的信号连接
     if (m_skinEditorPage)
@@ -1095,6 +1106,25 @@ void MainWindow::buildForumAccountManagePage()
                     if (!accountName.isEmpty())
                         NotificationManager::showSuccess(this,
                                                          tr("已登录微软正版：%1").arg(accountName));
+                });
+
+        // 安卓端 Rust 版：离线 / 微软正版 / Ely.by 都写入内置 Starling 账号
+        connect(m_addAccountPage, &AddAccountPage::starlingAccountAdded, this,
+                [this](const QString &accountName) {
+                    if (m_edition != GameEdition::Rust
+                        || !HorizonAndroidApp::isAndroidRuntime()) {
+                        return;
+                    }
+                    if (m_forumAccountPage && m_accountUiStack) {
+                        m_accountUiStack->setCurrentWidget(m_forumAccountPage);
+                        m_topBar->setAccountManageTitle();
+                        m_forumAccountPage->setRustMode(true);
+                        m_forumAccountPage->refreshAccount();
+                    }
+                    if (!accountName.isEmpty()) {
+                        NotificationManager::showSuccess(this,
+                                                         tr("已添加 Rust 版角色：%1").arg(accountName));
+                    }
                 });
     }
 
@@ -3383,21 +3413,13 @@ void MainWindow::initMorePage()
     m_stackedWidget->insertWidget(static_cast<int>(PageIndex::MorePageIndex), m_morePage);
     delete placeholder;
 
-    connect(m_morePage, &MorePage::libraryRequested, this, [this]() { openMoreFeature(0); });
-    connect(m_morePage, &MorePage::skinStationRequested, this, [this]() { openMoreFeature(1); });
-    connect(m_morePage, &MorePage::seedMapRequested, this, [this]() { openMoreFeature(2); });
-    connect(m_morePage, &MorePage::projectionEditorRequested, this, [this]() { openMoreFeature(3); });
-    connect(m_morePage, &MorePage::transferRequested, this, [this]() { openMoreFeature(4); });
-    connect(m_morePage, &MorePage::multiThreadDownloadRequested, this,
-            [this]() { openMoreFeature(5); });
-    connect(m_morePage, &MorePage::memoryOptimizeRequested, this, [this]() { openMoreFeature(6); });
+    connect(m_morePage, &MorePage::entryRequested, this, &MainWindow::openSidebarEntryById);
     connect(m_morePage, &MorePage::migrationFinished, this, [this](bool openInstances) {
         if (m_instanceSelectPage)
             m_instanceSelectPage->reloadFolders();
         if (openInstances)
             showInstanceSelectPage();
     });
-    connect(m_morePage, &MorePage::onboardingRequested, this, [this]() { openMoreFeature(8); });
 
     // 插件入口卡片：按插件ID + 入口ID 定位后交给插件页执行（url / script）
     connect(m_morePage, &MorePage::pluginEntryRequested, this,
@@ -3599,6 +3621,97 @@ void MainWindow::openMoreFeature(int childIndex)
     }
 }
 
+void MainWindow::openMoreEntryById(const QString &entryId)
+{
+    if (entryId == QLatin1String("more:library")) {
+        showLibraryPage();
+    } else if (entryId == QLatin1String("more:skinStation")) {
+        showSkinStationPage();
+    } else if (entryId == QLatin1String("more:seedMap")) {
+        showSeedMapPage();
+    } else if (entryId == QLatin1String("more:projectionEditor")) {
+        showProjectionEditorPage();
+    } else if (entryId == QLatin1String("more:transfer")) {
+        showLanTransferPage();
+    } else if (entryId == QLatin1String("more:download")) {
+        showMultiThreadDownloadPage();
+    } else if (entryId == QLatin1String("more:memory")) {
+        showMemoryOptimizePage();
+    } else if (entryId == QLatin1String("more:migration")) {
+        openMoreFeature(7);
+    } else if (entryId == QLatin1String("more:onboarding")) {
+        showOnboardingPage(false);
+    } else if (entryId.startsWith(QLatin1String("more:plugin:"))) {
+        const QString rest = entryId.mid(QStringLiteral("more:plugin:").size());
+        const int sep = rest.indexOf(QLatin1Char(':'));
+        if (sep > 0) {
+            const QString pluginId = rest.left(sep);
+            const QString pluginEntryId = rest.mid(sep + 1);
+            const QList<PluginPageEntry> entries =
+                PluginManager::instance()->enabledMoreEntries();
+            for (int i = 0; i < entries.size(); ++i) {
+                if (entries.at(i).pluginId == pluginId && entries.at(i).id == pluginEntryId) {
+                    openPluginMoreEntry(i);
+                    return;
+                }
+            }
+        }
+    } else {
+        // 左栏项被搬到更多页后，卡片仍然走左栏原来的页面
+        openSidebarEntryById(entryId);
+    }
+}
+
+void MainWindow::openSidebarEntryById(const QString &entryId)
+{
+    if (entryId.startsWith(QLatin1String("more:"))) {
+        openMoreEntryById(entryId);
+        return;
+    }
+    if (entryId == QLatin1String("home")) {
+        onParentNavClicked(0);
+    } else if (entryId == QLatin1String("resources")) {
+        onParentNavClicked(1);
+    } else if (entryId == QLatin1String("settings")) {
+        onParentNavClicked(2);
+    } else if (entryId == QLatin1String("ai")) {
+        onParentNavClicked(3);
+    } else if (entryId == QLatin1String("community")) {
+        onParentNavClicked(5);
+    } else if (entryId == QLatin1String("publish")) {
+        onParentNavClicked(PublishNavIndex);
+    } else if (entryId == QLatin1String("more")) {
+        onParentNavClicked(MoreNavIndex);
+    } else if (entryId == QLatin1String("feedback")) {
+        onParentNavClicked(FeedbackNavIndex);
+    }
+}
+
+void MainWindow::selectSidebarForMoreEntry(const QString &entryId)
+{
+    if (!m_sideBar)
+        return;
+
+    const QVector<NavItem> &parents = m_sideBar->parentItems();
+    for (int i = 0; i < parents.size(); ++i) {
+        if (parents.at(i).id == entryId && !parents.at(i).hideInSidebar) {
+            m_sideBar->setSelectedIndex(i);
+            m_sideBar->setExpandButtonVisible(false);
+            if (m_subNavPanel)
+                m_subNavPanel->hidePanel();
+            m_lastSidebarIndex = i;
+            return;
+        }
+    }
+
+    // 没搬到左栏：仍然高亮侧边栏的「更多」
+    m_sideBar->setSelectedIndex(MoreNavIndex);
+    m_sideBar->setExpandButtonVisible(false);
+    if (m_subNavPanel)
+        m_subNavPanel->hidePanel();
+    m_lastSidebarIndex = MoreNavIndex;
+}
+
 // ── 种子地图：输入种子即看群系地形（不依赖已有存档） ──
 
 void MainWindow::initSeedMapPage()
@@ -3620,14 +3733,7 @@ void MainWindow::showSeedMapPage()
     ensurePageInitialized(PageIndex::SeedMapPage);
 
     setSideBarVisible(true);
-    if (m_sideBar)
-    {
-        m_sideBar->setSelectedIndex(MoreNavIndex);
-        m_sideBar->setExpandButtonVisible(false);
-    }
-    if (m_subNavPanel)
-        m_subNavPanel->hidePanel();
-    m_lastSidebarIndex = MoreNavIndex;
+    selectSidebarForMoreEntry(QStringLiteral("more:seedMap"));
 
     m_topBar->setTitle(tr("更多>种子地图"));
     m_topBar->setAccountCardVisible(true);
@@ -3687,14 +3793,7 @@ void MainWindow::openProjectionEditorWithFile(const QString &filePath)
     ensurePageInitialized(PageIndex::ProjectionEditPageIndex);
 
     setSideBarVisible(true);
-    if (m_sideBar)
-    {
-        m_sideBar->setSelectedIndex(MoreNavIndex);
-        m_sideBar->setExpandButtonVisible(false);
-    }
-    if (m_subNavPanel)
-        m_subNavPanel->hidePanel();
-    m_lastSidebarIndex = MoreNavIndex;
+    selectSidebarForMoreEntry(QStringLiteral("more:projectionEditor"));
 
     m_topBar->setTitle(tr("更多>投影编辑器"));
     m_topBar->setAccountCardVisible(true);
@@ -3737,14 +3836,7 @@ void MainWindow::showLanTransferPage()
     ensurePageInitialized(PageIndex::LanTransferPageIndex);
 
     setSideBarVisible(true);
-    if (m_sideBar)
-    {
-        m_sideBar->setSelectedIndex(MoreNavIndex);
-        m_sideBar->setExpandButtonVisible(false);
-    }
-    if (m_subNavPanel)
-        m_subNavPanel->hidePanel();
-    m_lastSidebarIndex = MoreNavIndex;
+    selectSidebarForMoreEntry(QStringLiteral("more:transfer"));
 
     m_topBar->setTitle(tr("更多>文件传输"));
     m_topBar->setAccountCardVisible(true);
@@ -3781,14 +3873,7 @@ void MainWindow::showMemoryOptimizePage()
     ensurePageInitialized(PageIndex::MemoryOptimizePageIndex);
 
     setSideBarVisible(true);
-    if (m_sideBar)
-    {
-        m_sideBar->setSelectedIndex(MoreNavIndex);
-        m_sideBar->setExpandButtonVisible(false);
-    }
-    if (m_subNavPanel)
-        m_subNavPanel->hidePanel();
-    m_lastSidebarIndex = MoreNavIndex;
+    selectSidebarForMoreEntry(QStringLiteral("more:memory"));
 
     m_topBar->setTitle(tr("更多>内存优化"));
     m_topBar->setAccountCardVisible(true);
@@ -3828,14 +3913,7 @@ void MainWindow::showMultiThreadDownloadPage()
     ensurePageInitialized(PageIndex::MultiThreadDownloadPageIndex);
 
     setSideBarVisible(true);
-    if (m_sideBar)
-    {
-        m_sideBar->setSelectedIndex(MoreNavIndex);
-        m_sideBar->setExpandButtonVisible(false);
-    }
-    if (m_subNavPanel)
-        m_subNavPanel->hidePanel();
-    m_lastSidebarIndex = MoreNavIndex;
+    selectSidebarForMoreEntry(QStringLiteral("more:download"));
 
     m_topBar->setTitle(tr("更多>多线程下载"));
     m_topBar->setAccountCardVisible(true);
@@ -4474,4 +4552,57 @@ void MainWindow::onOnboardingRestartRequested()
     hide();
     QProcess::startDetached(QCoreApplication::applicationFilePath(), QStringList());
     QCoreApplication::quit();
+}
+
+/* ============================================================
+ * 推荐分享页（第三次启动方块盒子时展示一次）
+ * ============================================================ */
+void MainWindow::initPromoSharePage()
+{
+    QMutexLocker locker(&m_initMutex);
+    if (m_pageInitialized[PageIndex::PromoSharePage])
+        return;
+
+    QWidget *placeholder = m_stackedWidget->widget(static_cast<int>(PageIndex::PromoSharePage));
+    m_promoSharePage = new PromoSharePage(this);
+    if (placeholder) {
+        m_stackedWidget->removeWidget(placeholder);
+        m_stackedWidget->insertWidget(static_cast<int>(PageIndex::PromoSharePage), m_promoSharePage);
+        delete placeholder;
+    } else {
+        m_stackedWidget->addWidget(m_promoSharePage);
+    }
+
+    connect(m_promoSharePage, &PromoSharePage::finished, this, &MainWindow::onBackToMain);
+    connect(m_promoSharePage, &PromoSharePage::feedbackRequested, this,
+            &MainWindow::onPromoShareFeedbackRequested);
+    m_pageInitialized[PageIndex::PromoSharePage] = true;
+}
+
+void MainWindow::showPromoSharePage()
+{
+    ensurePageInitialized(PageIndex::PromoSharePage);
+    if (!m_promoSharePage)
+        return;
+
+    // 独立整页：隐藏侧边栏，顶栏保留窗口控制与返回主页
+    m_subNavPanel->hidePanel();
+    m_sideBar->clearSelection();
+    setSideBarVisible(false);
+    m_topBar->setTitle(tr("推荐方块盒子"));
+    m_topBar->setAccountSelected(false);
+    m_topBar->setInstanceSelectSelected(false);
+    m_topBar->setInstanceSettingsSelected(false);
+    m_topBar->setAccountCardVisible(false);
+    m_topBar->setWindowControlCardVisible(true);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+    m_pageAnimator->animateToIndex(static_cast<int>(PageIndex::PromoSharePage));
+}
+
+void MainWindow::onPromoShareFeedbackRequested()
+{
+    // 反馈页依赖左侧导航常态：先把侧边栏恢复出来，再切到反馈列表
+    setSideBarVisible(true);
+    showFeedbackPage();
 }

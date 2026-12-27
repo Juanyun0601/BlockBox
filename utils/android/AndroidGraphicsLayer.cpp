@@ -109,6 +109,16 @@ QList<Candidate> candidateSources()
 {
     QList<Candidate> list;
 
+    // 先看安装包内置的一份（APK lib 目录）：它最可靠 —— 游戏类加载器能直接
+    // System.loadLibrary 到；应用数据目录里的 .so 会被匿名命名空间拒绝。
+    const QString bundledFirst = AndroidGraphicsLayer::bundledLibDir();
+    if (!bundledFirst.isEmpty()) {
+        Candidate candidate;
+        candidate.source = AndroidGraphicsLayer::Source::Bundled;
+        candidate.dir = bundledFirst;
+        list.append(candidate);
+    }
+
     RuntimeDependencyManager *deps = RuntimeDependencyManager::instance();
     if (deps) {
         for (const RuntimeDependency &dependency : deps->dependencies()) {
@@ -150,13 +160,6 @@ QList<Candidate> candidateSources()
         }
     }
 
-    const QString bundled = AndroidGraphicsLayer::bundledLibDir();
-    if (!bundled.isEmpty()) {
-        Candidate candidate;
-        candidate.source = AndroidGraphicsLayer::Source::Bundled;
-        candidate.dir = bundled;
-        list.append(candidate);
-    }
     return list;
 }
 
@@ -363,7 +366,7 @@ Layer resolve(const QString &minecraftVersion)
     if (!layer.supported) {
         layer.detail = QStringLiteral("当前平台不需要图形层");
     } else if (layer.dir.isEmpty()) {
-        layer.detail = QStringLiteral("没有找到可用的图形层");
+        layer.detail = QStringLiteral("还没有安装图形层");
     } else {
         layer.detail = QStringLiteral("%1图形层已就绪（%2）")
                            .arg(layer.source == Source::Bundled ? QStringLiteral("内置 ")
@@ -419,8 +422,9 @@ bool prepare(Layer &layer, QString *error)
 
 namespace {
 // Android 10 上「游戏类（URLClassLoader）按绝对路径 dlopen 应用数据目录里的 .so」
-// 会被 linker 的匿名命名空间拒绝；所以只给库的短名（去掉 lib 前缀和 .so 后缀），
-// 让 LWJGL 走 System.loadLibrary，安卓就会去 APK 的 lib/<abi>/ 里找（随包带的）。
+// 会被 linker 的匿名命名空间拒绝；所以优先只给库的短名（去掉 lib 前缀和 .so 后缀），
+// 让 LWJGL 走 System.loadLibrary 去 APK 的 lib/<abi>/ 里找；启动器自己的库
+// （图形层包）不在 APK 里，只能给绝对路径，靠启动前预加载进同一进程数据库来命中。
 QString sonameOf(const QString &path)
 {
 #if defined(Q_OS_ANDROID)
@@ -450,6 +454,9 @@ QStringList vmOptions(const Layer &layer)
         options << QStringLiteral("-Dorg.lwjgl.opengl.libname=%1").arg(sonameOf(layer.glLib));
     if (!layer.openalLib.isEmpty())
         options << QStringLiteral("-Dorg.lwjgl.openal.libname=%1").arg(sonameOf(layer.openalLib));
+    // SDL3 也走短名 → System.loadLibrary：图形层不在 APK lib 目录时按绝对路径 dlopen
+    // 会被匿名命名空间拒绝（之前一直踩的坑）
+    options << QStringLiteral("-Dorg.lwjgl.sdl.libname=SDL3");
     return options;
 }
 
@@ -488,7 +495,7 @@ QString statusText(const Layer &layer)
     if (!layer.supported)
         return QStringLiteral("当前平台不需要图形层。");
     if (layer.dir.isEmpty())
-        return QStringLiteral("没有找到图形层：请重新安装方块盒子，或到设置里下载图形层。");
+        return QStringLiteral("没有找到图形层：请到「设置 → 图形层」下载安装。");
     if (layer.detail.isEmpty())
         return layer.ready ? QStringLiteral("图形层已就绪。") : QStringLiteral("图形层不完整。");
     return layer.detail;
@@ -658,5 +665,6 @@ bool injectChar(uint codepoint)
 #endif  // Q_OS_ANDROID
 
 } // namespace AndroidGraphicsLayer
+
 
 

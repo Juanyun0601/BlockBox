@@ -127,19 +127,20 @@ bool CardHoverReveal::eventFilter(QObject *watched, QEvent *event)
             });
             break;
         case QEvent::Show:
-            // 卡片第一次显示（或重新显示）时，按钮可能刚被创建好；
-            // 先全部收起，等布局真正落定后再看光标是否落在卡片上，避免闪一下。
-            collectActions();
+            // 重新显示时先把按钮收起；只有光标本来就停在这张卡片上才需要延迟复核，
+            // 其它卡片不排定时器（以前每张卡片显示都排一个，列表越长越拖）。
             m_hovered = false;
             applyVisibility();
-            QTimer::singleShot(0, this, [this]() {
-                if (!m_card || !m_card->isVisible() || m_hovered)
-                    return;
-                if (cursorInsideCard()) {
-                    m_hovered = true;
-                    applyVisibility();
-                }
-            });
+            if (cursorInsideCard()) {
+                QTimer::singleShot(0, this, [this]() {
+                    if (!m_card || !m_card->isVisible() || m_hovered)
+                        return;
+                    if (cursorInsideCard()) {
+                        m_hovered = true;
+                        applyVisibility();
+                    }
+                });
+            }
             break;
         case QEvent::ChildAdded:
             // 骨架卡片在 attach 之后才加动作按钮，稍后再收一次；

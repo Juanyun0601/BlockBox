@@ -161,7 +161,7 @@ protected:
     bool hasGraphicsStep() const { return m_graphicsPage != nullptr; }
     /** 重新检测图形层，刷新引导页上的状态 / 按钮文字 */
     void refreshOnboardingGraphics();
-    /** 「安装 / 准备图形层」按钮：能下载就下载，不能就地把内置图形层加载校验一遍 */
+    /** 「安装 / 准备图形层」按钮：能下载就下载，不能就地把现有图形层加载校验一遍 */
     void installOnboardingGraphics();
     /** 「引导方式」所在的逻辑步骤（繁體中文多一步下载源时整体后移一位） */
     int guideStep() const;
@@ -284,6 +284,8 @@ protected:
     QComboBox *m_obGfxRendererCombo = nullptr; ///< 渲染层选择（自动 / GL4ES / MobileGlues）
     QPushButton *m_obGfxPrimaryBtn = nullptr;  ///< 安装 / 准备图形层
     bool m_obGfxBusy = false;                ///< 正在安装或检测
+    bool m_obGfxAutoInstall = false;         ///< 清单查完后自动开始安装图形层
+    QString m_obGfxNotice;                   ///< 图形层检查 / 安装失败时要保留的提示
 
     // Step6 文件夹
     QWidget *m_folderListWidget = nullptr;    QWidget *m_addFolderPanel = nullptr;

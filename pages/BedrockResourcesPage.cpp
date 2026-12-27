@@ -541,7 +541,10 @@ void BedrockResourcesPage::applyFilterAndSearch()
 void BedrockResourcesPage::clearCards()
 {
     for (QWidget *w : m_cardWidgets)
+    {
+        w->hide();
         w->deleteLater();
+    }
     m_cardWidgets.clear();
     m_selectedIndices.clear();
     // 选择被整体清空，全选状态与按钮文案一并复位

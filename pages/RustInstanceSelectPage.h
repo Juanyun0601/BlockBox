@@ -60,6 +60,8 @@ public slots:
 
 signals:
     void launchRequested(const QString &instanceId);
+    /** 安卓端：新建 / 删除了内置引擎的配置，顶栏和 Rust 页需要刷新 */
+    void profileChanged();
     void manageBuildsRequested();
     void healthCheckRequested(const QString &instanceId);
     /** 打开该实例的实例设置（与 Java 版实例设置同一套界面） */
@@ -123,6 +125,8 @@ private:
     void renameInstance(const QString &id);
     void deleteInstance(const QString &id);
     void openInstanceFolder(const QString &id);
+    /** 安卓端：把某个内置引擎配置设为当前配置（不启动游戏） */
+    void setActiveProfile(const QString &id);
     void duplicateInstance(const QString &id);
     void backupInstance(const QString &id);
     void requestUpgrade(const QString &id);

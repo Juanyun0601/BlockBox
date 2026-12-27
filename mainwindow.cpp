@@ -54,6 +54,7 @@
 #include "components/EditionSwitchDialog.h"
 #include "components/NotificationManager.h"
 #include "components/SideBar.h"
+#include "components/InterfaceEditBar.h"
 #include "components/SubNavPanel.h"
 #include "components/TaskBar.h"
 #include "components/InstanceAssistantWindow.h"
@@ -67,6 +68,7 @@
 #include "components/LobbyJoinPrepDialog.h"
 #include "components/ResourceSyncListWindow.h"
 #include "utils/ResourceVersionSyncer.h"
+#include "utils/UiLayoutStore.h"
 #include "utils/Schematic/SchematicDownloadTarget.h"
 #include "utils/mcp/McpServer.h"
 #include "utils/browserbridge/BrowserBridgeServer.h"
@@ -95,6 +97,7 @@
 #include "pages/RustInstanceSelectPage.h"
 #include "pages/RustInstanceWorkspacePage.h"
 #include "pages/RustResourcesPage.h"
+#include "pages/settings/StarlingSkinsPage.h"
 #include "utils/horizon/HorizonAndroidApp.h"
 #include "components/AppInputDialog.h"
 #include "utils/AndroidBridge.h"
@@ -119,6 +122,7 @@
 #include "pages/BedrockVersionDetailPage.h"
 #include "pages/BedrockInstanceSelectPage.h"
 #include "components/BedrockInstanceAssistantWindow.h"
+#include "components/RustInstanceAssistantWindow.h"
 #include "utils/BedrockLauncher.h"
 #include "utils/bedrock/BedrockInstanceManager.h"
 #include "pages/settings/BedrockInstanceSettingsPage.h"
@@ -166,6 +170,17 @@
 #include "utils/UpdateChecker.h"
 #include "utils/trust/BuildChannel.h"
 #include "utils/Terracotta/TerracottaClient.h"
+#include "utils/MobileControlSettings.h"
+
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 
 #include <QPainter>
 #include <QCloseEvent>
@@ -894,6 +909,16 @@ MainWindow::~MainWindow()
     m_overlayAssistantWindow = nullptr;
     delete m_bedrockInstanceAssistantWindow;
     m_bedrockInstanceAssistantWindow = nullptr;
+    delete m_rustInstanceAssistantWindow;
+    m_rustInstanceAssistantWindow = nullptr;
+
+    // Windows 的屏幕触屏控件是独立的顶层悬浮窗（没有父对象），退出时手动释放；
+    // 手机 / 鸿蒙的悬浮层是主窗口子控件，交给 Qt 随父窗口一起销毁。
+    if (m_touchControlOverlay && !m_touchControlOverlay->parent()) {
+        m_touchControlOverlay->hide();
+        delete m_touchControlOverlay;
+        m_touchControlOverlay = nullptr;
+    }
     delete ui;
 }
 
@@ -951,7 +976,6 @@ void MainWindow::initUI()
 
     // Create sidebar
     m_sideBar = new SideBar(this);
-    m_sideBar->setFixedWidth(76);
     contentLayout->addWidget(m_sideBar);
 
     // 应用内更新：下载开始后侧边栏底部出现圆形进度按钮（完成变绿，点击重启安装）
@@ -962,14 +986,22 @@ void MainWindow::initUI()
     m_subNavPanel = new SubNavPanel(contentArea);
     m_subNavPanel->setSideBar(m_sideBar);
     m_subNavPanel->setVisible(false);
+    connect(m_sideBar, &SideBar::sidebarWidthChanged, this, [this](int) {
+        if (m_subNavPanel)
+            m_subNavPanel->updateFloatGeometry();
+    });
     contentArea->installEventFilter(this);
     m_mainContentArea = contentArea;
 
-    // Vertical separator between sidebar and content area
+    // Vertical separator between sidebar and content area：加宽命中区，支持左右拖拽调宽
     m_sideSeparator = new QFrame();
     m_sideSeparator->setObjectName("sideSeparator");
-    m_sideSeparator->setFrameShape(QFrame::VLine);
+    m_sideSeparator->setFrameShape(QFrame::NoFrame);
     m_sideSeparator->setFrameShadow(QFrame::Plain);
+    m_sideSeparator->setFixedWidth(5);
+    m_sideSeparator->setCursor(Qt::SplitHCursor);
+    m_sideSeparator->setToolTip(tr("拖动调整左栏宽度"));
+    m_sideSeparator->installEventFilter(this);
     contentLayout->addWidget(m_sideSeparator);
 
     // Create a wrapper to center the stacked widget with a max width
@@ -1036,9 +1068,20 @@ void MainWindow::initUI()
     m_taskBar = new TaskBar(contentArea);
     m_taskBar->updateFloatGeometry();
 
-#ifdef Q_OS_ANDROID
-    // 安卓版：游戏内触屏键位悬浮层（布局取「操作设置」保存的触屏布局）
+    // 界面编辑悬浮条：只有进入编辑模式后才显示，平时不占位置
+    m_uiEditBar = new InterfaceEditBar(contentArea);
+    m_uiEditBar->hide();
+
+#if defined(Q_OS_ANDROID) || defined(HARMONY_OS) || defined(Q_OS_WIN)
+    // 游戏内触屏键位悬浮层（布局取「操作设置」保存的触屏布局）：
+    // 手机 / 鸿蒙电脑铺在主窗口里；Windows 的游戏是独立窗口，
+    // 做成不抢焦点的独立悬浮窗，由带定时器的 updateDesktopTouchOverlay 跟着游戏窗口。
+#if defined(Q_OS_WIN)
+    m_touchControlOverlay = new TouchControlOverlay(nullptr);
+    m_touchControlOverlay->setFloatingOverlay(true);
+#else
     m_touchControlOverlay = new TouchControlOverlay(this);
+#endif
     m_touchControlOverlay->hide();
     connect(m_touchControlOverlay, &TouchControlOverlay::moveVectorChanged, this,
             [this](qreal x, qreal y) { onTouchControlInput(QStringLiteral("move"), x, y, true); });
@@ -1050,15 +1093,19 @@ void MainWindow::initUI()
             [this](const QString &action) { onTouchControlInput(action, 0, 0, false); });
     connect(m_touchControlOverlay, &TouchControlOverlay::keysPressed, this,
             [this](const QStringList &keys) {
-                if (m_gameLauncher)
-                    m_gameLauncher->sendTouchInputKeys(keys, true);
+                GameLauncher *target = m_touchInputSession ? m_touchInputSession : m_gameLauncher;
+                if (target)
+                    target->sendTouchInputKeys(keys, true);
             });
     connect(m_touchControlOverlay, &TouchControlOverlay::keysReleased, this,
             [this](const QStringList &keys) {
-                if (m_gameLauncher)
-                    m_gameLauncher->sendTouchInputKeys(keys, false);
+                GameLauncher *target = m_touchInputSession ? m_touchInputSession : m_gameLauncher;
+                if (target)
+                    target->sendTouchInputKeys(keys, false);
             });
+#endif
 
+#ifdef Q_OS_ANDROID
     // 安卓版：游戏内悬浮的方块盒子图标，点击弹出/收起实例助手侧栏；
     // 图标 showEvent 里会自动 raise，盖在键位悬浮层之上
     m_gameFloatingIcon = new GameFloatingIcon(this);
@@ -1069,6 +1116,15 @@ void MainWindow::initUI()
     m_gameFloatingIcon->hide();
     connect(m_gameFloatingIcon, &GameFloatingIcon::assistantToggleRequested,
             this, &MainWindow::toggleGameAssistantOverlay);
+#endif
+
+#if defined(Q_OS_WIN) || defined(HARMONY_OS)
+    // 电脑端：轮询游戏窗口 / 运行状态，按「电脑触屏控件」开关显示或收起悬浮按键
+    m_desktopTouchOverlayTimer = new QTimer(this);
+    m_desktopTouchOverlayTimer->setInterval(120);
+    connect(m_desktopTouchOverlayTimer, &QTimer::timeout, this, [this]() {
+        updateDesktopTouchOverlay();
+    });
 #endif
 
     // Set central widget
@@ -1102,6 +1158,11 @@ void MainWindow::initUI()
     // 收藏夹分组变化时刷新侧边栏
     connect(FavoritesManager::instance(), &FavoritesManager::foldersChanged,
             this, &MainWindow::onFavoritesChanged);
+
+    // 界面编辑模式：锁住会触发正常交互的页面，只留首页/更多页的选中与拖拽
+    connect(UiLayoutStore::instance(), &UiLayoutStore::editModeChanged,
+            this, &MainWindow::applyEditModeLock);
+    applyEditModeLock(UiLayoutStore::instance()->isEditMode());
 
     // 结束测量UI初始化时间
     PerformanceMonitor::instance()->endMeasurement("界面初始化");
@@ -1162,6 +1223,7 @@ QString pageDiagnosticKey(PageIndex index)
     case PageIndex::PublishPlatformPage: return QStringLiteral("publish_platform");
     case PageIndex::PublishBoardPage: return QStringLiteral("publish_board");
     case PageIndex::OnboardingPage: return QStringLiteral("onboarding");
+    case PageIndex::PromoSharePage: return QStringLiteral("promo_share");
     case PageIndex::ForumReportPage: return QStringLiteral("forum_report");
     case PageIndex::ForumSchematicListPage: return QStringLiteral("forum_schematics");
     case PageIndex::GameLaunchPage: return QStringLiteral("game_launch");
@@ -1387,9 +1449,24 @@ void MainWindow::openInterfaceSettings()
 
 void MainWindow::onParentNavClicked(int parentIndex)
 {
+    // 界面编辑里从「更多」搬到左栏的入口：逻辑索引在主窗口靠后，按稳定 id 路由
+    if (m_sideBar)
+    {
+        const QVector<NavItem> &parents = m_sideBar->parentItems();
+        if (parentIndex >= 0 && parentIndex < parents.size()
+            && parents.at(parentIndex).id.startsWith(QLatin1String("more:")))
+        {
+            openSidebarEntryById(parents.at(parentIndex).id);
+            return;
+        }
+    }
+
     // Rust 版：首页与资源走 Rust 自己的数据，设置、社区这些启动器级页面保持原样。
     if (m_edition == GameEdition::Rust) {
         if (parentIndex == 0) {
+            // 从搜索 / 新闻 / AI 助手等整页回首页时，左栏可能被那些页面收起来了；
+            // 和 Java 版一样，回首页一定把左栏放回来
+            setSideBarVisible(true);
             // 首页与 Java 版一致：同一套首页，只把实例卡片与快捷入口换成 Rust 版
             m_subNavPanel->hidePanel();
             m_sideBar->setSelectedIndex(0);
@@ -1506,7 +1583,9 @@ void MainWindow::onChildNavClicked(int parentIndex, int childIndex)
             // 与侧边栏顺序一致：0 安装新实例 / 1 下载整合包 / 2 导入整合包 /
             // 3 模组 / 4 资源包 / 5 光影包 / 6 数据包
             const QStringList titles = {
-                tr("资源>安装新实例"), tr("资源>下载整合包"), tr("资源>导入整合包"),
+                HorizonAndroidApp::isAndroidRuntime() ? tr("资源>版本与资源")
+                                                      : tr("资源>安装新实例"),
+                tr("资源>下载整合包"), tr("资源>导入整合包"),
                 tr("资源>模组"), tr("资源>资源包"), tr("资源>光影包"), tr("资源>数据包")
             };
             if (childIndex >= 0 && childIndex < titles.size())
@@ -1531,7 +1610,8 @@ void MainWindow::onChildNavClicked(int parentIndex, int childIndex)
                 restoreSideBarWithSubNav(1, 0);
                 showRustEditionPage();
                 m_rustEditionPage->showSection(RustEditionPage::Section::Builds);
-                m_topBar->setTitle(tr("资源>安装新实例"));
+                m_topBar->setTitle(HorizonAndroidApp::isAndroidRuntime()
+                                       ? tr("资源>版本与资源") : tr("资源>安装新实例"));
                 m_topBar->setBackButtonVisible(false);
                 return;
             }
@@ -2021,10 +2101,14 @@ void MainWindow::onInstanceSelectClicked()
 
 void MainWindow::openInstanceAssistant()
 {
-    // Rust 版：实例助手 = 控制台的日志与诊断分区（体检、日志、崩溃报告都在那儿）
+    // Rust 版：桌面端打开 Rust 实例助手窗口；安卓端实例归内置启动器管，仍进控制台日志分区
     if (m_edition == GameEdition::Rust) {
-        showRustInstanceConsole(HorizonInstanceManager::instance()->activeInstanceId(),
-                                static_cast<int>(RustEditionPage::Section::Logs));
+        if (HorizonAndroidApp::isAndroidRuntime()) {
+            showRustInstanceConsole(HorizonInstanceManager::instance()->activeInstanceId(),
+                                    static_cast<int>(RustEditionPage::Section::Logs));
+            return;
+        }
+        openRustInstanceAssistantFor(HorizonInstanceManager::instance()->activeInstanceId());
         return;
     }
 
@@ -2136,6 +2220,77 @@ void MainWindow::openInstanceAssistantFor(const QString &instancePath)
     window->activateWindow();
 }
 
+void MainWindow::openRustInstanceAssistantFor(const QString &instanceId)
+{
+    HorizonInstanceManager *manager = HorizonInstanceManager::instance();
+    QString target = instanceId;
+    if (target.isEmpty())
+        target = manager->activeInstanceId();
+    if (target.isEmpty() || !manager->contains(target))
+        target = manager->mostRecent().id;
+    if (target.isEmpty()) {
+        NotificationManager::showInfo(
+            this, tr("还没有 Rust 版实例，请先在「资源 > 安装新实例」里新建一个。"));
+        showRustInstanceSelectPage();
+        return;
+    }
+
+    manager->setActiveInstanceId(target);
+
+    if (!m_rustInstanceAssistantWindow) {
+        m_rustInstanceAssistantWindow = new RustInstanceAssistantWindow(this);
+        connect(m_rustInstanceAssistantWindow, &RustInstanceAssistantWindow::launchRequested,
+                this, [this](const QString &id) { launchRustInstance(id); });
+        connect(m_rustInstanceAssistantWindow,
+                &RustInstanceAssistantWindow::healthCheckRequested, this,
+                [this](const QString &id) {
+                    ensureRustEditionPage();
+                    if (m_rustEditionPage)
+                        m_rustEditionPage->runHealthCheck(id);
+                });
+        connect(m_rustInstanceAssistantWindow, &RustInstanceAssistantWindow::upgradeRequested,
+                this, [this](const QString &id) {
+                    ensureRustEditionPage();
+                    if (m_rustEditionPage)
+                        m_rustEditionPage->upgradeInstance(id);
+                });
+        connect(m_rustInstanceAssistantWindow, &RustInstanceAssistantWindow::rollbackRequested,
+                this, [this](const QString &id) {
+                    ensureRustEditionPage();
+                    if (m_rustEditionPage)
+                        m_rustEditionPage->rollbackInstance(id);
+                });
+        connect(m_rustInstanceAssistantWindow, &RustInstanceAssistantWindow::prepareRequested,
+                this, [this](const QString &id) {
+                    ensureRustEditionPage();
+                    if (m_rustEditionPage)
+                        m_rustEditionPage->prepareInstance(id);
+                });
+        connect(m_rustInstanceAssistantWindow,
+                &RustInstanceAssistantWindow::manageBuildsRequested, this,
+                [this](const QString &id) {
+                    showRustInstanceConsole(id,
+                                            static_cast<int>(RustEditionPage::Section::Builds));
+                });
+        connect(m_rustInstanceAssistantWindow, &RustInstanceAssistantWindow::accountRequested,
+                this, &MainWindow::showRustAccountPage);
+        connect(m_rustInstanceAssistantWindow, &RustInstanceAssistantWindow::instanceRemoved,
+                this, [this](const QString &) {
+                    if (m_rustInstanceAssistantWindow)
+                        m_rustInstanceAssistantWindow->close();
+                    showRustInstanceSelectPage();
+                });
+        connect(m_rustInstanceAssistantWindow,
+                &RustInstanceAssistantWindow::browseResourcesRequested, this,
+                [this](int category) { showRustResourcesPage(category); });
+    }
+
+    m_rustInstanceAssistantWindow->setInstanceId(target);
+    m_rustInstanceAssistantWindow->show();
+    m_rustInstanceAssistantWindow->raise();
+    m_rustInstanceAssistantWindow->activateWindow();
+}
+
 void MainWindow::syncInstanceManagePageContext()
 {
     if (!m_instanceManagePage)
@@ -2163,7 +2318,7 @@ void MainWindow::onInstanceSettingsClicked()
             NotificationManager::showInfo(
                 this,
                 HorizonAndroidApp::isAndroidRuntime()
-                    ? tr("手机版的实例由 Starling 自己管理；先到「资源 → 安装新实例」安装手机版 Rust 版。")
+                    ? tr("Rust 版的实例由内置启动器自己管理；先到「资源 → 安装新实例」打开 Rust 版。")
                     : tr("还没有 Rust 版实例，先在「实例管理」里新建一个。"));
             showRustInstanceSelectPage();
             return;
@@ -2516,6 +2671,30 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         m_backgroundWidget->setGeometry(m_backgroundWidget->parentWidget()->rect());
     }
 
+    // 左栏与中间的分界线：按住左右拖动，调左栏宽度
+    if (watched == m_sideSeparator && m_sideSeparator) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton && m_sideBar) {
+                m_sideResizeActive = true;
+                m_sideResizeStartGlobalX = mouse->globalPosition().toPoint().x();
+                m_sideResizeStartWidth = m_sideBar->sidebarWidth();
+                m_sideSeparator->grabMouse();
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseMove && m_sideResizeActive) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            const int dx = mouse->globalPosition().toPoint().x() - m_sideResizeStartGlobalX;
+            if (m_sideBar)
+                m_sideBar->setSidebarWidth(m_sideResizeStartWidth + dx);
+            return true;
+        } else if (event->type() == QEvent::MouseButtonRelease && m_sideResizeActive) {
+            m_sideResizeActive = false;
+            m_sideSeparator->releaseMouse();
+            return true;
+        }
+    }
+
     // 主内容区尺寸变化时，同步悬浮子导航气泡与底部任务栏的位置
     if (watched == m_mainContentArea && event->type() == QEvent::Resize) {
         if (m_subNavPanel && m_subNavPanel->isVisible()) {
@@ -2523,6 +2702,9 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         }
         if (m_taskBar && m_taskBar->isVisible()) {
             m_taskBar->updateFloatGeometry();
+        }
+        if (m_uiEditBar && m_uiEditBar->isVisible()) {
+            m_uiEditBar->updateFloatGeometry();
         }
     }
 
@@ -3418,13 +3600,203 @@ void MainWindow::toggleGameAssistantOverlay()
 }
 #endif
 
+bool MainWindow::shouldShowTouchControls() const
+{
+#if defined(Q_OS_ANDROID)
+    return true;
+#elif defined(HARMONY_OS)
+    // 鸿蒙手机维持原样；鸿蒙电脑（2in1）按「电脑触屏控件」开关决定
+    return !Platform::isMobile() && MobileControlSettings::desktopTouchControls();
+#elif defined(Q_OS_WIN)
+    return MobileControlSettings::desktopTouchControls();
+#else
+    return false;
+#endif
+}
+
 void MainWindow::onTouchControlInput(const QString &action, qreal x, qreal y, bool pressed)
 {
-    // 游戏内触屏键位 → 游戏输入桥：统一走 GameLauncher 写进游戏进程 stdin，
-    // 没开游戏时 GameLauncher 内部直接忽略，无需在这里判状态
-    if (m_gameLauncher)
-        m_gameLauncher->sendTouchInput(action, x, y, pressed);
+    // 游戏内触屏键位 → 游戏输入桥：统一走 GameLauncher 写进游戏进程 stdin
+    // （鸿蒙走注入、安卓走图形层），没开游戏时内部直接忽略。
+    // 桌面多开时输入跟着前台游戏窗口所属的会话走。
+    GameLauncher *target = m_touchInputSession ? m_touchInputSession : m_gameLauncher;
+    if (target)
+        target->sendTouchInput(action, x, y, pressed);
 }
+
+#if defined(Q_OS_WIN) || defined(HARMONY_OS)
+void MainWindow::startDesktopTouchOverlay()
+{
+    // 只有电脑端（非手机形态）才用桌面悬浮定时器
+    if (Platform::isMobile() || !Platform::supportsDesktopTouchControls())
+        return;
+    if (!m_desktopTouchOverlayTimer) {
+        m_desktopTouchOverlayTimer = new QTimer(this);
+        m_desktopTouchOverlayTimer->setInterval(120);
+        connect(m_desktopTouchOverlayTimer, &QTimer::timeout, this, [this]() {
+            updateDesktopTouchOverlay();
+        });
+    }
+    if (!m_desktopTouchOverlayTimer->isActive())
+        m_desktopTouchOverlayTimer->start();
+    updateDesktopTouchOverlay();
+}
+
+void MainWindow::stopDesktopTouchOverlay()
+{
+    if (m_desktopTouchOverlayTimer)
+        m_desktopTouchOverlayTimer->stop();
+    if (m_touchControlOverlay)
+        m_touchControlOverlay->hide(); // 隐藏时会把按住的按钮 / 摇杆松开
+    if (m_touchInputSession)
+        m_touchInputSession->setTouchControlsActive(false);
+    m_touchInputSession = nullptr;
+}
+
+void MainWindow::updateDesktopTouchOverlay()
+{
+    if (!m_touchControlOverlay)
+        return;
+    if (Platform::isMobile() || !shouldShowTouchControls()) {
+        if (m_touchControlOverlay->isVisible())
+            m_touchControlOverlay->hide();
+        if (m_touchInputSession)
+            m_touchInputSession->setTouchControlsActive(false);
+        m_touchInputSession = nullptr;
+        return;
+    }
+    if (!GameLauncher::anySessionBusy()) {
+        stopDesktopTouchOverlay();
+        return;
+    }
+
+#ifdef Q_OS_WIN
+    // Windows：游戏在独立进程的窗口里，悬浮层要跟着前台游戏窗口的位置和大小走
+    HWND foreground = GetForegroundWindow();
+    if (foreground) {
+        foreground = GetAncestor(foreground, GA_ROOT);
+        // 悬浮层不抢焦点；万一焦点落在悬浮层自己身上，仍按上一个游戏窗口算
+        if (foreground == reinterpret_cast<HWND>(m_touchControlOverlay->winId())
+            && m_touchInputSession && m_touchInputSession->isGameRunning()) {
+            foreground = reinterpret_cast<HWND>(m_touchInputSession->gameWindowId());
+        }
+    }
+
+    GameLauncher *target = nullptr;
+    HWND targetWindow = nullptr;
+    const auto checkSession = [&](GameLauncher *session) {
+        if (!session || targetWindow)
+            return;
+        const HWND gameWindow = reinterpret_cast<HWND>(session->gameWindowId());
+        if (gameWindow && gameWindow == foreground) {
+            target = session;
+            targetWindow = gameWindow;
+        }
+    };
+    for (GameLauncher *session : m_launchSessions)
+        checkSession(session);
+    checkSession(m_gameLauncher);
+
+    if (!targetWindow) {
+        // 前台不是游戏（切回方块盒子 / 桌面）：收起悬浮层，保留按状态在隐藏时已松开
+        if (m_touchControlOverlay->isVisible())
+            m_touchControlOverlay->hide();
+        m_touchInputSession = nullptr;
+        return;
+    }
+
+    if (m_touchInputSession && m_touchInputSession != target)
+        m_touchControlOverlay->releaseAllInput();
+    m_touchInputSession = target;
+
+    RECT client{};
+    if (!GetClientRect(targetWindow, &client)) {
+        m_touchControlOverlay->hide();
+        m_touchInputSession = nullptr;
+        return;
+    }
+    POINT topLeft{0, 0};
+    POINT bottomRight{client.right, client.bottom};
+    ClientToScreen(targetWindow, &topLeft);
+    ClientToScreen(targetWindow, &bottomRight);
+    const int width = bottomRight.x - topLeft.x;
+    const int height = bottomRight.y - topLeft.y;
+    if (width <= 0 || height <= 0) {
+        m_touchControlOverlay->hide();
+        m_touchInputSession = nullptr;
+        return;
+    }
+
+    const bool wasVisible = m_touchControlOverlay->isVisible();
+    if (!wasVisible) {
+        // 先建好原生窗口并加上「不抢焦点 / 不进任务栏」样式，再显示，
+        // 避免第一帧把游戏窗口的键盘焦点抢走
+        if (HWND overlayWindow = reinterpret_cast<HWND>(m_touchControlOverlay->winId())) {
+            LONG_PTR style = GetWindowLongPtr(overlayWindow, GWL_EXSTYLE);
+            style |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            SetWindowLongPtr(overlayWindow, GWL_EXSTYLE, style);
+        }
+        m_touchControlOverlay->show();
+        if (HWND overlayWindow = reinterpret_cast<HWND>(m_touchControlOverlay->winId())) {
+            LONG_PTR style = GetWindowLongPtr(overlayWindow, GWL_EXSTYLE);
+            style |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+            SetWindowLongPtr(overlayWindow, GWL_EXSTYLE, style);
+        }
+    }
+    const quintptr targetWindowId = reinterpret_cast<quintptr>(targetWindow);
+    const bool geometryChanged = !wasVisible
+        || m_desktopOverlayWindow != targetWindowId
+        || m_desktopOverlayX != topLeft.x || m_desktopOverlayY != topLeft.y
+        || m_desktopOverlayWidth != width || m_desktopOverlayHeight != height;
+    if (geometryChanged) {
+        if (HWND overlayWindow = reinterpret_cast<HWND>(m_touchControlOverlay->winId())) {
+            // 用原生像素设置位置：多屏 / 不同缩放比例下也不需要自己做坐标换算
+            SetWindowPos(overlayWindow, HWND_TOPMOST,
+                         topLeft.x, topLeft.y, width, height,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        m_desktopOverlayWindow = targetWindowId;
+        m_desktopOverlayX = topLeft.x;
+        m_desktopOverlayY = topLeft.y;
+        m_desktopOverlayWidth = width;
+        m_desktopOverlayHeight = height;
+    }
+#else
+    // 鸿蒙电脑：游戏画在启动器自己的窗口上，悬浮层作为子控件铺满主窗口
+    GameLauncher *target = nullptr;
+    if (m_launchSessions.contains(m_focusedLaunchSession))
+        target = m_launchSessions.value(m_focusedLaunchSession);
+    if (!target || !target->isGameRunning()) {
+        target = nullptr;
+        for (GameLauncher *session : m_launchSessions) {
+            if (session && session->isGameRunning()) {
+                target = session;
+                break;
+            }
+        }
+        if (!target && m_gameLauncher && m_gameLauncher->isGameRunning())
+            target = m_gameLauncher;
+    }
+    if (!target) {
+        if (m_touchControlOverlay->isVisible())
+            m_touchControlOverlay->hide();
+        if (m_touchInputSession)
+            m_touchInputSession->setTouchControlsActive(false);
+        m_touchInputSession = nullptr;
+        return;
+    }
+    if (m_touchInputSession && m_touchInputSession != target) {
+        m_touchControlOverlay->releaseAllInput();
+        m_touchInputSession->setTouchControlsActive(false);
+    }
+    m_touchInputSession = target;
+    // 悬浮按键铺开后，原始触屏 / 鼠标不再直接转发给游戏，避免点按键时游戏也响应一次
+    target->setTouchControlsActive(true);
+    if (!m_touchControlOverlay->isVisible())
+        m_touchControlOverlay->show();
+#endif
+}
+#endif
 
 void MainWindow::onSessionGameStarted(const QString &instancePath)
 {
@@ -3469,15 +3841,25 @@ void MainWindow::onSessionGameStarted(const QString &instancePath)
             (state && state->lobbyRoomId > 0) ? state->lobbyRoomId : m_lobbyPlayRoomId);
         m_playtimeSessionPath = instancePath;
     }
+#if defined(Q_OS_WIN) || defined(HARMONY_OS)
+    // 电脑端：按「电脑触屏控件」开关显示（Windows 的游戏窗口另有定时器跟随）
+    if (!Platform::isMobile()) {
+        startDesktopTouchOverlay();
+    }
+#endif
 #ifdef Q_OS_ANDROID
     Q_UNUSED(secondarySession);
-    // 游戏启动成功：先铺触屏键位悬浮层（读「操作设置」布局），再亮出
+    // 安卓：游戏启动成功先铺触屏键位悬浮层（读「操作设置」布局），再亮出
     // 方块盒子悬浮图标（showEvent 自动 raise，保持在键位层之上）
+    // 安卓：in-process 模式下 Qt 和游戏共用进程里的 EGL 上下文，游戏跑起来后再让
+    // Qt 重绘会触发 QOpenGLContext::makeCurrent 的 qFatal。起游戏后先停掉 Qt 的
+    // 界面刷新（键位浮层/悬浮球也先不显示），退出游戏再恢复。
+    setUpdatesEnabled(false);
     if (m_touchControlOverlay) {
-        m_touchControlOverlay->show();
+        m_touchControlOverlay->hide();
     }
     if (m_gameFloatingIcon) {
-        m_gameFloatingIcon->show();
+        m_gameFloatingIcon->hide();
     }
     // 整页启动界面同步为运行状态（随后 onBackToMain 切回主页，启动页随之消失，
     // 游戏画面 + 键位 + 悬浮图标成为用户看到的内容）
@@ -3538,10 +3920,28 @@ void MainWindow::onSessionGameStopped(const QString &instancePath, int exitCode)
         }
     }
 
+    if (session)
+        session->setTouchControlsActive(false);
+#if defined(Q_OS_WIN) || defined(HARMONY_OS)
+    if (m_touchControlOverlay && !Platform::isMobile()) {
+        // 退出的正好是悬浮层当前的输入目标：先收起，避免之后按到已结束的会话；
+        // 电脑端多开时还有别的游戏在跑就交给定时器继续跟随前台游戏窗口，
+        // 全部退出了再停掉定时器
+        if (m_touchInputSession == session) {
+            m_touchControlOverlay->hide();
+            m_touchInputSession = nullptr;
+        }
+        if (!GameLauncher::anySessionBusy())
+            stopDesktopTouchOverlay();
+    }
+#endif
 #ifdef Q_OS_ANDROID
-    // 游戏退出：隐藏游戏内触屏键位、悬浮图标与实例助手侧栏
+    // 安卓：游戏退出，隐藏触屏键位、悬浮图标与实例助手侧栏，并恢复 Qt 界面刷新
+    setUpdatesEnabled(true);
     if (m_touchControlOverlay) {
         m_touchControlOverlay->hide();
+        if (m_touchInputSession == session)
+            m_touchInputSession = nullptr;
     }
     if (m_gameFloatingIcon) {
         m_gameFloatingIcon->hide();
@@ -3626,10 +4026,25 @@ void MainWindow::onSessionGameCrashed(const QString &instancePath, const QString
             stopLobbyPlayReport();
     }
 
+    if (session)
+        session->setTouchControlsActive(false);
+#if defined(Q_OS_WIN) || defined(HARMONY_OS)
+    if (m_touchControlOverlay && !Platform::isMobile()) {
+        if (m_touchInputSession == session) {
+            m_touchControlOverlay->hide();
+            m_touchInputSession = nullptr;
+        }
+        if (!GameLauncher::anySessionBusy())
+            stopDesktopTouchOverlay();
+    }
+#endif
 #ifdef Q_OS_ANDROID
-    // 游戏崩溃：隐藏游戏内触屏键位、悬浮图标与实例助手侧栏
+    // 安卓：游戏崩溃，隐藏触屏键位、悬浮图标与实例助手侧栏，并恢复 Qt 界面刷新
+    setUpdatesEnabled(true);
     if (m_touchControlOverlay) {
         m_touchControlOverlay->hide();
+        if (m_touchInputSession == session)
+            m_touchInputSession = nullptr;
     }
     if (m_gameFloatingIcon) {
         m_gameFloatingIcon->hide();
@@ -4388,7 +4803,7 @@ void MainWindow::launchValidatedRustQuickLaunchTarget(const QuickLaunchManager::
 {
 #ifdef Q_OS_ANDROID
     Q_UNUSED(target);
-    // 手机端 Rust 版的「实例」就是 Starling 这个 App：快捷方式只负责把它拉起来
+    // 手机端 Rust 版的「实例」在内置启动器里：快捷方式只负责把它拉起来
     QString error;
     if (!HorizonAndroidAppService::instance()->launch(&error))
         NotificationManager::showError(this, error);
@@ -5405,8 +5820,12 @@ namespace {
 QString rustSectionTitle(RustEditionPage::Section section)
 {
     switch (section) {
-    case RustEditionPage::Section::Builds:  return QObject::tr("Rust 版>安装新实例");
-    case RustEditionPage::Section::Account: return QObject::tr("Rust 版>账号");
+    case RustEditionPage::Section::Builds:
+        return HorizonAndroidApp::isAndroidRuntime() ? QObject::tr("Rust 版>版本与资源")
+                                                    : QObject::tr("Rust 版>安装新实例");
+    case RustEditionPage::Section::Account:
+        return HorizonAndroidApp::isAndroidRuntime() ? QObject::tr("Rust 版>账户管理")
+                                                    : QObject::tr("Rust 版>账号");
     case RustEditionPage::Section::Logs:    return QObject::tr("Rust 版>日志");
     case RustEditionPage::Section::Content: return QObject::tr("Rust 版>存档");
     case RustEditionPage::Section::Settings:return QObject::tr("Rust 版>实例设置");
@@ -5427,6 +5846,8 @@ void MainWindow::ensureRustEditionPage()
     });
     connect(m_rustEditionPage, &RustEditionPage::instanceListRequested, this,
             &MainWindow::showRustInstanceSelectPage);
+    connect(m_rustEditionPage, &RustEditionPage::accountManagementRequested, this,
+            &MainWindow::showAccountManagePage);
     connect(m_rustEditionPage, &RustEditionPage::instanceWorkspaceRequested, this,
             [this](const QString &instanceId, int tab) {
         showRustInstanceWorkspace(instanceId, tab);
@@ -5570,6 +5991,8 @@ void MainWindow::showRustInstanceWorkspace(const QString &instanceId, int tab)
         });
         connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::accountRequested, this,
                 [this]() { showRustAccountPage(); });
+        connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::skinsRequested, this,
+                &MainWindow::showStarlingSkinsPage);
         connect(m_rustInstanceWorkspacePage, &RustInstanceWorkspacePage::instanceRemoved, this,
                 [this](const QString &) { showRustInstanceSelectPage(); });
         connect(m_rustInstanceWorkspacePage,
@@ -5582,6 +6005,8 @@ void MainWindow::showRustInstanceWorkspace(const QString &instanceId, int tab)
     }
 
     QString target = instanceId;
+    if (target.isEmpty() && HorizonAndroidApp::isAndroidRuntime())
+        target = QString::number(HorizonAndroidApp::activeProfileId());
     if (target.isEmpty())
         target = HorizonInstanceManager::instance()->activeInstanceId();
     if (target.isEmpty() && m_rustEditionPage)
@@ -5593,9 +6018,12 @@ void MainWindow::showRustInstanceWorkspace(const QString &instanceId, int tab)
     }
 
     if (!target.isEmpty()) {
-        HorizonInstanceManager::instance()->setActiveInstanceId(target);
-        if (m_rustEditionPage)
-            m_rustEditionPage->setActiveInstance(target);
+        // 安卓端的实例是内置 Starling 配置，不写进 Horizon 自己的实例注册表。
+        if (!HorizonAndroidApp::isAndroidRuntime()) {
+            HorizonInstanceManager::instance()->setActiveInstanceId(target);
+            if (m_rustEditionPage)
+                m_rustEditionPage->setActiveInstance(target);
+        }
         m_rustInstanceWorkspacePage->setInstanceId(target);
     }
 
@@ -5635,6 +6063,11 @@ void MainWindow::showRustBuildsPage()
 
 void MainWindow::showRustAccountPage()
 {
+    // 安卓端直接使用电脑端同一套账户管理页（ForumAccountPage）。
+    if (HorizonAndroidApp::isAndroidRuntime()) {
+        showAccountManagePage();
+        return;
+    }
     m_subNavPanel->hidePanel();
     showRustInstanceConsole(QString(),
                             static_cast<int>(RustEditionPage::Section::Account));
@@ -5669,6 +6102,11 @@ void MainWindow::showRustInstanceSelectPage()
         m_stackedWidget->addWidget(m_rustInstanceSelectPage);
         connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::launchRequested, this,
                 [this](const QString &instanceId) { launchRustInstance(instanceId); });
+        connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::profileChanged, this, [this]() {
+            refreshRustTopBar();
+            if (m_rustEditionPage)
+                m_rustEditionPage->refresh();
+        });
         connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::manageBuildsRequested,
                 this, &MainWindow::showRustBuildsPage);
         connect(m_rustInstanceSelectPage, &RustInstanceSelectPage::healthCheckRequested, this,
@@ -5739,6 +6177,33 @@ void MainWindow::showRustInstanceSelectPage()
     m_rustInstanceSelectPage->refresh();
 }
 
+void MainWindow::showStarlingSkinsPage()
+{
+    if (!m_starlingSkinsPage) {
+        m_starlingSkinsPage = new StarlingSkinsPage(this);
+        m_stackedWidget->addWidget(m_starlingSkinsPage);
+    } else if (m_stackedWidget->indexOf(m_starlingSkinsPage) < 0) {
+        m_stackedWidget->addWidget(m_starlingSkinsPage);
+    }
+
+    setSideBarVisible(true);
+    if (m_sideBar) {
+        m_sideBar->clearSelection();
+        m_sideBar->setExpandButtonVisible(false);
+    }
+    m_subNavPanel->hidePanel();
+    m_topBar->setTitle(tr("Rust 版皮肤"));
+    m_topBar->setBackButtonVisible(true);
+    disconnect(m_topBar, &TopBar::backClicked, this, nullptr);
+    connect(m_topBar, &TopBar::backClicked, this, &MainWindow::onBackToMain);
+
+    if (m_pageAnimator)
+        m_pageAnimator->animateToWidget(m_starlingSkinsPage);
+    else
+        m_stackedWidget->setCurrentWidget(m_starlingSkinsPage);
+    m_starlingSkinsPage->refresh();
+}
+
 void MainWindow::showRustResourcesPage(int category)
 {
     if (!m_rustResourcesPage) {
@@ -5784,9 +6249,9 @@ void MainWindow::launchRustInstance(const QString &instanceId)
     ensureRustEditionPage();
 
 #ifdef Q_OS_ANDROID
-    // 手机端 Rust 版的「实例」就是 Starling 这个 App：所有启动入口统一打开它
+    // 手机端 Rust 版的「实例」都在内置启动器里：有配置 id 就启动那个配置，否则启动当前配置
     if (m_rustEditionPage)
-        m_rustEditionPage->launchInstance(QString());
+        m_rustEditionPage->launchInstance(instanceId);
     refreshRustTopBar();
     return;
 #endif
@@ -5812,8 +6277,9 @@ void MainWindow::refreshRustTopBar()
     if (!m_topBar)
         return;
 #ifdef Q_OS_ANDROID
-    // 手机端没有方块盒子托管的实例：顶栏与首页统一显示手机版本体
-    const QString name = tr("手机版 Rust 版");
+    // 手机端没有方块盒子托管的实例：顶栏和首页显示内置 Rust 版的当前配置
+    const QString name = tr("Rust 版") + QStringLiteral(" · Profile ")
+                         + QString::number(HorizonAndroidApp::activeProfileId() + 1);
     m_topBar->setRustInstanceName(name);
     if (m_homePage)
         m_homePage->setCurrentInstanceName(name);
@@ -6178,16 +6644,23 @@ void MainWindow::installRustContent(const ModInfo &info, ContentType type,
                                     const QString &instanceIdOverride)
 {
     if (HorizonAndroidApp::isAndroidRuntime()) {
-        // 手机端的 Horizon 资源在项目页里点下载，下载完会自动交给 Starling 安装
+        // 手机端的 Horizon 资源在项目页里点下载，下载完会自动导入内置 Rust 版
         if (info.source == QStringLiteral("horizon") && !info.pageUrl.isEmpty()) {
             openHorizonResourcePage(QUrl(info.pageUrl), info.name,
                                     ContentTypeConfig::getConfig(type).mrProjectType);
             return;
         }
-        NotificationManager::showInfo(
-            this, tr("手机版的模组、资源包等要在 Starling 里搜索和下载；"
-                     "方块盒子手机端只负责安装与启动手机版。"));
-        return;
+        // 方块盒子论坛的资源继续走下面的详情补全 + installRustBlockBoxVersion，
+        // 那个函数在安卓上会直接下载并导入内置引擎。
+        if (info.source != QStringLiteral("blockbox")) {
+            if (!info.downloadUrl.isEmpty()) {
+                installHorizonDownloadOnAndroid(QUrl(info.downloadUrl), QString(), info, type);
+                return;
+            }
+            NotificationManager::showInfo(
+                this, tr("这个资源没有可直接下载的地址；请打开项目页，在内置窗口里点下载。"));
+            return;
+        }
     }
     if (info.id.isEmpty()) {
         NotificationManager::showError(this, tr("这个资源没有可安装的项目 ID。"));
@@ -6411,9 +6884,9 @@ void MainWindow::installHorizonDownloadOnAndroid(const QUrl &url, const QString 
     const HorizonAndroidApp::InstalledInfo installed = HorizonAndroidApp::installed();
     if (!installed.installed) {
         LinkRouter::instance()->setWebPageDownloadStatus(
-            tr("下载失败：还没有安装手机版 Rust 版（Starling）"), false);
+            tr("下载失败：内置 Rust 版没有准备好"), false);
         NotificationManager::showInfo(
-            this, tr("手机版的资源要交给 Starling 安装；先在「资源 → 安装新实例」里装好手机版 Rust 版。"));
+            this, tr("方块盒子安装包里没有内置 Rust 版，请重新安装方块盒子。"));
         return;
     }
     if (!url.isValid()) {
@@ -6451,11 +6924,11 @@ void MainWindow::installHorizonDownloadOnAndroid(const QUrl &url, const QString 
     LinkRouter::instance()->setWebPageDownloadStatus(
         tr("正在下载：%1…").arg(info.name), true);
     NotificationManager::showInfo(
-        this, tr("正在下载 %1，完成后会自动交给 Starling 安装…").arg(info.name));
+        this, tr("正在下载 %1，完成后会自动导入内置 Rust 版…").arg(info.name));
 
     DownloadTaskManager *taskManager = DownloadTaskManager::instance();
     const QString taskId = taskManager->addContentTask(
-        tr("手机版 Rust 版（Starling）"), dir,
+        tr("Rust 版（内置）"), dir,
         ContentTypeConfig::getConfig(type).displayName, info.name, name);
     taskManager->updateTaskStatus(taskId, DownloadTaskStatus::Downloading,
                                   tr("正在下载：%1").arg(info.name));
@@ -6517,21 +6990,21 @@ void MainWindow::installHorizonDownloadOnAndroid(const QUrl &url, const QString 
                                       || lower.endsWith(QLatin1String(".mrpack")))
                                          ? QStringLiteral("application/zip")
                                          : QStringLiteral("application/octet-stream");
-                if (AndroidBridge::openFileWithApp(installed.packageId, path, mime)) {
+                if (AndroidBridge::importFileIntoEmbeddedRust(path, mime)) {
                     manager->updateTaskStatus(taskId, DownloadTaskStatus::Completed,
-                                              tr("已下载并交给 Starling 安装"));
+                                              tr("已下载并导入内置 Rust 版"));
                     LinkRouter::instance()->setWebPageDownloadStatus(
-                        tr("已下载并交给 Starling 安装：%1").arg(info.name), false);
-                    NotificationManager::showSuccess(this, tr("已交给 Starling 安装。"));
+                        tr("已下载并导入内置 Rust 版：%1").arg(info.name), false);
+                    NotificationManager::showSuccess(this, tr("已导入内置 Rust 版。"));
                     return;
                 }
                 manager->updateTaskStatus(taskId, DownloadTaskStatus::Completed,
-                                          tr("已下载，等待选择 Starling 打开"));
+                                          tr("已下载，但无法直接导入内置 Rust 版"));
                 AndroidBridge::shareFile(path, mime);
                 LinkRouter::instance()->setWebPageDownloadStatus(
-                    tr("已下载，请在分享面板里选择 Starling：%1").arg(info.name), false);
+                    tr("已下载，但无法导入内置 Rust 版：%1").arg(info.name), false);
                 NotificationManager::showInfo(
-                    this, tr("文件已下载，但没能直接交给 Starling；已在分享面板里打开，请选择 Starling。"));
+                    this, tr("文件已下载，但没能直接导入内置 Rust 版；已尝试在分享面板里打开该文件。"));
             });
     download->start(HorizonPaths::downloadCandidates(url.toString()), dest, QString(), 0);
 }
@@ -6541,9 +7014,12 @@ void MainWindow::installRustBlockBoxVersion(const ModInfo &info,
                                             ContentType type)
 {
     if (HorizonAndroidApp::isAndroidRuntime()) {
-        NotificationManager::showInfo(
-            this, tr("手机版的模组、资源包等要在 Starling 里搜索和下载；"
-                     "方块盒子手机端只负责安装与启动手机版。"));
+        if (versionFile.downloadUrl.isEmpty()) {
+            NotificationManager::showError(this, tr("%1 这个版本没有可用的下载链接").arg(info.name));
+            return;
+        }
+        const QUrl url(ForumAccountService::instance()->absoluteUrl(versionFile.downloadUrl));
+        installHorizonDownloadOnAndroid(url, versionFile.fileName, info, type);
         return;
     }
     if (versionFile.downloadUrl.isEmpty()) {
@@ -8246,14 +8722,78 @@ void MainWindow::reloadShortcuts()
 
     m_shortcuts.append(sc);
   }
+  setShortcutsEnabled(!UiLayoutStore::instance()->isEditMode());
 }
 
 void MainWindow::setShortcutsEnabled(bool enabled)
 {
+  // 编辑模式下快捷键一律禁用，避免捕获绑定的收尾动作把快捷键又打开
+  const bool effective = enabled && !UiLayoutStore::instance()->isEditMode();
   for (QShortcut *sc : m_shortcuts)
   {
-    sc->setEnabled(enabled);
+    sc->setEnabled(effective);
   }
+}
+
+void MainWindow::applyEditModeLock(bool enabled)
+{
+  // 编辑模式：只有首页和更多页仍然可点（它们自己的编辑过滤器会把点击变成选中），
+  // 其它页面、任务栏、悬浮助手和快捷键都锁住；子导航面板保留下来用于编辑它的顺序，
+  // 面板自己会锁住搜索框、收起按钮和正常跳转。
+  if (enabled)
+  {
+    // 进入编辑模式时把可能还在的文件拖放覆盖层收掉，编辑期间也不接收文件
+    if (m_dropOverlay && m_dropOverlay->isActive())
+      m_dropOverlay->deactivate();
+    m_pendingDropItems.clear();
+    m_dropTargetInstance.clear();
+  }
+  if (m_stackedWidget)
+  {
+    const int homeIndex = static_cast<int>(PageIndex::HomePage);
+    const int moreIndex = static_cast<int>(PageIndex::MorePageIndex);
+    for (int i = 0; i < m_stackedWidget->count(); ++i)
+    {
+      QWidget *page = m_stackedWidget->widget(i);
+      if (!page)
+        continue;
+      const bool editablePage = (i == homeIndex || i == moreIndex);
+      page->setEnabled(!enabled || editablePage);
+    }
+  }
+  if (m_taskBar)
+    m_taskBar->setEnabled(!enabled);
+  if (m_gameFloatingIcon)
+    m_gameFloatingIcon->setEnabled(!enabled);
+  if (m_subNavPanel)
+  {
+    if (enabled)
+    {
+      const bool panelShown = m_subNavPanel->currentParentIndex() >= 0;
+      m_subNavShownForEdit = false;
+      // 本来没展开、但当前确实停在资源 / 设置 / 实例管理的子导航页时，临时展开方便排顺序
+      const int currentPage = m_stackedWidget ? m_stackedWidget->currentIndex() : -1;
+      const bool onSubnavParentPage =
+          (m_lastSidebarIndex == 1
+           && currentPage == static_cast<int>(PageIndex::ResourcesPage))
+          || (m_lastSidebarIndex == 2
+              && (currentPage == static_cast<int>(PageIndex::SettingsPage)
+                  || currentPage == static_cast<int>(PageIndex::PluginPage)))
+          || (m_lastSidebarIndex == 4
+              && currentPage == static_cast<int>(PageIndex::InstanceManagePage));
+      if (!panelShown && onSubnavParentPage && m_sideBar && m_sideBar->isVisible())
+      {
+        m_subNavPanel->showForParent(m_lastSidebarIndex, false);
+        m_subNavShownForEdit = true;
+      }
+    }
+    else if (m_subNavShownForEdit)
+    {
+      m_subNavPanel->hidePanel();
+      m_subNavShownForEdit = false;
+    }
+  }
+  setShortcutsEnabled(!enabled);
 }
 
 

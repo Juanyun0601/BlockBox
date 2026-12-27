@@ -171,6 +171,9 @@ bool launchApp(const QString &packageName);
 /// 启动基岩版 Minecraft（com.mojang.minecraftpe）
 bool launchBedrock();
 
+/// 启动方块盒子内置的 Rust 版（Starling/Sunrise 原生启动器与游戏本体，同包内）
+bool launchEmbeddedRust();
+
 /// 调用系统安装器安装 APK；失败（无 FileProvider 等）返回 false
 bool installApk(const QString &apkPath);
 
@@ -197,6 +200,14 @@ bool openPathWith(const QString &packageName, const QString &path, const QString
  */
 bool openFileWithApp(const QString &packageName, const QString &filePath,
                      const QString &mimeType);
+
+/**
+ * @brief 把方块盒子自己目录里的资源文件交给内置 Rust 版导入
+ *
+ * 走 FileProvider content:// URI 和同包的 LauncherActivity，不需要另外安装
+ * Starling；下载好的模组、资源包、光影包会进入内置引擎自己的导入队列。
+ */
+bool importFileIntoEmbeddedRust(const QString &filePath, const QString &mimeType);
 
 /**
  * @brief 安卓桌面快捷启动：把一个目标固定到手机桌面（系统 ShortcutManager）

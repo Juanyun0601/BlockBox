@@ -63,8 +63,8 @@ public:
      * 开启 scaledContents，封面迟到/徽标尺寸切换时按标签框自动缩放，避免裁剪 */
     static void placeLogo(QLabel *logo, bool centered, int bannerW, int bannerH);
 
-    /* 通用卡片投影（Qt QSS 无 box-shadow，用图形效果替代）
-     * 供列表式卡片（modCardListItem）等复用，与瀑布流卡片视觉一致 */
+    /* 卡片描边兜底：旧版本用 QGraphicsDropShadowEffect 做投影，因长列表滚动
+     * 会逐卡离屏合成而卡顿，现改为空操作；保留接口兼容已有调用点 */
     static void applyShadow(QWidget *w, int blurRadius = 18, int offsetY = 2,
                             int alpha = 40);
 

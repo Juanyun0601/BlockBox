@@ -16,12 +16,16 @@
 #include <QScrollArea>
 #include <QIcon>
 #include <QColor>
+#include <QPoint>
 #include <QList>
+#include <QPointer>
 #include <QPropertyAnimation>
+#include <QStringList>
 
 #include "components/SideBar.h"
 
 class QTimer;
+class UiDropIndicator;
 
 class SubNavPanel : public QWidget
 {
@@ -70,11 +74,31 @@ signals:
     void searchQueryChanged(const QString &query);
 
 protected:
-    /** 监听搜索输入框的焦点/悬停，驱动胶囊的 searchFocus 属性 */
+    /** 监听搜索输入框的焦点/悬停，驱动胶囊的 searchFocus 属性；编辑模式下也处理拖拽 */
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void clearContent();
+    /** 按父项重建子导航内容（不负责显示/动画/滚动重置） */
+    void buildContentForParent(int parentIndex);
+    /** 顺序变化后就地重建，保留当前选中页、编辑选中项和滚动位置 */
+    void rebuildSubnavContent();
+    /** 编辑模式下把子导航项变成可选中/可拖拽，并锁住搜索与收起 */
+    void updateEditInteraction();
+    /** 按编辑模式的选择高亮子导航项 */
+    void applyEditSelection();
+    /** 编辑模式下选中一个子导航项（项或分组标题） */
+    void selectEntry(QWidget *entry);
+    /** 普通/编辑模式下的子导航项点击分发 */
+    void handleEntryClicked(QWidget *entry);
+    /** 编辑模式下子导航项的按下/移动/松开，负责启动拖拽 */
+    bool handleEntryMouse(QWidget *entry, QEvent *event);
+    /** 当前子导航的版本模式（java / bedrock / rust） */
+    QString modeKey() const;
+    /** 当前可见条目的稳定 id 列表（按显示顺序） */
+    QStringList currentEntryIds() const;
+    /** 处理掉落：子导航内排序 */
+    bool handleSubnavDrop(QEvent *event);
     QIcon loadColoredIcon(const QString &path, const QColor &color) const;
     /** 按图标类型加载：SVG 染色，普通图片原样缩放 */
     QIcon loadIcon(const QString &path, bool isSvg, const QColor &color) const;
@@ -97,7 +121,9 @@ private:
     QVBoxLayout *m_contentLayout;
 
     QList<QPushButton *> m_buttons;
-    QList<QLabel *> m_sectionLabels;
+    QList<QPushButton *> m_sectionLabels;
+    /** 子导航里的所有可见条目（分组标题 + 按钮），按显示顺序 */
+    QList<QWidget *> m_entryWidgets;
 
     SideBar *m_sideBar;
     int m_currentParentIndex;
@@ -109,6 +135,14 @@ private:
     QWidget *m_selectionHighlight;
     void slideHighlightTo(int childIndex);
     QPushButton *findButtonByChildIndex(int childIndex) const;
+
+    // 编辑模式：子导航顺序与拖拽
+    UiDropIndicator *m_dropIndicator = nullptr;
+    QPointer<QWidget> m_dragPressEntry;
+    QPoint m_dragPressGlobalPos;
+    bool m_suppressNextClick = false;
+    QString m_currentParentId;
+    QString m_currentParentText;
 };
 
 #endif // SUBNAVPANEL_H

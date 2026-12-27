@@ -22,9 +22,13 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QCoreApplication>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
+#include <QSaveFile>
+#include <atomic>
 #include <QFrame>
 #include <QFontMetrics>
 #include <QGridLayout>
@@ -212,14 +216,11 @@ namespace
         {
             return;
         }
-        QString flat = reasoning;
+        // 只取尾部再拍平：思考正文可能很长，每个节流刷新都整串复制+替换会随长度变慢
+        constexpr int kMaxTailChars = 80;
+        QString flat = reasoning.right(kMaxTailChars);
         flat.replace(QLatin1Char('\r'), QLatin1Char(' '));
         flat.replace(QLatin1Char('\n'), QLatin1Char(' '));
-        constexpr int kMaxTailChars = 80;
-        if (flat.size() > kMaxTailChars)
-        {
-            flat = flat.right(kMaxTailChars);
-        }
         previewLabel->setProperty("fullTail", flat);
         if (previewLabel->width() > 0)
         {
@@ -280,6 +281,22 @@ namespace
             {QStringLiteral("download_instance"), QObject::tr("下载实例")},
             {QStringLiteral("modify_instance"), QObject::tr("修改实例")},
             {QStringLiteral("ask_user"), QObject::tr("向用户提问")},
+            {QStringLiteral("read_game_log"), QObject::tr("读取游戏日志")},
+            {QStringLiteral("read_crash_report"), QObject::tr("读取崩溃报告")},
+            {QStringLiteral("manage_mods"), QObject::tr("管理模组")},
+            {QStringLiteral("check_mod_updates"), QObject::tr("检查模组更新")},
+            {QStringLiteral("list_saves"), QObject::tr("列出存档")},
+            {QStringLiteral("read_save_info"), QObject::tr("读取存档信息")},
+            {QStringLiteral("manage_world_backup"), QObject::tr("管理存档备份")},
+            {QStringLiteral("list_servers"), QObject::tr("列出服务器")},
+            {QStringLiteral("ping_server"), QObject::tr("探测服务器")},
+            {QStringLiteral("list_download_tasks"), QObject::tr("查看下载任务")},
+            {QStringLiteral("find_structure"), QObject::tr("查找结构")},
+            {QStringLiteral("find_minecraft_logs"), QObject::tr("查找日志")},
+            {QStringLiteral("read_log_file"), QObject::tr("读取日志")},
+            {QStringLiteral("read_hs_err_log"), QObject::tr("读取 JVM 崩溃日志")},
+            {QStringLiteral("get_system_info"), QObject::tr("读取系统信息")},
+            {QStringLiteral("get_java_info"), QObject::tr("读取 Java 信息")},
             {QStringLiteral("write_file"), QObject::tr("写入文件")},
             {QStringLiteral("edit_file"), QObject::tr("编辑文件")},
             {QStringLiteral("create_file"), QObject::tr("创建文件")},
@@ -713,6 +730,13 @@ AiChatPage::AiChatPage(QWidget *parent)
     m_saveDebounceTimer->setInterval(500);
     connect(m_saveDebounceTimer, &QTimer::timeout, this, &AiChatPage::doSaveConversations);
 
+    // 长历史分帧渲染：每轮事件循环只补几条旧消息，始终保持界面可响应
+    m_historyRenderTimer = new QTimer(this);
+    m_historyRenderTimer->setSingleShot(true);
+    m_historyRenderTimer->setInterval(0);
+    connect(m_historyRenderTimer, &QTimer::timeout,
+            this, &AiChatPage::processProgressiveHistoryBatch);
+
     // 设置默认当前模型：优先使用设置页配置的默认模型；否则优先 DeepSeek Chat，再取第一个
     if (!m_models.isEmpty())
     {
@@ -812,6 +836,17 @@ void AiChatPage::initUI()
     m_statusDot = new QLabel(m_topBar);
     m_statusDot->setObjectName("aiChatStatusDot");
     m_statusDot->setFixedSize(8, 8);
+    m_statusDot->setProperty("tone", QStringLiteral("idle"));
+    // 颜色用动态属性一次写好，切状态时只换属性并重算样式，避免每次 setStyleSheet
+    // 触发整窗样式重算（工具循环里状态每走一步都会来回切换）
+    m_statusDot->setStyleSheet(QStringLiteral(
+        "QLabel#aiChatStatusDot { background: #94A3B8; border-radius: 4px; }"
+        "QLabel#aiChatStatusDot[tone=\"thinking\"] { background: #2196F3; }"
+        "QLabel#aiChatStatusDot[tone=\"searching\"] { background: #FF9800; }"
+        "QLabel#aiChatStatusDot[tone=\"calling\"] { background: #9C27B0; }"
+        "QLabel#aiChatStatusDot[tone=\"compressing\"] { background: #009688; }"
+        "QLabel#aiChatStatusDot[tone=\"stopped\"] { background: #9E9E9E; }"
+        "QLabel#aiChatStatusDot[tone=\"error\"] { background: #F44336; }"));
     m_statusDot->setVisible(false);
     topBarLayout->addWidget(m_statusDot, 0, Qt::AlignVCenter);
 
@@ -824,9 +859,16 @@ void AiChatPage::initUI()
     // 右侧：当前对话状态指示器
     m_statusLabel = new QLabel(m_topBar);
     m_statusLabel->setObjectName("aiChatStatusLabel");
+    m_statusLabel->setProperty("tone", QStringLiteral("idle"));
     m_statusLabel->setStyleSheet(QStringLiteral(
-        "font-size: 12px; color: #9E9E9E; padding: 2px 10px; "
-        "border: none; background: transparent;"));
+        "QLabel#aiChatStatusLabel { font-size: 12px; color: #9E9E9E; padding: 2px 10px; "
+        "border: none; background: transparent; }"
+        "QLabel#aiChatStatusLabel[tone=\"thinking\"] { color: #2196F3; }"
+        "QLabel#aiChatStatusLabel[tone=\"searching\"] { color: #FF9800; }"
+        "QLabel#aiChatStatusLabel[tone=\"calling\"] { color: #9C27B0; }"
+        "QLabel#aiChatStatusLabel[tone=\"compressing\"] { color: #009688; }"
+        "QLabel#aiChatStatusLabel[tone=\"stopped\"] { color: #9E9E9E; }"
+        "QLabel#aiChatStatusLabel[tone=\"error\"] { color: #F44336; }"));
     m_statusLabel->setVisible(false); // 初始空闲态隐藏
     topBarLayout->addWidget(m_statusLabel, 0, Qt::AlignVCenter);
 
@@ -1566,24 +1608,30 @@ void AiChatPage::initConnections()
         switchToMode(1);
     });
 
-    // 主题色/明暗切换时刷新工具栏 SVG 图标颜色
-    connect(ThemeManager::instance(), &ThemeManager::themeColorChanged,
-            this, [this]() { updateToggleConvIcon(); });
-    connect(ThemeManager::instance(), &ThemeManager::textColorChanged,
-            this, [this]() { updateToggleConvIcon(); refreshToolIcons(); });
-    connect(ThemeManager::instance(), &ThemeManager::themeChanged,
-            this, [this](ThemeManager::ThemeType type) {
-        refreshToolIcons();
-        // 回答正文的代码块 / 引用 / 表格底色是随主题生成的，切主题后按原文重排一遍
-        const bool dark = (type != ThemeManager::LightTheme);
+    // 主题色/明暗切换时刷新工具栏 SVG 图标颜色，并让已发出的回答跟着换色
+    const auto rerenderAnswerLabels = [this](bool dark) {
+        const QColor accent(ThemeManager::instance()->currentThemeColor());
         const QList<QLabel *> labels = findChildren<QLabel *>(QStringLiteral("msgContent"));
         for (QLabel *label : labels)
         {
             if (!label->property("bbAiMarkdown").isValid())
                 continue;
             AiMarkdownStyle::applyToLabel(label, AiMarkdownStyle::markdownOf(label),
-                                          dark, m_compactMode);
+                                          dark, m_compactMode, accent);
         }
+    };
+    connect(ThemeManager::instance(), &ThemeManager::themeColorChanged,
+            this, [this, rerenderAnswerLabels](const QString &) {
+        updateToggleConvIcon();
+        rerenderAnswerLabels(isAiDarkTheme());
+    });
+    connect(ThemeManager::instance(), &ThemeManager::textColorChanged,
+            this, [this]() { updateToggleConvIcon(); refreshToolIcons(); });
+    connect(ThemeManager::instance(), &ThemeManager::themeChanged,
+            this, [this, rerenderAnswerLabels](ThemeManager::ThemeType type) {
+        refreshToolIcons();
+        // 回答正文的代码块 / 引用 / 表格底色是随主题生成的，切主题后按原文重排一遍
+        rerenderAnswerLabels(type != ThemeManager::LightTheme);
     });
 
     // Ctrl+Enter 也发送
@@ -2227,11 +2275,8 @@ void AiChatPage::switchToConversation(int index)
     // 清空消息区域
     clearMessageArea();
 
-    // 加载历史消息
-    for (const ChatMessage &msg : conv.messages)
-    {
-        addMessageBubble(msg);
-    }
+    // 加载历史消息：长对话先显示末尾几条，其余在空闲间隙逐帧补齐，避免切对话时卡住
+    startProgressiveHistoryRender();
 
     focusInputEdit(false);
 }
@@ -2261,6 +2306,9 @@ void AiChatPage::invalidateStreamingWidgets()
 void AiChatPage::clearMessageArea()
 {
     invalidateStreamingWidgets();
+    stopProgressiveHistoryRender();
+    m_taskListRows.clear();
+    m_currentTaskListCard = nullptr;
 
     // 移除所有项（消息气泡、stretch），保留 m_welcomeWidget 不删除
     QLayoutItem *item;
@@ -2280,11 +2328,14 @@ void AiChatPage::clearMessageArea()
 
 void AiChatPage::showWelcome(bool visible)
 {
-    // 欢迎区（标题/简介/工作模式快捷按钮）已按需求整体移除：
+    // 欢迎区（标题/简介/工作模式快捷键）已按需求整体移除：
     // 空状态只保留背景与底部输入区，welcome 控件保留但永不显示。
     Q_UNUSED(visible)
 
     invalidateStreamingWidgets();
+    stopProgressiveHistoryRender();
+    m_taskListRows.clear();
+    m_currentTaskListCard = nullptr;
 
     // 先清空布局中的所有 stretch 和 m_welcomeWidget（不删除 widget）
     QLayoutItem *item;
@@ -3212,53 +3263,57 @@ void AiChatPage::updateChatStatus(ChatStatus status)
     }
 
     QString text;
-    QString color;
+    QString tone;
     bool visible = true;
 
     switch (status)
     {
     case ChatStatus::Idle:
         text = QString();
+        tone = QStringLiteral("idle");
         visible = false;
         break;
     case ChatStatus::Thinking:
         text = tr("思考中...");
-        color = QStringLiteral("#2196F3");
+        tone = QStringLiteral("thinking");
         break;
     case ChatStatus::Searching:
         text = tr("搜索中...");
-        color = QStringLiteral("#FF9800");
+        tone = QStringLiteral("searching");
         break;
     case ChatStatus::CallingTool:
         text = tr("调用工具中...");
-        color = QStringLiteral("#9C27B0");
+        tone = QStringLiteral("calling");
         break;
     case ChatStatus::CompressingContext:
         text = tr("压缩上下文中...");
-        color = QStringLiteral("#009688");
+        tone = QStringLiteral("compressing");
         break;
     case ChatStatus::Stopped:
         text = tr("已终止");
-        color = QStringLiteral("#9E9E9E");
+        tone = QStringLiteral("stopped");
         break;
     case ChatStatus::Error:
         text = tr("错误");
-        color = QStringLiteral("#F44336");
+        tone = QStringLiteral("error");
         break;
     }
 
+    const auto applyTone = [&tone](QWidget *w) {
+        if (!w || w->property("tone").toString() == tone)
+            return;
+        w->setProperty("tone", tone);
+        w->style()->unpolish(w);
+        w->style()->polish(w);
+    };
+    applyTone(m_statusLabel);
     m_statusLabel->setText(text);
-    m_statusLabel->setStyleSheet(QStringLiteral(
-        "font-size: 12px; color: %1; padding: 2px 10px; "
-        "border: none; background: transparent;").arg(color));
     m_statusLabel->setVisible(visible);
 
     // 同步状态圆点颜色与可见性
     if (m_statusDot)
     {
-        QString dotColor = color.isEmpty() ? QStringLiteral("#94A3B8") : color;
-        m_statusDot->setStyleSheet(QStringLiteral(
-            "background: %1; border-radius: 4px;").arg(dotColor));
+        applyTone(m_statusDot);
         m_statusDot->setVisible(visible);
     }
 
@@ -3357,6 +3412,7 @@ void AiChatPage::onStopStreaming()
     m_currentAgentToolCalls.clear();
     m_currentPendingStepCard = nullptr;
     m_currentTaskListCard = nullptr;
+    m_taskListRows.clear();
     m_streamDirty = false;
     m_streamThinkingDirty = false;
 
@@ -3527,6 +3583,7 @@ void AiChatPage::onSendMessage()
     m_currentAgentToolCalls.clear();
     m_currentPendingStepCard = nullptr;
     m_currentTaskListCard = nullptr;
+    m_taskListRows.clear();
 
     // 显示打字指示器
     m_typingIndicator = createTypingIndicator();
@@ -3613,6 +3670,10 @@ QTextEdit* AiChatPage::createStreamEdit(const QString &objectName, QWidget *pare
     edit->setLineWrapMode(QTextEdit::WidgetWidth);
     edit->setCursor(Qt::IBeamCursor);
     edit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    // 流式期间编辑器只会在底部变高，已经显示的内容不会变：告诉 Qt 高度增长时
+    // 只需补画新增区域，不用把已有正文整片重画。
+    edit->setAttribute(Qt::WA_StaticContents, true);
+    edit->viewport()->setAttribute(Qt::WA_StaticContents, true);
     edit->document()->setDocumentMargin(0);
     edit->viewport()->setAutoFillBackground(false);
     return edit;
@@ -3652,7 +3713,8 @@ void AiChatPage::finalizeStreamWidgets()
     if (m_currentContentLabel)
     {
         AiMarkdownStyle::applyToLabel(m_currentContentLabel, m_currentContent,
-                                      isAiDarkTheme(), m_compactMode);
+                                      isAiDarkTheme(), m_compactMode,
+                                      QColor(ThemeManager::instance()->currentThemeColor()));
         m_currentContentLabel->show();
     }
 
@@ -3844,10 +3906,16 @@ void AiChatPage::onStreamFinished(const TokenUsage &usage)
         aiMsg.stats = statsText;
         aiMsg.toolCalls = m_currentAgentToolCalls;
         // 本轮是否触发工具调用（工具循环中间轮，重放历史时跳过其内容）
-        aiMsg.roundTriggeredTools = m_aiService->roundHadToolCalls();
-        // 本轮已累积的工具循环请求消息；最终轮时为完整序列，
-        // 下一轮 sendMessage 重建 messages 时原样回放以保住前缀缓存
-        aiMsg.toolPhase = m_aiService->turnToolPhase();
+        const bool roundTriggeredTools = m_aiService->roundHadToolCalls();
+        aiMsg.roundTriggeredTools = roundTriggeredTools;
+        // 只有这一轮的最终回复需要携带「整轮工具回放序列」：中间轮在重放历史时
+        // 会被直接跳过，它们的 toolPhase 从不会被用到。以前每轮都存一份累计序列，
+        // 30 轮工具循环就多存几十份重复的工具结果，对话文件/内存按轮数平方膨胀，
+        // 工作过程中每轮保存都要在主线程序列化、写一个几 MB 到几十 MB 的文件。
+        if (!roundTriggeredTools)
+        {
+            aiMsg.toolPhase = m_aiService->turnToolPhase();
+        }
         m_conversations[m_currentConvIndex].messages.append(aiMsg);
     }
 
@@ -3872,6 +3940,7 @@ void AiChatPage::onStreamFinished(const TokenUsage &usage)
     m_currentAgentToolCalls.clear();
     m_currentPendingStepCard = nullptr;
     m_currentTaskListCard = nullptr;
+    m_taskListRows.clear();
 
     m_sendBtn->setEnabled(!m_inputEdit->toPlainText().trimmed().isEmpty()
                           || !m_pendingImages.isEmpty());
@@ -4074,32 +4143,45 @@ void AiChatPage::onModelSelectClicked()
 // 消息气泡
 // ============================================================================
 
-void AiChatPage::addMessageBubble(const ChatMessage &msg)
+QList<QWidget *> AiChatPage::buildHistoryMessageWidgets(const ChatMessage &msg)
 {
-    bool isUser = (msg.role == "user");
+    QList<QWidget *> widgets;
+    const bool isUser = (msg.role == "user");
 
     // 历史 AI 消息：先恢复思考过程行（位于内容气泡上方），默认收起（行尾显示最新思考片段）
     if (!isUser && !msg.reasoning.isEmpty())
     {
-        QWidget *thinkingBubble = createThinkingWidget(msg.reasoning);
-        m_messageLayout->insertWidget(m_messageLayout->count() - 1, thinkingBubble);
+        widgets.append(createThinkingWidget(msg.reasoning));
     }
 
     // 历史 AI 消息：先恢复 Agent 工具调用步骤卡片（位于内容气泡之前）
     if (!isUser && !msg.toolCalls.isEmpty())
     {
-        rebuildToolStepCards(msg.toolCalls);
+        if (QWidget *steps = createAgentStepsWidget(msg.toolCalls))
+        {
+            widgets.append(steps);
+        }
     }
 
     QWidget *bubble = createMessageWidget(msg.content, isUser, msg.references, msg.images);
-
-    // 插入到 stretch 之前
-    m_messageLayout->insertWidget(m_messageLayout->count() - 1, bubble);
-
     // 历史 AI 消息：恢复统计信息
     if (!isUser && !msg.stats.isEmpty())
     {
         updateBubbleStats(bubble, msg.stats);
+    }
+    widgets.append(bubble);
+    return widgets;
+}
+
+void AiChatPage::addMessageBubble(const ChatMessage &msg)
+{
+    const QList<QWidget *> widgets = buildHistoryMessageWidgets(msg);
+    for (QWidget *w : widgets)
+    {
+        if (w)
+        {
+            m_messageLayout->insertWidget(m_messageLayout->count() - 1, w);
+        }
     }
 
     // 自动滚动
@@ -4107,6 +4189,170 @@ void AiChatPage::addMessageBubble(const ChatMessage &msg)
     QTimer::singleShot(50, this, [sb]() {
         sb->setValue(sb->maximum());
     });
+}
+
+// ============================================================================
+// 长历史分帧渲染
+// ============================================================================
+
+void AiChatPage::stopProgressiveHistoryRender()
+{
+    ++m_historyRenderToken;
+    if (m_historyRenderTimer)
+    {
+        m_historyRenderTimer->stop();
+    }
+    m_historyRenderConv = -1;
+    m_historyRenderNext = -1;
+    m_historyScrollFixPending = false;
+}
+
+void AiChatPage::startProgressiveHistoryRender()
+{
+    stopProgressiveHistoryRender();
+    if (m_currentConvIndex < 0 || m_currentConvIndex >= m_conversations.size())
+    {
+        return;
+    }
+
+    const QList<ChatMessage> &msgs = m_conversations.at(m_currentConvIndex).messages;
+    const int total = msgs.size();
+
+    // 从最新一条往前同步渲染几条（带时间预算），保证一进来就能看到最近的对话；
+    // 更早的消息交给 0ms 定时器在空闲间隙逐批插到上面，界面不会被一次性重建卡住。
+    int next = total - 1;
+    int syncCount = 0;
+    QElapsedTimer syncTimer;
+    syncTimer.start();
+    while (next >= 0 && syncCount < 8)
+    {
+        if (syncCount > 0 && syncTimer.elapsed() >= 18)
+        {
+            break;
+        }
+        const QList<QWidget *> widgets = buildHistoryMessageWidgets(msgs.at(next));
+        if (syncCount == 0)
+        {
+            // 第一条（最新消息）追加在 stretch 之前
+            for (QWidget *w : widgets)
+            {
+                if (w)
+                    m_messageLayout->insertWidget(m_messageLayout->count() - 1, w);
+            }
+        }
+        else
+        {
+            // 之后补的是更早的消息：整组插到最上面，组内保持思考行→步骤→气泡顺序
+            for (int i = 0; i < widgets.size(); ++i)
+            {
+                if (widgets.at(i))
+                    m_messageLayout->insertWidget(i, widgets.at(i));
+            }
+        }
+        ++syncCount;
+        --next;
+    }
+
+    m_historyRenderConv = m_currentConvIndex;
+    m_historyRenderNext = next;
+
+    if (total > 0)
+    {
+        // 先滚到最新一条，再开始补齐更早的消息，避免第一批补历史时锚点算在旧位置上
+        const int token = m_historyRenderToken;
+        QTimer::singleShot(0, this, [this, token]() {
+            if (token != m_historyRenderToken)
+                return;
+            QScrollBar *bar = m_messageArea->verticalScrollBar();
+            bar->setValue(bar->maximum());
+            if (m_historyRenderNext >= 0 && m_historyRenderTimer)
+                m_historyRenderTimer->start(0);
+        });
+    }
+}
+
+void AiChatPage::processProgressiveHistoryBatch()
+{
+    if (m_historyRenderConv != m_currentConvIndex || m_currentConvIndex < 0
+        || m_currentConvIndex >= m_conversations.size())
+    {
+        stopProgressiveHistoryRender();
+        return;
+    }
+
+    const QList<ChatMessage> &msgs = m_conversations.at(m_currentConvIndex).messages;
+    if (m_historyRenderNext < 0 || m_historyRenderNext >= msgs.size())
+    {
+        stopProgressiveHistoryRender();
+        return;
+    }
+
+    QScrollBar *sb = m_messageArea->verticalScrollBar();
+    const int oldValue = sb->value();
+    const int oldMaximum = sb->maximum();
+    const bool wasAtBottom = (oldMaximum - oldValue) <= 4;
+    const int token = m_historyRenderToken;
+
+    QElapsedTimer batchTimer;
+    batchTimer.start();
+    while (m_historyRenderNext >= 0 && batchTimer.elapsed() < 6)
+    {
+        const ChatMessage &msg = msgs.at(m_historyRenderNext);
+        const QList<QWidget *> widgets = buildHistoryMessageWidgets(msg);
+        for (int i = 0; i < widgets.size(); ++i)
+        {
+            if (widgets.at(i))
+                m_messageLayout->insertWidget(i, widgets.at(i));
+        }
+        --m_historyRenderNext;
+    }
+
+    // 先把布局和滚动范围推到最新，再锚住用户原本看到的位置
+    m_messageLayout->activate();
+    QCoreApplication::sendPostedEvents(m_messageContainer, QEvent::LayoutRequest);
+    const int newMaximum = sb->maximum();
+    if (wasAtBottom)
+    {
+        m_historyScrollFixPending = false;
+        sb->setValue(newMaximum);
+        QTimer::singleShot(0, this, [this, token]() {
+            if (token != m_historyRenderToken)
+                return;
+            QScrollBar *bar = m_messageArea->verticalScrollBar();
+            bar->setValue(bar->maximum());
+        });
+    }
+    else
+    {
+        sb->setValue(qBound(0, oldValue + (newMaximum - oldMaximum), newMaximum));
+        if (!m_historyScrollFixPending)
+        {
+            m_historyScrollFixPending = true;
+            m_historyScrollAnchorValue = oldValue;
+            m_historyScrollAnchorMax = oldMaximum;
+            // 滚动范围有时要等下一拍才反映新高度：排队按「最早锚点 + 总增量」修正一次，
+            // 多批前插叠加时也只按最早的锚点算，避免重复加高度把视图推过头
+            QTimer::singleShot(0, this, [this, token]() {
+                if (token != m_historyRenderToken || !m_historyScrollFixPending)
+                    return;
+                QScrollBar *bar = m_messageArea->verticalScrollBar();
+                const int anchorMax = bar->maximum();
+                bar->setValue(qBound(0, m_historyScrollAnchorValue + (anchorMax - m_historyScrollAnchorMax),
+                                     anchorMax));
+                m_historyScrollFixPending = false;
+            });
+        }
+    }
+
+    if (m_historyRenderNext >= 0)
+    {
+        if (m_historyRenderTimer)
+            m_historyRenderTimer->start(0);
+    }
+    else
+    {
+        m_historyRenderConv = -1;
+    }
 }
 
 // ============================================================================
@@ -4215,8 +4461,42 @@ QWidget* AiChatPage::createMessageWidget(const QString &text, bool isUser,
     bubble->setObjectName(isUser ? "aiChatUserBubble" : "aiChatAiBubble");
 
     auto *bubbleLayout = new QVBoxLayout(bubble);
-    bubbleLayout->setContentsMargins(14, 10, 14, 10);
+    const int bubblePadH = m_compactMode ? 12 : 16;
+    const int bubblePadV = m_compactMode ? 9 : 12;
+    bubbleLayout->setContentsMargins(bubblePadH, bubblePadV, bubblePadH, bubblePadV);
     bubbleLayout->setSpacing(images.isEmpty() ? 0 : 6);
+
+    // AI 回答头部：主题色头像 + 品牌名 + 当前模式，和右侧用户气泡形成层次
+    if (!isUser)
+    {
+        auto *header = new QWidget(bubble);
+        header->setObjectName("aiChatAiHeader");
+        auto *headerLayout = new QHBoxLayout(header);
+        headerLayout->setContentsMargins(0, 0, 0, 6);
+        headerLayout->setSpacing(8);
+
+        auto *avatar = new QLabel(QStringLiteral("AI"), header);
+        avatar->setObjectName("aiChatAiAvatar");
+        avatar->setAttribute(Qt::WA_StyledBackground, true);
+        avatar->setAlignment(Qt::AlignCenter);
+        avatar->setFixedSize(26, 26);
+        headerLayout->addWidget(avatar);
+
+        auto *nameLabel = new MarkdownOutlinedLabel(QStringLiteral("BlockBox AI"), header);
+        nameLabel->setObjectName("aiChatAiName");
+        nameLabel->setTextFormat(Qt::PlainText);
+        headerLayout->addWidget(nameLabel);
+
+        const bool workMode = m_conversations.value(m_currentConvIndex).mode == 1;
+        auto *modeLabel = new MarkdownOutlinedLabel(
+            workMode ? tr("工作模式") : tr("聊天"), header);
+        modeLabel->setObjectName("aiChatAiTag");
+        modeLabel->setAttribute(Qt::WA_StyledBackground, true);
+        modeLabel->setTextFormat(Qt::PlainText);
+        headerLayout->addWidget(modeLabel);
+        headerLayout->addStretch(1);
+        bubbleLayout->addWidget(header);
+    }
 
     // 用户消息且有引用：剥离附加的引用文本块，仅展示用户输入文本，
     // 引用部分改用样式化卡片展示（AI 侧仍通过 content 中的引用文本感知）
@@ -4244,7 +4524,8 @@ QWidget* AiChatPage::createMessageWidget(const QString &text, bool isUser,
     }
     else
     {
-        AiMarkdownStyle::applyToLabel(contentLabel, displayText, isAiDarkTheme(), m_compactMode);
+        AiMarkdownStyle::applyToLabel(contentLabel, displayText, isAiDarkTheme(), m_compactMode,
+                                      QColor(ThemeManager::instance()->currentThemeColor()));
         // 长回答只渲染可见区域的正文与描边：几万像素高的回答滚动、改窗口宽度时
         // 不会再整篇重排/重画，流式收尾切回 Markdown 也更跟手。
         contentLabel->setClippedTextPainting(true);
@@ -4603,12 +4884,9 @@ void AiChatPage::regenerateLastAnswer()
         msgs.removeLast();
     }
 
-    // 重新渲染消息区
+    // 重新渲染消息区（长对话同样分帧补齐，避免整段历史同步重建把界面卡住）
     clearMessageArea();
-    for (const ChatMessage &msg : msgs)
-    {
-        addMessageBubble(msg);
-    }
+    startProgressiveHistoryRender();
 
     // 重新发送
     m_isStreaming = true;
@@ -4701,10 +4979,13 @@ void AiChatPage::saveConversations()
     }
 }
 
-void AiChatPage::doSaveConversations()
+namespace
+{
+/// 把整份对话数据转成 JSON 字节串（工作线程里执行，不能碰 UI 状态）
+QByteArray serializeConversations(const QList<Conversation> &conversations)
 {
     QJsonArray convArray;
-    for (const Conversation &conv : m_conversations)
+    for (const Conversation &conv : conversations)
     {
         QJsonObject convObj;
         convObj["id"] = conv.id;
@@ -4759,7 +5040,9 @@ void AiChatPage::doSaveConversations()
             {
                 msgObj["roundTriggeredTools"] = true;
             }
-            if (!msg.toolPhase.isEmpty())
+            // 工具循环中间轮不落盘 toolPhase：重放时本来就会跳过，存了只会让文件
+            // 随工具轮数平方膨胀（旧数据留下的也在这里直接丢掉重复部分）
+            if (!msg.roundTriggeredTools && !msg.toolPhase.isEmpty())
             {
                 msgObj["toolPhase"] = msg.toolPhase;
             }
@@ -4800,13 +5083,39 @@ void AiChatPage::doSaveConversations()
         convArray.append(convObj);
     }
 
-    QJsonDocument doc(convArray);
-    QFile file(conversationsFilePath());
-    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-    {
-        file.write(doc.toJson(QJsonDocument::Indented));
-        file.close();
-    }
+    return QJsonDocument(convArray).toJson(QJsonDocument::Indented);
+}
+} // namespace
+
+void AiChatPage::doSaveConversations()
+{
+    // 保存放工作线程：快照只是 QList 隐式共享拷贝，主线程不做 JSON 转换和写盘。
+    // 工具轮多、对话长时这份 JSON 可能有几 MB，以前每次保存都会卡一下界面。
+    // 有更新一代保存排队时旧快照直接跳过，避免重复写盘。
+    static QMutex saveMutex;
+    static std::atomic<int> latestGeneration{0};
+
+    const int generation = ++latestGeneration;
+    const QList<Conversation> snapshot = m_conversations;
+    const QString path = conversationsFilePath();
+
+    (void)QtConcurrent::run([snapshot, path, generation]() {
+        if (generation != latestGeneration.load())
+            return;
+        const QByteArray data = serializeConversations(snapshot);
+        if (generation != latestGeneration.load())
+            return;
+
+        QMutexLocker locker(&saveMutex);
+        if (generation != latestGeneration.load())
+            return;
+        QSaveFile file(path);
+        if (file.open(QIODevice::WriteOnly))
+        {
+            file.write(data);
+            file.commit();
+        }
+    });
 }
 
 void AiChatPage::loadConversations()
@@ -4875,7 +5184,8 @@ void AiChatPage::loadConversations()
             }
             // 反序列化工具循环中间轮标记与工具循环请求消息（向后兼容：旧数据无此字段时跳过）
             msg.roundTriggeredTools = msgObj["roundTriggeredTools"].toBool(false);
-            msg.toolPhase = msgObj["toolPhase"].toArray();
+            // 中间轮的 toolPhase 是整轮累计序列的重复快照，回放时会被跳过，加载时直接丢弃
+            msg.toolPhase = msg.roundTriggeredTools ? QJsonArray() : msgObj["toolPhase"].toArray();
             // 反序列化用户消息携带的引用列表（向后兼容：旧数据无此字段时为空列表）
             QJsonArray refArray = msgObj["references"].toArray();
             for (const QJsonValue &refVal : refArray)
@@ -4907,8 +5217,12 @@ void AiChatPage::loadConversations()
             conv.messages.append(msg);
         }
 
-        addConversation(conv);
+        // 先只收进数据，按钮列表最后统一重建：以前每读一条对话就重建一次标题
+        // 省略与空提示，几百条对话时启动开销是平方级的。
+        m_conversations.append(conv);
     }
+
+    rebuildConvButtonsForMode();
 }
 
 QString AiChatPage::modelsFilePath() const
@@ -5463,6 +5777,14 @@ void AiChatPage::updateSendButtonIcon(bool streaming)
     {
         return;
     }
+    // 工具每走一步都会刷新一次状态，但流式/空闲的按钮形态其实没变：
+    // 图标和样式表只在真正切换时设置，别重复 setIcon / setStyleSheet 触发重排。
+    if (m_sendIconStateValid && m_sendIconStreamingCached == streaming)
+    {
+        return;
+    }
+    m_sendIconStateValid = true;
+    m_sendIconStreamingCached = streaming;
     if (streaming)
     {
         // 流式中：红色按钮 + 白色方块（中止）
@@ -5731,13 +6053,13 @@ void AiChatPage::onAgentToolCallStarted(const QString &name, const QString &argu
         m_typingIndicator = nullptr;
     }
 
-    // 首次创建步骤容器（位于 AI 气泡之前，透明分组容器，步骤行平铺为纯文字行）
+    // 首次创建步骤容器（位于 AI 气泡之前，带主题色边框的浅底分组）
     if (!m_currentAgentStepsWidget)
     {
         m_currentAgentStepsWidget = new QFrame(m_messageContainer);
         m_currentAgentStepsWidget->setObjectName("agentStepsContainer");
         m_currentAgentStepsLayout = new QVBoxLayout(m_currentAgentStepsWidget);
-        m_currentAgentStepsLayout->setContentsMargins(0, 2, 0, 6);
+        m_currentAgentStepsLayout->setContentsMargins(10, 8, 10, 8);
         m_currentAgentStepsLayout->setSpacing(4);
 
         // 插入到 AI 气泡之前（若已存在），否则插到 stretch 之前
@@ -5837,23 +6159,13 @@ void AiChatPage::rebuildTaskListCard(const QList<AgentTask> &tasks)
         }
         m_messageLayout->insertWidget(insertPos, card);
         m_currentTaskListCard = card;
+        m_taskListRows.clear();
     }
 
     auto *cardLayout = qobject_cast<QVBoxLayout*>(m_currentTaskListCard->layout());
     if (!cardLayout)
     {
         return;
-    }
-
-    // 清空旧内容
-    QLayoutItem *item;
-    while ((item = cardLayout->takeAt(0)) != nullptr)
-    {
-        if (item->widget())
-        {
-            item->widget()->deleteLater();
-        }
-        delete item;
     }
 
     // 统计已完成数
@@ -5865,16 +6177,6 @@ void AiChatPage::rebuildTaskListCard(const QList<AgentTask> &tasks)
             ++doneCount;
         }
     }
-
-    // 标题行：任务清单 + 进度文本
-    auto *headerRow = new QWidget(m_currentTaskListCard);
-    auto *headerLayout = new QHBoxLayout(headerRow);
-    headerLayout->setContentsMargins(0, 0, 0, 0);
-    headerLayout->setSpacing(8);
-
-    auto *titleLabel = new MarkdownOutlinedLabel(tr("任务清单"), m_currentTaskListCard);
-    titleLabel->setObjectName(QStringLiteral("taskListTitle"));
-    headerLayout->addWidget(titleLabel);
 
     // 进度文本徽章
     QString progressText;
@@ -5890,6 +6192,119 @@ void AiChatPage::rebuildTaskListCard(const QList<AgentTask> &tasks)
     {
         progressText = QStringLiteral("%1/%2").arg(doneCount).arg(tasks.size());
     }
+
+    // 任务数量没变就原地更新每一行，不重建控件（AI 每次更新任务清单都会走到这里）
+    if (!tasks.isEmpty() && m_taskListRows.size() == tasks.size())
+    {
+        bool rowsValid = true;
+        for (QWidget *row : m_taskListRows)
+            rowsValid = rowsValid && row;
+        if (rowsValid)
+        {
+            auto updateProp = [](QWidget *w, const char *name, const QString &value) {
+                if (!w || w->property(name).toString() == value)
+                    return;
+                w->setProperty(name, value);
+                w->style()->unpolish(w);
+                w->style()->polish(w);
+            };
+            if (auto *badge = m_currentTaskListCard->findChild<QLabel*>(QStringLiteral("taskListBadge")))
+                badge->setText(progressText);
+            if (auto *bar = m_currentTaskListCard->findChild<QProgressBar*>(QStringLiteral("taskListProgressBar")))
+            {
+                bar->setRange(0, int(tasks.size()));
+                bar->setValue(doneCount);
+            }
+            for (int i = 0; i < tasks.size(); ++i)
+            {
+                const AgentTask &task = tasks.at(i);
+                QWidget *row = m_taskListRows.at(i);
+                auto *iconLabel = row->findChild<QLabel*>(QStringLiteral("taskListStatusIcon"));
+                auto *contentLabel = row->findChild<QLabel*>(QStringLiteral("taskListContent"));
+                auto *prioLabel = row->findChild<QLabel*>(QStringLiteral("taskPriorityChip"));
+                if (!iconLabel || !contentLabel || !prioLabel)
+                {
+                    rowsValid = false;
+                    break;
+                }
+
+                QString icon;
+                if (task.status == QStringLiteral("completed"))
+                {
+                    icon = QStringLiteral("✓");
+                }
+                else if (task.status == QStringLiteral("in_progress"))
+                {
+                    icon = QStringLiteral("◐");
+                }
+                else
+                {
+                    icon = QStringLiteral("○");
+                }
+                updateProp(row, "status", task.status);
+                updateProp(iconLabel, "status", task.status);
+                updateProp(contentLabel, "status", task.status);
+                iconLabel->setText(icon);
+                contentLabel->setText(task.content);
+
+                QFont f = contentLabel->font();
+                const bool strike = task.status == QStringLiteral("completed");
+                if (f.strikeOut() != strike)
+                {
+                    f.setStrikeOut(strike);
+                    contentLabel->setFont(f);
+                }
+
+                QString prioText;
+                QString prioLevel;
+                if (task.priority == QStringLiteral("high"))
+                {
+                    prioText = tr("高");
+                    prioLevel = QStringLiteral("high");
+                }
+                else if (task.priority == QStringLiteral("medium"))
+                {
+                    prioText = tr("中");
+                    prioLevel = QStringLiteral("medium");
+                }
+                else
+                {
+                    prioText = tr("低");
+                    prioLevel = QStringLiteral("low");
+                }
+                updateProp(prioLabel, "level", prioLevel);
+                prioLabel->setText(prioText);
+            }
+            if (rowsValid)
+            {
+                return;
+            }
+        }
+    }
+
+    // 任务数量变化或行控件缺失：清空旧内容后重建
+    m_taskListRows.clear();
+    QLayoutItem *item;
+    while ((item = cardLayout->takeAt(0)) != nullptr)
+    {
+        if (item->widget())
+        {
+            item->widget()->deleteLater();
+        }
+        delete item;
+    }
+
+    // 标题行：任务清单 + 进度文本
+    auto *headerRow = new QWidget(m_currentTaskListCard);
+    auto *headerLayout = new QHBoxLayout(headerRow);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(8);
+
+    auto *titleLabel = new MarkdownOutlinedLabel(tr("任务清单"), m_currentTaskListCard);
+    titleLabel->setObjectName(QStringLiteral("taskListTitle"));
+    headerLayout->addWidget(titleLabel);
+
+    // 进度文本徽章（文本已在上面算好）
     auto *progressBadge = new MarkdownOutlinedLabel(progressText, m_currentTaskListCard);
     progressBadge->setObjectName(QStringLiteral("taskListBadge"));
     progressBadge->setAlignment(Qt::AlignCenter);
@@ -5989,6 +6404,7 @@ void AiChatPage::rebuildTaskListCard(const QList<AgentTask> &tasks)
         rowLayout->addWidget(prioLabel);
 
         cardLayout->addWidget(row);
+        m_taskListRows.append(row);
 
         // 任务行之间加细分隔线（最后一行不加）
         if (i < tasks.size() - 1)
@@ -6623,19 +7039,19 @@ void AiChatPage::applyToolStepFinish(QWidget *card, const QString &resultSummary
     }
 }
 
-void AiChatPage::rebuildToolStepCards(const QList<AgentToolCall> &toolCalls)
+QWidget *AiChatPage::createAgentStepsWidget(const QList<AgentToolCall> &toolCalls)
 {
     if (toolCalls.isEmpty())
     {
-        return;
+        return nullptr;
     }
 
-    // 创建步骤容器（透明，仅作布局分组，步骤行直接平铺在消息流中）
-    m_currentAgentStepsWidget = new QFrame(m_messageContainer);
-    m_currentAgentStepsWidget->setObjectName("agentStepsContainer");
-    m_currentAgentStepsLayout = new QVBoxLayout(m_currentAgentStepsWidget);
-    m_currentAgentStepsLayout->setContentsMargins(0, 2, 0, 6);
-    m_currentAgentStepsLayout->setSpacing(4);
+    // 步骤容器（带主题色边框的浅底分组，步骤行直接平铺在消息流中）
+    auto *stepsWidget = new QFrame(m_messageContainer);
+    stepsWidget->setObjectName("agentStepsContainer");
+    auto *stepsLayout = new QVBoxLayout(stepsWidget);
+    stepsLayout->setContentsMargins(10, 8, 10, 8);
+    stepsLayout->setSpacing(4);
 
     // 历史卡片直接以完成态创建
     for (const AgentToolCall &tc : toolCalls)
@@ -6667,15 +7083,19 @@ void AiChatPage::rebuildToolStepCards(const QList<AgentToolCall> &toolCalls)
             errLabel->style()->polish(errLabel);
             card->findChild<QWidget*>("agentToolStepDetails")->layout()->addWidget(errLabel);
         }
-        m_currentAgentStepsLayout->addWidget(card);
+        stepsLayout->addWidget(card);
     }
 
-    // 插入到 stretch 之前
-    m_messageLayout->insertWidget(m_messageLayout->count() - 1, m_currentAgentStepsWidget);
+    return stepsWidget;
+}
 
-    // 重置（历史加载不保留这些指针，避免被 onStreamFinished 误清）
-    m_currentAgentStepsWidget = nullptr;
-    m_currentAgentStepsLayout = nullptr;
+void AiChatPage::rebuildToolStepCards(const QList<AgentToolCall> &toolCalls)
+{
+    if (QWidget *steps = createAgentStepsWidget(toolCalls))
+    {
+        // 插入到 stretch 之前
+        m_messageLayout->insertWidget(m_messageLayout->count() - 1, steps);
+    }
 }
 
 // ============================

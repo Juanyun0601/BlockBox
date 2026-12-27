@@ -1,18 +1,15 @@
 /**
  * @file   HorizonAndroidApp.h
- * @brief  安卓端 Rust 版：社区移植版（Starling / 原 Horizon Android）的检测、下载与启动
+ * @brief  安卓端 Rust 版：内置 Starling/Sunrise 引擎（原 Horizon Android）的启动
  * @author BlockBox Team
  * @date   2026-12-11
  *
- * Horizon 官方只发 Windows / macOS / Linux 的桌面包，安卓上没有可直接执行的
- * 二进制。真正能在手机上跑的是社区移植版 Starling（仓库原名 Horizon Android）：
- * 它是一个独立 App，自带启动器、触摸操作和资源下载（首次约 500 MB，从 Mojang
- * 官方地址取），存档与账号都放在它自己的 App 私有目录里。
+ * Horizon 官方只发 Windows / macOS / Linux 的桌面包。手机上的 Rust 本体现在直接
+ * 内置在方块盒子里了：原生引擎、游戏本体和启动器都在同一个 APK 里，不再需要
+ * 用户另装 Starling，也不在运行时下载 APK。
  *
- * 所以方块盒子在安卓上做的是「壳的壳」：
- *   检测它有没有装 → 没有就按本机 ABI 下对应 APK 并拉起系统安装器 → 装好后一键启动。
- * 游戏内的资源准备、账号登录、存档管理仍然由 Starling 自己负责（方块盒子读不到
- * 它的私有目录，这是安卓系统的限制）。
+ * 方块盒子在安卓上只负责把用户带进这个内置的 Rust 版启动器；账号、实例、存档、
+ * 模组、资源包、光影、皮肤和设置都由内置启动器统一管理。
  *
  * 桌面平台下所有接口安全返回「没有安卓运行时」，调用方无需平台判断。
  */
@@ -20,66 +17,175 @@
 #ifndef HORIZONANDROIDAPP_H
 #define HORIZONANDROIDAPP_H
 
-#include <QDateTime>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QStringList>
-
-class HorizonDownload;
-class QNetworkAccessManager;
-class QNetworkReply;
+#include <QVector>
 
 namespace HorizonAndroidApp {
 
 /** 当前是否安卓运行时（桌面恒为 false） */
 bool isAndroidRuntime();
 
-/**
- * @brief 已知的包名候选
- *
- * 项目从 Horizon Android 改名成 Starling 的过程中包名有可能再变，
- * 这里先按已知包名精确匹配，匹配不到再按「名字像它」兜底扫描。
- */
+/** 兼容旧调用：已知的上游包名（内置后不再用于检测） */
 QStringList knownPackageIds();
 
-/** 已安装的移植版信息 */
+/** 内置移植版信息 */
 struct InstalledInfo
 {
     bool installed = false;
-    QString packageId;   ///< 实际命中的包名（启动时用）
-    QString versionName; ///< 例如 0.9.2，读不到时为空
+    QString packageId;   ///< 当前应用包名（内置后就是方块盒子自己）
+    QString versionName; ///< 内置引擎版本，例如 0.9.3
 };
 
-/** 上游发行版信息 */
+/** 内置引擎版本信息 */
 struct ReleaseInfo
 {
     bool valid = false;
-    QString tag;         ///< 例如 v0.9.2
-    QString name;        ///< 发行标题
-    QDateTime publishedAt;
-    QString pageUrl;     ///< 发行的网页地址
-    QString apkAssetName;///< 选中的 APK 文件名
-    QString apkUrl;      ///< 选中的 APK 直链
-    qint64 apkSize = 0;  ///< APK 大小（字节，0 表示未知）
+    bool bundled = true; ///< 随方块盒子安装包内置
+    QString tag;         ///< 例如 0.9.3
+    QString apkAssetName;///< 保留字段（内置后不再使用）
+    qint64 apkSize = 0;  ///< 保留字段（内置后不再使用）
 };
 
-/** 查询本机是否装了移植版（安卓上现查系统包管理器，桌面返回未安装） */
+/** 查询内置 Rust 版状态（安卓上恒为已内置，桌面返回未安装） */
 InstalledInfo installed();
 
-/** 本机 CPU 架构对应的 APK ABI，例如 arm64-v8a / armeabi-v7a / x86_64 / x86 */
+/** 本机 CPU 架构对应的 ABI，例如 arm64-v8a / x86_64 */
 QString deviceAbi();
 
 /** 发行页地址（浏览器打开用） */
 QString releasesPageUrl();
 
-/** 发行版查询接口（GitHub Releases API） */
-QString releaseApiUrl();
-
-/** APK 下载落盘目录：<数据目录>/BlockBox/horizon-android */
+/** Rust 版数据目录（安卓上是 Starling 共享目录） */
 QString downloadDir();
 
+/** 内置引擎实际使用的游戏根目录（有共享存储权限时是 /sdcard/Starling，否则是应用私有目录） */
+QString gameFolder();
+
+/** 内置引擎的私有数据目录（资源准备、账号、日志等） */
+QString privateFolder();
+
+/** 引擎自己准备的 26.3 资源是否已经就绪 */
+bool resourcesReady();
+
+/** 一个 Starling 配置（相当于电脑版的 Rust 实例） */
+struct ProfileInfo
+{
+    quint32 id = 0;       ///< android-launcher.json 里的 profile 值
+    QString name;         ///< 例如 Profile 1
+    QString dir;          ///< profile 的存档 / 模组目录
+    bool active = false;  ///< 当前选中的配置
+};
+
+/** 列出内置 Rust 版的配置，默认配置（id 0）排在最前 */
+QVector<ProfileInfo> profiles();
+
+/** 当前选中的配置 id */
+quint32 activeProfileId();
+
+/** 某个配置的存档 / 模组目录 */
+QString profileDir(quint32 id);
+
+/** 切换配置；不会启动游戏 */
+bool selectProfile(quint32 id, QString *error = nullptr);
+
+/** 新建下一个配置并设为当前配置 */
+bool createProfile(quint32 *newId = nullptr, QString *error = nullptr);
+
+/** 删除一个配置（默认配置不可删）；若删的是当前配置会切回默认配置 */
+bool deleteProfile(quint32 id, QString *error = nullptr);
+
+/** 直接启动指定配置；资源未准备好时返回 false，由界面改为打开启动器 */
+bool launchProfile(quint32 id, QString *error = nullptr);
+
 /**
- * @brief 单例服务：安装状态 / 上游发行版 / APK 下载与安装
+ * 直接进入内置引擎的 26.3 资源准备 / 安装界面（跳过启动器的 Play 页）。
+ * 资源已经准备好时不执行，返回 false 方便界面提示。
+ */
+bool prepareResources(QString *error = nullptr);
+
+/** 打开内置 Rust 版启动器（不直接进游戏） */
+bool openLauncher(QString *error = nullptr);
+
+/** 内置引擎的 android-launcher.json 设置（只读副本） */
+QJsonObject launcherSettings();
+
+/** 修改内置引擎设置：把 values 里的键合并进 android-launcher.json，其它字段保持不变 */
+bool updateLauncherSettings(const QJsonObject &values, QString *error = nullptr);
+
+/** Starling 账户列表里的一项（不含任何令牌） */
+struct AccountInfo
+{
+    QString key;       ///< 用于 selected / offline_selected 的键
+    QString name;      ///< 显示名
+    QString provider;  ///< microsoft / ely / offline
+    QString uuid;      ///< 正版 / Ely.by 账户的 UUID；离线账户为空
+    QString skinUrl;   ///< 云端皮肤地址（如果账号资料里有）
+    QString skinModel; ///< classic / slim
+    bool selected = false;
+    bool offline = false;
+};
+
+/** 列出 accounts.json 里的正版、Ely.by 和离线角色（不读取也不返回令牌） */
+QVector<AccountInfo> starlingAccounts();
+
+/** 当前选中的在线账号（只含资料，不含令牌）；离线或未登录时返回空对象 */
+QJsonObject currentStarlingAccount();
+
+/** 读取指定账号的已保存令牌（只给云端外观等内部操作用，不写日志） */
+bool readStarlingSecrets(const QString &key, QJsonObject *secrets, QString *error = nullptr);
+
+/** 更新一个已有账号的角色资料（名字、皮肤、披风），不改令牌和当前选中项 */
+bool updateStarlingAccountInfo(const QJsonObject &account, QString *error = nullptr);
+
+/** 切换当前角色；离线角色传 offline:<name>，正版角色传账户键 */
+bool selectStarlingAccount(const QString &key, QString *error = nullptr);
+
+/** 添加并选中一个离线角色（1-16 位字母、数字、下划线） */
+bool addStarlingOfflineAccount(const QString &name, QString *error = nullptr);
+
+/** 删除一个离线角色；正版账户的令牌不在方块盒子这边处理 */
+bool removeStarlingOfflineAccount(const QString &name, QString *error = nullptr);
+
+/** 本地衣柜里的一张皮肤（不包含云端皮肤） */
+struct LocalSkinInfo
+{
+    QString id;
+    QString title;
+};
+
+/** 列出本地衣柜（wardrobe）里的皮肤 */
+QVector<LocalSkinInfo> localSkins();
+
+/** 当前账号在本地衣柜里选中的皮肤 / 手臂模型；没有则返回空 / classic */
+QString currentWardrobeAccountKey();
+QString currentLocalSkinId();
+QString currentLocalSkinModel();
+
+/** 本地皮肤图片的绝对路径 */
+QString localSkinImagePath(const QString &id);
+
+/** 某个账号在本地衣柜里选中的皮肤图片路径；没有则为空 */
+QString localSkinImagePathForAccount(const QString &accountKey);
+
+/** 导入一张 64×64 或 64×32 的 PNG 皮肤到本地衣柜 */
+bool importLocalSkin(const QString &filePath, const QString &title, QString *error = nullptr);
+
+/** 把本地皮肤设为当前账号的外观（engine 在下次启动时读取） */
+bool selectLocalSkin(const QString &id, const QString &model, QString *error = nullptr);
+
+/**
+ * 保存一个已登录的正版 / Ely.by 账号：把令牌用与引擎一致的 Android Keystore 密钥
+ * 密封进 accounts/<key>.sealed，并把账号写进 accounts.json 设为当前角色。
+ * account 与 secrets 的结构与 starling-account crate 的 Account / Secrets 相同。
+ */
+bool saveStarlingAccount(const QJsonObject &account, const QJsonObject &secrets,
+                         QString *error = nullptr);
+
+/**
+ * @brief 单例服务：内置 Rust 版状态与启动
  *
  * 只在安卓上有实际动作；桌面下 stateChanged 之类信号不会触发，
  * 界面读取 installed() / latest() 也会得到「未安装 / 无数据」。
@@ -91,52 +197,45 @@ class Service : public QObject
 public:
     static Service *instance();
 
-    /** 刷新安装状态，并在需要时拉取上游最新发行版 */
+    /** 刷新内置状态 */
     void refresh();
 
-    /** 只拉取上游最新发行版；minIntervalMs 内重复调用会直接返回缓存 */
+    /** 兼容旧接口：重新读取内置引擎版本（不再联网） */
     void fetchLatest(bool force = false);
 
-    /** 下载最新版 APK 并在下载完成后拉起系统安装器 */
+    /** 兼容旧接口：打开内置 Rust 版启动器（不再下载/安装 APK） */
     void installLatest();
 
-    /** 取消正在进行的下载 */
+    /** 兼容旧接口：没有复制/下载可取消 */
     void cancelInstall();
 
-    /** 启动已安装的移植版，未安装返回 false 并给出原因 */
+    /** 启动内置 Rust 版，失败时返回 false 并给出原因 */
     bool launch(QString *error = nullptr);
 
     const InstalledInfo &installedInfo() const { return m_installed; }
     const ReleaseInfo &latest() const { return m_latest; }
-    bool isFetching() const { return m_reply != nullptr; }
-    bool isDownloading() const;
-    /** 已装版本低于最新发行版（比较版本号字符串，忽略前缀 v） */
-    bool updateAvailable() const;
+    bool isFetching() const { return false; }
+    bool isDownloading() const { return false; }
+    bool updateAvailable() const { return false; }
     QString lastError() const { return m_error; }
 
 signals:
-    /** 安装状态或最新发行版发生变化 */
+    /** 内置状态或版本信息发生变化 */
     void stateChanged();
-    /** 拉取发行版失败（网络 / 限流 / 没有对应架构的包） */
+    /** 读取内置引擎信息失败 */
     void releaseFailed(const QString &message);
-    /** APK 下载进度（总大小未知时 total 为 -1） */
+    /** 兼容旧接口：内置后不再有下载进度 */
     void downloadProgress(qint64 received, qint64 total);
-    /** 下载 + 拉起安装器结束（ok 为 false 时 message 是原因） */
+    /** 打开内置 Rust 版结束（ok 为 false 时 message 是原因） */
     void installFinished(bool ok, const QString &message);
 
 private:
     explicit Service(QObject *parent = nullptr);
 
-    void applyReleaseJson(const QByteArray &payload);
-    void onDownloadFinished(bool ok, const QString &error, const QString &path);
     void setError(const QString &message);
 
     InstalledInfo m_installed;
     ReleaseInfo m_latest;
-    QDateTime m_lastFetch;
-    QNetworkAccessManager *m_network = nullptr;
-    QNetworkReply *m_reply = nullptr;
-    HorizonDownload *m_download = nullptr;
     QString m_error;
 };
 

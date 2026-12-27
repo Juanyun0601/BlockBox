@@ -246,6 +246,7 @@ void FavoritesPage::clearCards()
             m_cardGridLayout->removeWidget(w);
         if (m_cardFlowLayout)
             m_cardFlowLayout->removeWidget(w);
+        w->hide();
         w->deleteLater();
     }
     m_cardWidgets.clear();

@@ -190,6 +190,7 @@ void CrashReportDialog::initUI()
 
     QPushButton *laterButton = new QPushButton(tr("暂不发送"), card);
     laterButton->setCursor(Qt::PointingHandCursor);
+    laterButton->setToolTip(tr("报告会保留在本地，之后可在「设置 → 高级设置」里发送"));
     laterButton->setStyleSheet(QStringLiteral(
         "QPushButton { background-color: %1; color: %2; border: 1px solid %3;"
         " border-radius: 10px; padding: 7px 18px; font-size: 13px; }"

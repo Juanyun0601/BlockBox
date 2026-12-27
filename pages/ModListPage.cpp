@@ -421,6 +421,7 @@ void ModListPage::clearCards()
     for (QWidget *w : m_cardWidgets)
     {
         m_cardGridLayout->removeWidget(w);
+        w->hide();
         w->deleteLater();
     }
     m_cardWidgets.clear();

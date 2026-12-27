@@ -94,6 +94,8 @@ signals:
     void backToJavaRequested();
     /** 想去实例列表 / 版本页（主窗口负责切页） */
     void instanceListRequested();
+    /** 安卓端账户管理：打开电脑端同款账户管理页 */
+    void accountManagementRequested();
     void instanceChanged(const QString &id);
     /** 分区切换（主窗口据此更新顶栏标题） */
     void sectionChanged(int section);

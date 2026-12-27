@@ -123,7 +123,7 @@ public:
     enum SettingsTabId {
         GeneralTab = 0,   ///< 启动器 > 常规
         InterfaceTab,     ///< 启动器 > 样式（界面设置）
-        ControlTab,       ///< 启动器 > 操作设置（仅手机 / 平板）
+        ControlTab,       ///< 启动器 > 操作设置（手机 / 平板，以及支持电脑触屏控件的平台）
         KeyBindTab,       ///< 启动器 > 按键绑定
         AdvancedTab,      ///< 启动器 > 高级（仅 Java 版）
         GameTab,          ///< 游戏 > 全局游戏（基岩版为基岩游戏设置）
@@ -241,7 +241,7 @@ private:
     void updateZcodePluginStatus();
     void initAboutSettings();
     void initProjectionEditorSettings();
-    /** 移动端「操作设置」：触屏方案、手柄与视角参数 */
+    /** 「操作设置」：触屏方案、电脑触屏控件、手柄与视角参数 */
     void initControlSettings();
     /** 安卓「图形层」：渲染层选择、画面优化、图形层包安装与自检 */
     void initGraphicsSettings();

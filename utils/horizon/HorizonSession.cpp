@@ -253,7 +253,9 @@ void HorizonSession::refreshAccount()
     if (exe.isEmpty()) {
         m_accounts.clear();
         m_signInConfigured = false;
+        m_accountLoaded = true;
         emit accountChanged();
+        resumePendingPlay();
         return;
     }
 
@@ -295,7 +297,9 @@ void HorizonSession::refreshAccount()
 
                 m_accounts = accounts;
                 m_signInConfigured = signInConfigured;
+                m_accountLoaded = true;
                 emit accountChanged();
+                resumePendingPlay();
             });
 
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError) {
@@ -303,11 +307,27 @@ void HorizonSession::refreshAccount()
             return;
         process->deleteLater();
         m_accountProcess = nullptr;
+        m_accountLoaded = true;
         emit accountChanged();
+        resumePendingPlay();
     });
 
     m_accountProcess = process;
     process->start(exe, {QStringLiteral("account"), QStringLiteral("--json")});
+}
+
+void HorizonSession::resumePendingPlay()
+{
+    if (!m_pendingPlay || m_accountProcess)
+        return;
+    const QString instanceId = m_pendingPlayInstanceId;
+    const QString quickSaveName = m_pendingPlaySaveName;
+    const QString quickServer = m_pendingPlayServer;
+    m_pendingPlay = false;
+    m_pendingPlayInstanceId.clear();
+    m_pendingPlaySaveName.clear();
+    m_pendingPlayServer.clear();
+    startPlay(instanceId, quickSaveName, quickServer);
 }
 
 QString HorizonSession::accountName() const
@@ -678,6 +698,17 @@ void HorizonSession::startPlay(const QString &instanceId, const QString &quickSa
     // 启动身份：微软正版交给官方 play（官方自己校验正版）；
     // 离线 / 第三方角色绕开官方校验，由方块盒子直接拉起游戏客户端
     const HorizonLaunchRole role = HorizonIdentity::currentRole();
+    // 刚打开方块盒子（例如双击桌面快捷启动文件）时，Horizon 的账号列表还在后台读：
+    // 这时按「未登录」拦下会误报正版没登录，先等账号状态读完再接着启动
+    if (role == HorizonLaunchRole::Microsoft && m_accounts.isEmpty() && !m_accountLoaded) {
+        m_pendingPlay = true;
+        m_pendingPlayInstanceId = instanceId;
+        m_pendingPlaySaveName = quickSaveName;
+        m_pendingPlayServer = quickServer;
+        if (!m_accountProcess)
+            refreshAccount();
+        return;
+    }
     const bool directLaunch = (role != HorizonLaunchRole::Microsoft);
     const QString playerName = HorizonIdentity::currentAccountName();
 

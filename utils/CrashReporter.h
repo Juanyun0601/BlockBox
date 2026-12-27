@@ -124,6 +124,10 @@ public:
     static bool sendConsent();
     static void setSendConsent(bool consent);
 
+    /** 上次主动弹出崩溃报告确认框的时间（秒级时间戳），同一份报告不再反复打扰 */
+    static qint64 lastPromptedAt();
+    static void setLastPromptedAt(qint64 timestamp);
+
 signals:
     void pendingCountChanged(int count);
 

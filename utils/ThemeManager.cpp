@@ -930,8 +930,8 @@ QFrame#aiChatInputBox[focused="true"] {
     border: 1.5px solid PRIMARY_COLOR;
 }
 QFrame#aiChatUserBubble {
-    background: rgba(42, 42, 42, 0.9);
-    border: 1px solid #4a4a4a;
+    background: PRIMARY_COLOR;
+    border: 1px solid PRIMARY_COLOR;
 }
 QFrame#aiChatAiBubble {
     background: rgba(26, 26, 26, 0.92);

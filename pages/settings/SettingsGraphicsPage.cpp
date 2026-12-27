@@ -117,8 +117,8 @@ void SettingsPage::initGraphicsSettings()
 
     QHBoxLayout *installRow = appendSettingRow(statusCard,
         tr("图形层包"),
-        tr("安装包自带一份图形层，开箱可用；这里可以从依赖清单安装更新包。"),
-        tr("图形层包放在应用私有目录里，装上后会优先于内置的那一份使用。"), true);
+        tr("图形层不再随安装包内置，第一次用到时在这里或新手引导里下载安装。"),
+        tr("图形层包放在应用私有目录里；装好后启动游戏会自动用它。"), true);
     auto *installBox = new QWidget();
     auto *installLayout = new QHBoxLayout(installBox);
     installLayout->setContentsMargins(0, 0, 0, 0);
@@ -333,7 +333,7 @@ void SettingsPage::refreshGraphicsLayerStatus()
     }
     if (m_gfxDetailLabel) {
         m_gfxDetailLabel->setText(layer.dir.isEmpty()
-            ? tr("没有找到窗口层（libglfw.so）或图形翻译层，游戏无法出画面。请重新安装方块盒子。")
+            ? tr("没有找到窗口层（libglfw.so）或图形翻译层，游戏无法出画面。请在「图形层包」里检查更新并安装。")
             : tr("目录：%1").arg(layer.dir));
         m_gfxDetailLabel->setVisible(!layer.dir.isEmpty());
     }
@@ -362,7 +362,7 @@ void SettingsPage::refreshGraphicsLayerStatus()
             m_gfxInstallLabel->setText(tr("还没拿到图形层清单，点「检查更新」试试"));
         } else if (!graphics.available) {
             m_gfxInstallLabel->setText(graphics.note.isEmpty()
-                ? tr("图形层包尚未发布，当前用启动器内置的那一份")
+                ? tr("图形层包尚未发布，暂时装不了")
                 : graphics.note);
         } else if (graphics.installed) {
             m_gfxInstallLabel->setText(graphics.needsUpdate()

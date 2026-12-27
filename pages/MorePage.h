@@ -15,11 +15,14 @@
 #pragma once
 
 #include <QList>
+#include <QPointer>
+#include <QPoint>
 #include <QWidget>
 
 #include "utils/plugin/PluginInfo.h"
 
 class FlowLayout;
+class UiDropIndicator;
 
 class MorePage : public QWidget
 {
@@ -40,35 +43,37 @@ public:
      */
     void setPluginEntries(const QList<PluginPageEntry> &entries);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 signals:
-    /** 点了「方块图书馆」卡片 */
-    void libraryRequested();
-    /** 点了「方块皮肤站」卡片 */
-    void skinStationRequested();
-    /** 点了「种子地图」卡片 */
-    void seedMapRequested();
-    /** 点了「投影编辑器」卡片 */
-    void projectionEditorRequested();
-    /** 点了「文件传输」卡片 */
-    void transferRequested();
-    /** 点了「多线程下载」卡片 */
-    void multiThreadDownloadRequested();
-    /** 点了「内存优化」卡片 */
-    void memoryOptimizeRequested();
+    /** 点了某个入口卡片（entryId 与界面编辑/侧边栏共用的稳定标识） */
+    void entryRequested(const QString &entryId);
     /** 迁移向导已关闭（openInstances=true 表示用户点了「查看实例列表」） */
     void migrationFinished(bool openInstances);
-    /** 点了「新手引导」卡片 */
-    void onboardingRequested();
     /** 点了插件提供的入口（pluginId 为插件 ID，entryId 为入口 ID） */
     void pluginEntryRequested(const QString &pluginId, const QString &entryId);
 
 private:
     void buildUi();
+    /** 按「界面编辑」保存的顺序重建全部入口卡片 */
+    void rebuildEntryCards();
     /** 清空并重建插件入口卡片（按当前条目列表） */
     void rebuildPluginCards();
+    void applyEditHighlights();
+    void runMigrationEntry();
+    /** 编辑模式下主入口卡片流的拖拽落点 */
+    bool handleCardsDrop(QEvent *event);
 
+    QWidget *m_entryCardsHost = nullptr;  // 全部入口卡片流的宿主容器
+    FlowLayout *m_entryFlow = nullptr;     // 全部入口卡片流
     QWidget *m_pluginSection = nullptr;  // 「插件入口」标题 + 卡片流的外壳
     QWidget *m_pluginCardsHost = nullptr; // 卡片流的宿主容器
     FlowLayout *m_pluginFlow = nullptr;   // 插件入口卡片流
     QList<PluginPageEntry> m_pluginEntries;
+
+    // 编辑模式拖拽排序
+    UiDropIndicator *m_dropIndicator = nullptr;
+    QPointer<QWidget> m_dragPressCard;
+    QPoint m_dragPressPos;
 };

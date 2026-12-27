@@ -163,7 +163,7 @@ const SettingsFeatureEntry kSettingsEntries[] = {
     // 顺序与设置子导航的「启动器 / 游戏 / AI / 更多」分组一致
     {QT_TR_NOOP("常规"), "常规 常规设置 基础设置 语言 检查更新 启动 关闭 cg cgsz", 0, false},
     {QT_TR_NOOP("样式"), "样式 界面设置 界面 外观 主题 主题色 深色 浅色 壁纸 字体 动画 毛玻璃 ys jmsz", 1, false},
-    {QT_TR_NOOP("操作设置"), "操作设置 触屏 手柄 摇杆 视角 czsz", 2, false},
+    {QT_TR_NOOP("操作设置"), "操作设置 触屏 电脑触屏 电脑控件 触控 手柄 摇杆 视角 czsz", 2, false},
     {QT_TR_NOOP("按键绑定"), "按键绑定 按键 快捷键 热键 组合键 ajbd", 3, false},
     {QT_TR_NOOP("高级"), "高级 高级设置 代理 镜像源 诊断 网络 下载源 缓存 日志 gjsz", 4, true},
     {QT_TR_NOOP("全局游戏"), "全局游戏 全局游戏设置 游戏设置 游戏参数 分辨率 全屏 窗口 qjyx qjyxsz", 5, false},

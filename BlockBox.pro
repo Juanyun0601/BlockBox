@@ -97,6 +97,7 @@ SOURCES += \
     components/CardMetaLabel.cpp \
     components/TaskBar.cpp \
     components/SideBar.cpp \
+    components/InterfaceEditBar.cpp \
     components/SystemTray.cpp \
     components/LaunchTaskCard.cpp \
 components/CustomCheckBox.cpp \
@@ -155,6 +156,7 @@ components/ProgressDialog.cpp \
      components/TouchLayoutEditorDialog.cpp \
      components/FclLayoutDownloadDialog.cpp \
      components/BedrockInstanceAssistantWindow.cpp \
+     components/RustInstanceAssistantWindow.cpp \
      components/BackgroundWidget.cpp \
      components/PanoramaSkyRenderer.cpp \
      components/NewsCard.cpp \
@@ -211,6 +213,8 @@ components/ProjectionBuildGuideDialog.cpp \
      pages/RustInstanceWorkspacePage.cpp \
      pages/RustInstanceContentPage.cpp \
      pages/RustInstanceLogPage.cpp \
+     pages/RustInstanceAssistantHomePage.cpp \
+     pages/RustInstanceAssistantContentPage.cpp \
      pages/RustResourcesPage.cpp \
      utils/GameEdition.cpp \
      utils/horizon/HorizonPaths.cpp \
@@ -245,6 +249,13 @@ pages/settings/SettingsAdvancedPage.cpp \
     pages/settings/SettingsBedrockGamePage.cpp \
     pages/settings/SettingsRustPage.cpp \
     pages/settings/RustInstanceSettingsPage.cpp \
+    pages/settings/StarlingSettingsPage.cpp \
+    pages/settings/StarlingAccountsPage.cpp \
+    pages/settings/StarlingSkinsPage.cpp \
+    pages/settings/StarlingResourcesPage.cpp \
+    pages/settings/StarlingMicrosoftLoginDialog.cpp \
+    pages/settings/StarlingElyLoginDialog.cpp \
+    pages/settings/StarlingCloudSkinsDialog.cpp \
      pages/settings/SettingsControlPage.cpp \
      pages/settings/SettingsGraphicsPage.cpp \
      pages/settings/BedrockInstanceSettingsPage.cpp \
@@ -289,6 +300,8 @@ pages/settings/SettingsAdvancedPage.cpp \
     pages/TaskListPage.cpp \
     pages/TaskDetailPage.cpp \
     utils/SettingsManager.cpp \
+    utils/UiLayoutStore.cpp \
+    utils/UiDragDrop.cpp \
     utils/QuickLaunchManager.cpp \
     utils/MobileControlSettings.cpp \
     utils/MobileGraphicsSettings.cpp \
@@ -411,6 +424,7 @@ pages/settings/SettingsAdvancedPage.cpp \
        pages/BedrockContentDetailPage.cpp \
         utils/bedrock/BedrockContentInstaller.cpp \
      pages/OnboardingWizard.cpp \
+    pages/PromoSharePage.cpp \
     utils/JavaScanWorker.cpp \
     utils/LauncherImporter.cpp \
     utils/MigrationService.cpp \
@@ -601,6 +615,7 @@ HEADERS += \
     components/CardMetaLabel.h \
     components/TaskBar.h \
     components/SideBar.h \
+    components/InterfaceEditBar.h \
     components/SystemTray.h \
     components/LaunchTaskCard.h \
 components/CustomCheckBox.h \
@@ -661,6 +676,7 @@ components/ProgressDialog.h \
        components/TouchLayoutEditorDialog.h \
        components/FclLayoutDownloadDialog.h \
        components/BedrockInstanceAssistantWindow.h \
+       components/RustInstanceAssistantWindow.h \
        components/NewsCard.h \
      components/HomeAnnouncementBar.h \
      components/HomeFriendsPanel.h \
@@ -715,6 +731,8 @@ components/ProjectionBuildGuideDialog.h \
          pages/RustInstanceWorkspacePage.h \
          pages/RustInstanceContentPage.h \
          pages/RustInstanceLogPage.h \
+         pages/RustInstanceAssistantHomePage.h \
+         pages/RustInstanceAssistantContentPage.h \
          pages/RustResourcesPage.h \
          utils/GameEdition.h \
          utils/horizon/HorizonPaths.h \
@@ -758,6 +776,8 @@ components/ProjectionBuildGuideDialog.h \
     pages/TaskListPage.h \
     pages/TaskDetailPage.h \
     utils/SettingsManager.h \
+    utils/UiLayoutStore.h \
+    utils/UiDragDrop.h \
     utils/QuickLaunchManager.h \
     utils/MobileControlSettings.h \
     utils/MobileGraphicsSettings.h \
@@ -897,6 +917,7 @@ components/ProjectionBuildGuideDialog.h \
        pages/BedrockContentDetailPage.h \
         utils/bedrock/BedrockContentInstaller.h \
      pages/OnboardingWizard.h \
+    pages/PromoSharePage.h \
     pages/InstanceManagePage.h \
     pages/InstanceModsPage.h \
     pages/InstanceOverviewPage.h \
@@ -919,6 +940,13 @@ pages/ProjectionManagePage.h \
     pages/settings/SettingsBedrockGamePage.h \
     pages/settings/SettingsRustPage.h \
     pages/settings/RustInstanceSettingsPage.h \
+    pages/settings/StarlingSettingsPage.h \
+    pages/settings/StarlingAccountsPage.h \
+    pages/settings/StarlingSkinsPage.h \
+    pages/settings/StarlingResourcesPage.h \
+    pages/settings/StarlingMicrosoftLoginDialog.h \
+    pages/settings/StarlingElyLoginDialog.h \
+    pages/settings/StarlingCloudSkinsDialog.h \
     pages/settings/BedrockInstanceSettingsPage.h \
       utils/JavaScanWorker.h \
     utils/LauncherImporter.h \
@@ -926,6 +954,7 @@ pages/ProjectionManagePage.h \
     utils/LauncherLogger.h \
     utils/FileOpStepLog.h \
     utils/JavaDownloader.h \
+    utils/PromoShareSchedule.h \
      utils/mod/ModData.h \
       utils/WebpLoader.h \
       utils/ThumbnailProvider.h \
@@ -1099,7 +1128,8 @@ pages/ProjectionManagePage.h \
     utils/Shimu/ShimuAuth.h \
     utils/Shimu/ShimuProjectionApi.h \
     components/AiModelFetchRow.h \
-    utils/TouchScroll.h
+    utils/TouchScroll.h \
+    utils/MobileResourceListHint.h
 
 FORMS += \
     mainwindow.ui
@@ -1186,8 +1216,9 @@ win32: {
     TARGET = BlockBoxWindows
     DEFINES += WINDOWS_OS
     RC_ICONS = Images/icon.ico
-    # Kill any running instance before linking to avoid permission error
-    QMAKE_PRE_LINK = -taskkill /f /im $${TARGET}.exe 2>nul
+    # 重新链接前先请正在运行的实例正常退出（走托盘退出的同一条收尾流程），
+    # 避免直接强杀留下「上次没有正常结束」的记录；旧版本没有这个退出通道时再 taskkill 兜底。
+    QMAKE_PRE_LINK = -powershell -NoProfile -ExecutionPolicy Bypass -File $$shell_path($$PWD/tools/quit-running-blockbox.ps1) 2>nul$$escape_expand(\n\t)-taskkill /f /im $${TARGET}.exe 2>nul
     # 鸿蒙端进程内运行环境是 OHOS/POSIX 专用实现（dladdr/opendir、ohos 事件接口），
     # Windows 桌面版编不了也不需要；调用方全部包在 HARMONY_OS 里，排除后不影响 Windows 构建与运行。
     SOURCES -= \
@@ -1233,6 +1264,9 @@ android: {
 
     # Android SDK/NDK settings
     ANDROID_PACKAGE_SOURCE_DIR = $$PWD/android
+    # 安卓 Rust 版本体（Starling/Sunrise）随 APK 内置：打包前运行
+    # android/sync_starling_engine.ps1 -Abi <abi>，把上游引擎库和资产同步到
+    # android/libs 与 android/assets；运行时不再下载/安装独立的 Starling。
 
     # Minimum SDK version
     ANDROID_MIN_SDK_VERSION = 24
@@ -1259,50 +1293,15 @@ android: {
         warning("android/native/libboat.so 缺失：游戏画面注入会失败（请按 运维手册 里的命令重新编译）")
     }
 
-    # ── ZL2 运行组件（GL 翻译层 / SDL3 / LWJGL 安卓原生库）──
-    # 见 third_party/zalith/NOTICE.txt：取自 Zalith Launcher 2（同为 GPL-3.0）。
-    # 这些库要随包进 lib/<abi>/，游戏启动时由 LWJGL / 渲染层直接加载。
-    # 按 ABI 分目录（libs/<abi>/），否则 x86_64 包里会混进 arm64 的 .so。
-    ZL2_LIBS_DIR = $$PWD/third_party/zalith/libs/$${ANDROID_ABIS}
-    ZL2_LIBS = \
-        libng_gl4es.so \
-        libgl4es_114.so \
-        libshaderconv.so \
-        libopenal.so \
-        libSDL3.so \
-        libc++_shared.so \
-        libfreetype.so \
-        libshaderc.so \
-        libjnidispatch.so \
-        liblwjgl.so \
-        liblwjgl_opengl.so \
-        liblwjgl_stb.so \
-        liblwjgl_tinyfd.so \
-        liblwjgl_vma.so \
-        liblwjgl_nanovg.so \
-        liblwjgl_spng.so
-    # 注意：libSDL3.so 和 liblwjgl*.so 不能放进 ANDROID_EXTRA_LIBS。
-    # androiddeployqt 会把它们写进 libs.xml，Qt 启动时立刻 System.loadLibrary 一遍，
-    # 而 libSDL3.so 的 JNI_OnLoad 会去查 org.libsdl.app.SDLActivity（我们没有这个类），
-    # 直接 abort —— 真机上表现就是「白闪一下回桌面、连日志都没有」。
-    for (zl2_lib, ZL2_LIBS) {
-        exists($$ZL2_LIBS_DIR/$$zl2_lib) {
-            ANDROID_EXTRA_LIBS += $$ZL2_LIBS_DIR/$$zl2_lib
-        }
-    }
-
-    # ── 图形层窗口层（libglfw.so）──
-    # LWJGL 的 GLFW 绑定只认这个名字。源码与鸿蒙版共用一份
-    # （harmony/glfw/src/bb_glfw.cpp，安卓后端走 ANativeWindow + libboat 自带的事件队列），
-    # 由 android/glfw/build-glfw-so.ps1 用 NDK 编出来。缺了它游戏会在建窗口那一步失败。
-    for (abi, ANDROID_ABIS) {
-        GFX_GLFW_SO = $$PWD/android/glfw/out/$$abi/libglfw.so
-        exists($$GFX_GLFW_SO) {
-            ANDROID_EXTRA_LIBS += $$GFX_GLFW_SO
-        } else {
-            warning("android/glfw/out/$$abi/libglfw.so 缺失：安卓端游戏画不出画面（先跑 android/glfw/build-glfw-so.ps1）")
-        }
-    }
+    # ── 图形层（窗口层 libglfw.so / GL 翻译层 / LWJGL 原生库与 jar）──
+    # 不再内置进 APK：用 deps/pack_android_graphics.ps1 打包后上传到依赖发布页，
+    # 客户端按 deps/android-runtime.json 的 graphics 依赖下载到应用私有目录
+    # （BlockBox/graphics/<id>），启动游戏时再铺到内部 natives 目录使用。
+    # 这样每个 APK 能省掉约 45 MB；打包脚本的源文件仍在
+    # android/glfw/out/<abi>/ 和 third_party/zalith/libs/<abi>/。
+    # 注意：libSDL3.so / liblwjgl*.so 不能直接塞进 ANDROID_EXTRA_LIBS，否则
+    # androiddeployqt 会把它们写进 libs.xml 让 Qt 开屏自动加载，SDL3 的 JNI_OnLoad
+    # 找不到 org.libsdl.app.SDLActivity 会直接把进程 abort。
 
     # Android permissions (added via AndroidManifest.xml)
     # INTERNET, WRITE_EXTERNAL_STORAGE, READ_EXTERNAL_STORAGE, etc.

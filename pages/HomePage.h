@@ -10,7 +10,9 @@
 #include <QDateTime>
 #include <QLabel>
 #include <QMap>
+#include <QPoint>
 #include <QPushButton>
+#include <QPointer>
 #include <QStringList>
 #include <QTimer>
 #include <QVector>
@@ -20,6 +22,7 @@
 
 class PerfMonitorCard;
 class PerformanceDetailDialog;
+class UiDropIndicator;
 class HardwareMonitor;
 class RingGauge;
 class AnalogClock;
@@ -196,6 +199,17 @@ private:
   // 首页布局（默认）
   void rebuildContent();
   QWidget* sectionWidget(const QString &type);
+  /** 界面编辑：在大卡片或卡内小按钮上点选（统一从全局事件过滤器进来） */
+  bool handleEditMouseEvent(QObject *watched, QEvent *event);
+  void applyEditSelection();
+  /** 编辑模式开关：显示/隐藏每张大卡片右上角的「调整」按钮 */
+  void updateEditHandles();
+  /** 开始拖拽当前按住的首页卡片 / 卡内小按钮 */
+  void startEditDrag();
+  /** 编辑模式下首页内容区的拖拽落点（大卡片排序 / 卡内小按钮排序） */
+  bool handleHomeDrop(QEvent *event);
+  /** 当前版本「资源下载」小按钮的排序 key（quicklinks/java 等） */
+  QString quickLinksOrderKey() const;
 
   // Section 1: Carousel（轮播 + 右侧当前皮肤预览面板）
   QWidget* createCarouselSection();
@@ -303,7 +317,11 @@ private:
 
   // Section 4: Websites
   QWidget* createWebsitesSection();
-  QWidget* createWebsiteCard(const QString &name, const QString &url);
+  void rebuildWebsitesContent();
+  QWidget* createWebsiteCard(const QString &name, const QString &url,
+                             const QString &id, const QString &key);
+  QWidget *m_websitesContainer = nullptr;
+  FlowLayout *m_websitesLayout = nullptr;
 
   // Section 5: Performance
   QWidget* createPerformanceSection();
@@ -357,11 +375,18 @@ private:
 
   // 布局骨架
   QVBoxLayout *m_mainLayout = nullptr;         // 顶层布局
-  QWidget *m_carouselSlot = nullptr;           // 默认模式轮播容器（24px 侧边距 + 24px 顶部间距）
-  QVBoxLayout *m_carouselSlotLayout = nullptr;
   QWidget *m_contentArea = nullptr;            // 默认模式内容容器（带 24px 边距）
   QVBoxLayout *m_contentLayout = nullptr;
   QMap<QString, QWidget*> m_sectionWidgets;    // 卡片类型 → 已构建的区块控件（缓存复用）
+  QPointer<QWidget> m_editHighlightWidget;      // 编辑模式下当前高亮的首页元素
+
+  // 编辑模式拖拽排序
+  UiDropIndicator *m_dropIndicator = nullptr;
+  QPointer<QWidget> m_editPressTarget;
+  QPoint m_editPressGlobalPos;
+  QString m_editPressKind;
+  QString m_editPressId;
+  QString m_editPressParent;
 
   // 辅助方法：格式化相对时间
   QString formatRelativeTime(const QDateTime &time) const;

@@ -3,6 +3,7 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPoint>
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -12,6 +13,8 @@
 #include <QPropertyAnimation>
 #include <QSequentialAnimationGroup>
 #include <QPointer>
+
+class UiDropIndicator;
 
 #include "utils/GameEdition.h"
 
@@ -124,6 +127,17 @@ private:
     void updateTitleElision();
     void updateInstanceNameElision();
     void rotateTitleText();
+    /** 按「界面编辑」里保存的顺序重排左侧功能按钮（编辑按钮固定在最后） */
+    void applyButtonOrder();
+    /** 编辑模式下点顶栏按钮：选中它，而不是执行原来的动作 */
+    void handleFuncButtonClicked(const QString &id);
+    void updateFuncButtonHighlight();
+    void updateEditButtonState();
+    QString funcButtonId(QPushButton *button) const;
+    /** 编辑模式下功能按钮条的拖拽落点 */
+    bool handleFuncCardDrop(QEvent *event);
+    /** 编辑模式下锁住顶栏其余入口，只留功能按钮与窗口控制键 */
+    void applyEditLock(bool enabled);
     void setSearchHintForTitle(const QString &title);
     void animateTitleSwitch();
     void stopTitleAnimation();
@@ -139,9 +153,12 @@ private:
 
     // Left section - function buttons card
     QWidget *m_funcCard;
+    QHBoxLayout *m_funcCardLayout = nullptr;
     QPushButton *m_backButton;
     QPushButton *m_scrollToTopBtn;
     QPushButton *m_refreshBtn;
+    /** 界面编辑模式开关：固定在功能按钮行最右侧 */
+    QPushButton *m_editBtn = nullptr;
     /** 扫码按钮：只有手机端（且构建带相机能力）才创建，桌面端恒为 nullptr */
     QPushButton *m_scanBtn = nullptr;
 
@@ -202,6 +219,11 @@ private:
     QPushButton *m_minimizeBtn;
     QPushButton *m_maximizeBtn;
     QPushButton *m_closeBtn;
+
+    // 编辑模式拖拽排序
+    UiDropIndicator *m_dropIndicator = nullptr;
+    QPointer<QPushButton> m_dragPressBtn;
+    QPoint m_dragPressPos;
 };
 
 #endif // TOPBAR_H

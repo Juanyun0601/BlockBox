@@ -61,6 +61,7 @@ class QToolButton;
 class QVBoxLayout;
 
 class FlowLayout;
+class StarlingAccountsPage;
 
 namespace ForumKit
 {
@@ -94,6 +95,8 @@ public slots:
 public:
     /** 从社区页「通知」按钮跳进来：切到通知页签 */
     void openNotificationsTab();
+    /** 安卓端 Rust 账户管理页的页签联动：按电脑端的一级分组打开账户管理页 */
+    void openAccountGroup(int group);
 
     /**
      * @brief 按当前版本切换角色页的正版角色卡片
@@ -132,6 +135,9 @@ signals:
 
     /** 角色页上点「正版角色」卡片（Java 版 / 双击）：去 Rust 版「账号」页重新登录 / 换微软账号 */
     void rustAccountRequested();
+
+    /** 安卓端 Rust 角色页的「制作皮肤」：打开内置 Starling 皮肤页 */
+    void starlingSkinsRequested();
 
     /** 点击自己的主题 / 回复 / 收藏 / 通知：在启动器内打开帖子详情 */
     void threadOpenRequested(int threadId);
@@ -536,6 +542,8 @@ private:
 
     void clearLayout(QVBoxLayout *layout);
     void setTabHint(const QString &text);
+    /** 安卓端 Rust 模式：角色页签由内置 Starling 角色页面接管 */
+    void updateAndroidStarlingRolesHint();
     void scrollToTop();
 
     // ── 首次进入的聚光灯引导 ──
@@ -706,6 +714,9 @@ private:
     bool m_pointsShopLoaded = false;
     // 角色页（游戏账户瀑布流）
     QWidget *m_charactersPage = nullptr;
+    QWidget *m_charactersHeader = nullptr;
+    QWidget *m_charactersContainer = nullptr;
+    StarlingAccountsPage *m_starlingAccountsPage = nullptr;
     MasonryLayout *m_charactersLayout = nullptr;
     QPushButton *m_addCharacterBtn = nullptr;
     QHash<QString, QLabel *> m_characterCovers;   ///< 账户名 → 封面控件（异步换皮肤时只重画这张）

@@ -2272,8 +2272,8 @@ void OnboardingWizard::buildStep5()
 /* ============================================================
  * 安卓专属步骤：安装图形层
  * 手机只有 OpenGL ES，电脑版 Minecraft 要靠图形层（窗口层 libglfw.so + GL 翻译层
- * + LWJGL 原生库）把画面翻译过来。这一页让用户第一次就知道这回事，
- * 并当场检测 / 安装：有更新包就从依赖清单装，没有就把内置的那一套加载校验一遍。
+ * + LWJGL 原生库）把画面翻译过来。图形层不再随安装包内置，这一页让用户第一次
+ * 就知道这回事，并当场从依赖清单下载安装。
  * ============================================================ */
 void OnboardingWizard::buildStepGraphics()
 {
@@ -2293,7 +2293,8 @@ void OnboardingWizard::buildStepGraphics()
 
     QLabel *desc = new QLabel(
         tr("手机只有 OpenGL ES，电脑版《我的世界》要跑起来，得先把画面翻译成手机能画的样子。"
-           "这一层叫图形层，安装包里已经带了一份，这里确认一下它在这台设备上能用。"),
+           "这一层叫图形层，不随方块盒子安装包内置，第一次用到时在这里下载安装，"
+           "装好后启动游戏会自动用它。"),
         page);
     desc->setObjectName(QStringLiteral("obwPageDesc"));
     desc->setWordWrap(true);
@@ -2354,7 +2355,7 @@ void OnboardingWizard::buildStepGraphics()
     // ── 按钮 ──
     QHBoxLayout *actions = new QHBoxLayout();
     actions->setSpacing(10);
-    m_obGfxPrimaryBtn = new QPushButton(tr("\u5B89\u88C5 / \u51C6\u5907\u56FE\u5F62\u5C42"), statusBlock);
+    m_obGfxPrimaryBtn = new QPushButton(tr("\u4E0B\u8F7D\u5E76\u5B89\u88C5\u56FE\u5F62\u5C42"), statusBlock);
     m_obGfxPrimaryBtn->setObjectName(QStringLiteral("obwBtnPrimary"));
     m_obGfxPrimaryBtn->setCursor(Qt::PointingHandCursor);
     QPushButton *redetectBtn = new QPushButton(tr("\u91CD\u65B0\u68C0\u6D4B"), statusBlock);
@@ -2378,6 +2379,11 @@ void OnboardingWizard::buildStepGraphics()
     connect(redetectBtn, &QPushButton::clicked, this, [this]() {
         if (m_obGfxProgress)
             m_obGfxProgress->clear();
+        m_obGfxNotice.clear();
+        if (RuntimeDependencyManager *deps = RuntimeDependencyManager::instance()) {
+            if (!deps->isChecking())
+                deps->checkForUpdates(this, true);
+        }
         refreshOnboardingGraphics();
     });
     connect(m_obGfxPrimaryBtn, &QPushButton::clicked, this,
@@ -2413,6 +2419,38 @@ void OnboardingWizard::buildStepGraphics()
             MobileGraphicsSettings::setOnboardingAcknowledged(true);
             refreshOnboardingGraphics();
         });
+        connect(deps, &RuntimeDependencyManager::checkStarted, this,
+                [this]() { refreshOnboardingGraphics(); });
+        connect(deps, &RuntimeDependencyManager::dependenciesChanged, this,
+                [this]() { refreshOnboardingGraphics(); });
+        // 清单查完：如果用户点了「下载并安装图形层」但还没拿到清单，这里接着开始下载
+        connect(deps, &RuntimeDependencyManager::checkFinished, this,
+                [this, deps](bool success, const QString &message) {
+            if (!m_graphicsPage)
+                return;
+            if (m_obGfxAutoInstall) {
+                m_obGfxAutoInstall = false;
+                QString installId;
+                for (const RuntimeDependency &dependency : deps->dependencies()) {
+                    if (dependency.kind.compare(QStringLiteral("graphics"), Qt::CaseInsensitive) == 0
+                        && dependency.isDownloadable() && dependency.isPending()) {
+                        installId = dependency.id;
+                        break;
+                    }
+                }
+                if (!installId.isEmpty()) {
+                    deps->install(installId);
+                    return;
+                }
+                m_obGfxBusy = false;
+                if (!success)
+                    m_obGfxNotice = tr("获取图形层清单失败：%1").arg(message);
+                else
+                    m_obGfxNotice = tr("图形层包还没发布，暂时装不了；可以先继续，"
+                                       "之后到「设置 → 图形层」重试。");
+            }
+            refreshOnboardingGraphics();
+        });
     }
 
     refreshOnboardingGraphics();
@@ -2431,79 +2469,120 @@ void OnboardingWizard::refreshOnboardingGraphics()
         m_obGfxStatus->setText(tr("\u4E0D\u53EF\u7528\uFF1A%1").arg(layer.detail));
     }
     m_obGfxDetail->setText(layer.dir.isEmpty()
-        ? tr("没有找到图形层所需的库，重新安装方块盒子通常能修好。")
+        ? tr("还没下载图形层包，点下面的按钮安装。")
         : tr("\u4F4D\u7F6E\uFF1A%1").arg(layer.dir));
 
-    // 依赖清单里有图形层更新包时，优先引导下载安装；否则就地加载校验内置那份
     RuntimeDependencyManager *deps = RuntimeDependencyManager::instance();
     bool downloadable = false;
+    bool hasGraphicsEntry = false;
+    bool graphicsKnownUnavailable = false;
     QString pendingText;
+    QString unavailableNote;
+    const bool checking = deps && deps->isChecking();
     if (deps) {
         for (const RuntimeDependency &dependency : deps->dependencies()) {
             if (dependency.kind.compare(QStringLiteral("graphics"), Qt::CaseInsensitive) != 0)
                 continue;
+            hasGraphicsEntry = true;
             if (dependency.isDownloadable() && dependency.isPending()) {
                 downloadable = true;
-                pendingText = tr("\u53EF\u5B89\u88C5\u56FE\u5F62\u5C42\u66F4\u65B0\u5305 %1")
-                                  .arg(dependency.version);
+                pendingText = tr("可安装图形层 %1（%2）")
+                                  .arg(dependency.version, dependency.downloadSizeText());
+                break;
             }
-            break;
+            if (!dependency.available) {
+                graphicsKnownUnavailable = true;
+                if (unavailableNote.isEmpty()) {
+                    unavailableNote = dependency.note.isEmpty()
+                        ? tr("图形层包尚未发布，暂时装不了")
+                        : dependency.note;
+                }
+            }
         }
     }
+
+    const bool installing = m_obGfxBusy || (deps && deps->isInstalling());
     if (m_obGfxPrimaryBtn) {
-        m_obGfxPrimaryBtn->setEnabled(!m_obGfxBusy);
-        m_obGfxPrimaryBtn->setText(downloadable ? tr("\u4E0B\u8F7D\u5E76\u5B89\u88C5\u56FE\u5F62\u5C42")
-                                                : (layer.ready
-                                                       ? tr("\u91CD\u65B0\u52A0\u8F7D\u56FE\u5F62\u5C42")
-                                                       : tr("\u5C1D\u8BD5\u4FEE\u590D\u56FE\u5F62\u5C42")));
+        m_obGfxPrimaryBtn->setEnabled(!installing);
+        if (checking)
+            m_obGfxPrimaryBtn->setText(tr("正在获取图形层清单…"));
+        else if (downloadable)
+            m_obGfxPrimaryBtn->setText(tr("下载并安装图形层"));
+        else if (layer.ready)
+            m_obGfxPrimaryBtn->setText(tr("重新加载图形层"));
+        else if (hasGraphicsEntry && graphicsKnownUnavailable)
+            m_obGfxPrimaryBtn->setText(tr("图形层包尚未发布"));
+        else
+            m_obGfxPrimaryBtn->setText(tr("下载并安装图形层"));
     }
-    if (m_obGfxProgress && !m_obGfxBusy) {
-        m_obGfxProgress->setText(downloadable ? pendingText
-                                              : (layer.ready
-                                                     ? tr("\u5DF2\u88C5\u597D\uFF0C\u53EF\u4EE5\u76F4\u63A5\u4E0B\u4E00\u6B65\u3002")
-                                                     : QString()));
+    if (m_obGfxProgress && !installing) {
+        if (!m_obGfxNotice.isEmpty())
+            m_obGfxProgress->setText(m_obGfxNotice);
+        else if (checking)
+            m_obGfxProgress->setText(tr("正在获取图形层清单…"));
+        else if (downloadable)
+            m_obGfxProgress->setText(pendingText);
+        else if (layer.ready)
+            m_obGfxProgress->setText(tr("已装好，可以直接下一步。"));
+        else if (graphicsKnownUnavailable)
+            m_obGfxProgress->setText(unavailableNote);
+        else
+            m_obGfxProgress->setText(tr("点下面的按钮下载图形层包。"));
     }
 }
 
 void OnboardingWizard::installOnboardingGraphics()
 {
-    if (m_obGfxBusy || !m_graphicsPage) {
+    if (m_obGfxBusy || !m_graphicsPage)
         return;
-    }
-    m_obGfxBusy = true;
-    if (m_obGfxPrimaryBtn)
-        m_obGfxPrimaryBtn->setEnabled(false);
-    if (m_obGfxProgress)
-        m_obGfxProgress->setText(tr("\u6B63\u5728\u68C0\u67E5\u56FE\u5F62\u5C42\u2026"));
+    m_obGfxNotice.clear();
 
     RuntimeDependencyManager *deps = RuntimeDependencyManager::instance();
     QString installId;
+    bool hasGraphicsEntry = false;
     if (deps) {
         for (const RuntimeDependency &dependency : deps->dependencies()) {
-            if (dependency.kind.compare(QStringLiteral("graphics"), Qt::CaseInsensitive) == 0
-                && dependency.isDownloadable() && dependency.isPending()) {
+            if (dependency.kind.compare(QStringLiteral("graphics"), Qt::CaseInsensitive) != 0)
+                continue;
+            hasGraphicsEntry = true;
+            if (dependency.isDownloadable() && dependency.isPending()) {
                 installId = dependency.id;
                 break;
             }
         }
+        // 清单还没拿到 / 还在查：查完后由 checkFinished 接着自动开始下载
+        if (installId.isEmpty() && (!hasGraphicsEntry || deps->isChecking())) {
+            m_obGfxBusy = true;
+            m_obGfxAutoInstall = true;
+            if (m_obGfxProgress)
+                m_obGfxProgress->setText(tr("正在获取图形层清单…"));
+            if (!deps->isChecking())
+                deps->checkForUpdates(this, true);
+            refreshOnboardingGraphics();
+            return;
+        }
     }
 
     if (!installId.isEmpty() && deps) {
-        // 有更新包：走依赖通道下载，进度由任务栏与这里的状态行一起显示
-        // （信号在 buildStepGraphics 里只接一次，这里只负责发起）
+        // 有可下载的图形层包：走依赖通道下载，进度由任务栏与这里的状态行一起显示
+        m_obGfxBusy = true;
+        if (m_obGfxProgress)
+            m_obGfxProgress->setText(tr("正在准备下载图形层包…"));
         deps->install(installId);
+        refreshOnboardingGraphics();
         return;
     }
 
-    // 没有可下载的更新包：就地把内置图形层加载一遍，确认这台设备真能用
+    // 没有可下载的包（例如已装最新版）：就地把现有图形层加载一遍确认能用
     AndroidGraphicsLayer::Layer layer = AndroidGraphicsLayer::resolve();
     QString error;
     const bool ok = AndroidGraphicsLayer::prepare(layer, &error);
     m_obGfxBusy = false;
-    if (m_obGfxProgress) {
-        m_obGfxProgress->setText(ok
-            ? tr("\u5DF2\u7528 %1 \u52A0\u8F7D\u6210\u529F\uFF0C\u53EF\u4EE5\u8FDB\u6E38\u620F\u4E86").arg(layer.rendererName)
-            : tr("\u52A0\u8F7D\u5931\u8D25\uFF1A%1").arg(error));
+    if (!ok) {
+        m_obGfxNotice = tr("加载失败：%1").arg(error.isEmpty() ? layer.detail : error);
+    }
+    if (m_obGfxProgress && ok) {
+        m_obGfxProgress->setText(tr("已用 %1 加载成功，可以进游戏了").arg(layer.rendererName));
     }
     MobileGraphicsSettings::setOnboardingAcknowledged(true);
     refreshOnboardingGraphics();
@@ -3883,9 +3962,15 @@ void OnboardingWizard::showStep(int logicalStep)
         syncLoginStep();
     else if (before == m_loginPage && m_stack->currentWidget() != m_loginPage)
         stopLoginQr();
-    // 走到图形层这一步：重新检测一次（可能刚在设置里换了渲染层 / 装过更新包）
-    if (m_graphicsPage && m_stack->currentWidget() == m_graphicsPage)
+    // 走到图形层这一步：重新检测一次，并从依赖清单确认有没有图形层包可装
+    if (m_graphicsPage && m_stack->currentWidget() == m_graphicsPage) {
+        m_obGfxNotice.clear();
         refreshOnboardingGraphics();
+        if (RuntimeDependencyManager *deps = RuntimeDependencyManager::instance()) {
+            if (!deps->isChecking())
+                deps->checkForUpdates(this, true);
+        }
+    }
     syncStepper();
     updateFooterState();
     // 进入导入页后再量一次宽度（此时页面已经真正完成布局）
@@ -4304,6 +4389,8 @@ void OnboardingWizard::resetToFirstStep()
     refreshJavaList();
     refreshFolderList();
     // 图形层可能在设置里换过渲染层 / 装了更新包：重新检测一次
+    m_obGfxNotice.clear();
+    m_obGfxAutoInstall = false;
     refreshOnboardingGraphics();
     // 主题色也可能在设置里改过：重新点亮强调色色板，避免停在上次引导时的选中项
     syncAccentSelection();

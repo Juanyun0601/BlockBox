@@ -1399,8 +1399,16 @@ QWidget *ForumThreadListPage::createNavMasonryCard(const NavCard &card)
 
     // 瀑布流卡片只有 260 宽：芯片只排类型 + 来源两条，更多信息在 meta 行
     QStringList chips;
+    QStringList chipIcons;
     chips << card.kindLabel << card.sourceLabel << card.chips;
-    bodyLayout->addWidget(makeChipRow(body, chips, QStringLiteral("contentChip"), 2));
+    chipIcons << CardMetaIcons::type() << CardMetaIcons::source();
+    for (const QString &chip : card.chips) {
+        chipIcons << ((chip.contains(QStringLiteral("前"))
+                       || chip == QStringLiteral("刚刚"))
+                          ? CardMetaIcons::time()
+                          : CardMetaIcons::category());
+    }
+    bodyLayout->addWidget(makeChipRow(body, chips, QStringLiteral("contentChip"), 2, chipIcons));
 
     // 底部操作：复制地址 / 打开（沿用模组瀑布流卡的图标按钮）
     auto *actionRow = new QHBoxLayout();

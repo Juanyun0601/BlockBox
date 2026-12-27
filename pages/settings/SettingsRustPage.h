@@ -19,6 +19,7 @@
 
 class QLineEdit;
 class CustomCheckBox;
+class StarlingSettingsPage;
 
 class SettingsRustPage : public QWidget
 {
@@ -48,6 +49,7 @@ private:
     void restoreDefaults();
 
     QLabel *m_runtimeValue = nullptr;
+    StarlingSettingsPage *m_starlingSettingsPage = nullptr;
     QLabel *m_instanceValue = nullptr;
     QLabel *m_instanceDirValue = nullptr;
     QLineEdit *m_mirrorEdit = nullptr;

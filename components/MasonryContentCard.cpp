@@ -1,13 +1,14 @@
 #include "MasonryContentCard.h"
 #include "CardActionBar.h"
+#include "CardMetaLabel.h"
 #include "utils/IconHelper.h"
 #include "utils/McimHelper.h"
+#include "utils/ResourceMeta.h"
 #include "utils/ThemeManager.h"
 #include "utils/mod/ModData.h"
 
 #include <QFont>
 #include <QFontMetrics>
-#include <QGraphicsDropShadowEffect>
 #include <QHash>
 #include <QImage>
 #include <QHBoxLayout>
@@ -442,12 +443,8 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
         }
     }
     placeLogo(logo, true, bannerW, bannerH);
-    // 给 logo 加深色投影，确保图标/字母在封面/渐变底上清晰可见
-    auto *logoShadow = new QGraphicsDropShadowEffect(logo);
-    logoShadow->setBlurRadius(4);
-    logoShadow->setOffset(0, 1);
-    logoShadow->setColor(QColor(0, 0, 0, 180));
-    logo->setGraphicsEffect(logoShadow);
+    // 徽标不再挂 QGraphicsDropShadowEffect：每张卡片一个离屏阴影会让长列表滚动时
+    // 整块重绘走离屏合成，卡片一多就卡。白描边和渐变底本身已能区分徽标。
     logo->raise();
 
     // 封面加载成功 → 徽标收回右下角半压；失败/无封面 → 维持居中放大
@@ -478,22 +475,21 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
     // 不固定高度、不截断：文字多则卡片自然更高（瀑布流高度随内容）
     bv->addWidget(descLabel);
 
-    // chips：版本 / 加载器 / 分类 / 更新时间 + 下载量
+    // chips：加载器 + 版本 / 分类 / 下载量
     QWidget *chipsWidget = new QWidget(body);
     chipsWidget->setObjectName("contentCardChips");
     QHBoxLayout *chipsLayout = new QHBoxLayout(chipsWidget);
     chipsLayout->setContentsMargins(0, 0, 0, 0);
-    chipsLayout->setSpacing(6);
-    auto addChip = [&](const QString &text) {
-        QLabel *chip = new QLabel(text);
-        chip->setObjectName("contentChip");
-        chipsLayout->addWidget(chip);
+    chipsLayout->setSpacing(12);
+    auto addChip = [&](const QString &iconPath, const QString &text) {
+        if (text.trimmed().isEmpty())
+            return;
+        chipsLayout->addWidget(CardMetaLabel::makeMasonryChip(iconPath, text, chipsWidget));
     };
-    if (!info.gameVersions.isEmpty()) addChip(info.gameVersions.first());
-    if (!info.loaders.isEmpty()) addChip(info.loaders.first());
-    if (!info.categories.isEmpty()) addChip(info.categories.first());
-    if (info.downloadCount > 0)
-        addChip(QWidget::tr("%1 下载").arg(info.downloadCount));
+    addChip(CardMetaIcons::loader(), ResourceMeta::loaderVersionText(info));
+    if (!info.categories.isEmpty())
+        addChip(CardMetaIcons::category(), info.categories.first());
+    addChip(CardMetaIcons::download(), ResourceMeta::downloadCount(info.downloadCount));
     chipsLayout->addStretch();
     bv->addWidget(chipsWidget);
 
@@ -536,11 +532,11 @@ QWidget *MasonryContentCard::build(const ModInfo &info, QWidget *parent,
 
 void MasonryContentCard::applyShadow(QWidget *w, int blurRadius, int offsetY, int alpha)
 {
-    if (!w)
-        return;
-    auto *shadow = new QGraphicsDropShadowEffect(w);
-    shadow->setBlurRadius(blurRadius);
-    shadow->setOffset(0, offsetY);
-    shadow->setColor(QColor(0, 0, 0, alpha));
-    w->setGraphicsEffect(shadow);
+    // 兼容旧调用点：以前给每张卡片挂 QGraphicsDropShadowEffect 做投影，但一张卡
+    // 一个离屏合成特效，几十张卡片滚动时会把界面拖卡。卡片自身已有 1px 描边和
+    // 圆角底色，这里不再挂图形特效，让瀑布流 / 列表滚动直接走普通控件绘制。
+    Q_UNUSED(w)
+    Q_UNUSED(blurRadius)
+    Q_UNUSED(offsetY)
+    Q_UNUSED(alpha)
 }
